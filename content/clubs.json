@@ -1,0 +1,8 @@
+{
+  "clubs": [
+    { "id": "driver", "name": "Driver", "speed": 16.0, "launch_deg": 14.0 },
+    { "id": "iron",   "name": "Iron",   "speed": 13.0, "launch_deg": 24.0 },
+    { "id": "wedge",  "name": "Wedge",  "speed": 9.5,  "launch_deg": 48.0 },
+    { "id": "putter", "name": "Putter", "speed": 5.0,  "launch_deg": 0.0 }
+  ]
+}

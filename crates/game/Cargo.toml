@@ -1,0 +1,11 @@
+[package]
+name = "golf"
+version.workspace = true
+edition.workspace = true
+description = "The playable game: macroquad window/input host around golf-sim + golf-view."
+
+[dependencies]
+golf-sim.workspace = true
+golf-view.workspace = true
+serde_json.workspace = true
+macroquad.workspace = true

@@ -1,0 +1,5 @@
+[
+  { "club": "driver", "power": 0.85 },
+  { "club": "wedge", "power": 0.6, "aim_offset_deg": 5 },
+  { "club": "putter", "power": 0.4 }
+]

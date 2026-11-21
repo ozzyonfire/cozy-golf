@@ -1,0 +1,16 @@
+[package]
+name = "golf-driver"
+version.workspace = true
+edition.workspace = true
+description = "Headless CLI: run, inspect, screenshot, search and validate the game deterministically."
+
+[[bin]]
+name = "golf-driver"
+path = "src/main.rs"
+
+[dependencies]
+golf-sim.workspace = true
+golf-view.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+png.workspace = true

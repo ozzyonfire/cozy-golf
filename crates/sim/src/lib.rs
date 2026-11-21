@@ -1,0 +1,15 @@
+//! golf-sim: the whole game rules + physics as a pure function of
+//! (content, seed, inputs). Rules for this crate (see CLAUDE.md):
+//! - no rendering, windowing, clock, filesystem or global state
+//! - all randomness from `Rng` seeded by the world seed
+//! - transcendental math through `math::*` (libm) for cross-platform determinism
+
+pub mod content;
+pub mod math;
+pub mod noise;
+pub mod rng;
+pub mod world;
+
+pub use content::{Club, Diagnostic, Hole, Surface, parse_clubs};
+pub use math::V3;
+pub use world::{DT, Event, PathPoint, Phase, ShotSim, Snapshot, Swing, TICK_HZ, World, score_name};

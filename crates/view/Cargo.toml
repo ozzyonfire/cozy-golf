@@ -1,0 +1,8 @@
+[package]
+name = "golf-view"
+version.workspace = true
+edition.workspace = true
+description = "World -> draw commands -> pixels. Pure software rendering at native pixel-art resolution."
+
+[dependencies]
+golf-sim.workspace = true

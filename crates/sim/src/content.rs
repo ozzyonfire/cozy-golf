@@ -1,0 +1,432 @@
+//! Content parsing + validation. Errors are structured diagnostics with a
+//! location and a hint, so a human or an agent can fix the file without guessing.
+
+use crate::math::V3;
+use crate::noise;
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+/// Most diagnostics reported per file, like a compiler that stops after N errors.
+pub const MAX_DIAGNOSTICS: usize = 20;
+/// World units per height level in hole files ('0'..'9').
+pub const HEIGHT_STEP: f32 = 0.25;
+/// How far (in tiles) surface borders are pushed around by noise. Must stay
+/// small (< 0.29) so every tile centre keeps its authored surface.
+pub const SURFACE_WARP: f32 = 0.18;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Diagnostic {
+    pub file: String,
+    pub at: String,
+    pub message: String,
+    pub hint: Option<String>,
+}
+
+impl fmt::Display for Diagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}: error: {}", self.file, self.at, self.message)?;
+        if let Some(h) = &self.hint {
+            write!(f, "\n    hint: {h}")?;
+        }
+        Ok(())
+    }
+}
+
+struct Diags {
+    file: String,
+    list: Vec<Diagnostic>,
+}
+
+impl Diags {
+    fn new(file: &str) -> Self {
+        Self { file: file.to_string(), list: Vec::new() }
+    }
+    fn push(&mut self, at: impl Into<String>, message: impl Into<String>, hint: Option<&str>) {
+        if self.list.len() < MAX_DIAGNOSTICS {
+            self.list.push(Diagnostic {
+                file: self.file.clone(),
+                at: at.into(),
+                message: message.into(),
+                hint: hint.map(str::to_string),
+            });
+        }
+    }
+    fn json(&mut self, e: &serde_json::Error) {
+        let mut msg = e.to_string();
+        if let Some(i) = msg.rfind(" at line ") {
+            msg.truncate(i);
+        }
+        self.push(format!("line {}, col {}", e.line(), e.column()), msg, None);
+    }
+    fn finish<T>(self, value: impl FnOnce() -> T) -> Result<T, Vec<Diagnostic>> {
+        if self.list.is_empty() { Ok(value()) } else { Err(self.list) }
+    }
+}
+
+// ---------------------------------------------------------------- surfaces
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Surface {
+    Tee,
+    Fairway,
+    Rough,
+    Green,
+    Sand,
+    Water,
+    OutOfBounds,
+}
+
+pub struct SurfaceParams {
+    /// Fraction of the into-ground velocity returned on a bounce.
+    pub restitution: f32,
+    /// Fraction of along-ground velocity kept on a bounce.
+    pub bounce_keep: f32,
+    /// Rolling deceleration, world units / s².
+    pub roll_friction: f32,
+    /// Ball landing here costs a stroke and returns to the last rest spot.
+    pub hazard: bool,
+}
+
+pub const SURFACE_LEGEND: &str =
+    "T tee, F fairway, R rough, G green, S sand, W water, # out of bounds (trees)";
+
+impl Surface {
+    pub fn from_char(c: char) -> Option<Surface> {
+        Some(match c {
+            'T' => Surface::Tee,
+            'F' => Surface::Fairway,
+            'R' => Surface::Rough,
+            'G' => Surface::Green,
+            'S' => Surface::Sand,
+            'W' => Surface::Water,
+            '#' => Surface::OutOfBounds,
+            _ => return None,
+        })
+    }
+
+    pub fn params(self) -> SurfaceParams {
+        let p = |restitution, bounce_keep, roll_friction| SurfaceParams {
+            restitution,
+            bounce_keep,
+            roll_friction,
+            hazard: false,
+        };
+        match self {
+            Surface::Tee | Surface::Fairway => p(0.30, 0.55, 2.2),
+            Surface::Rough => p(0.15, 0.35, 4.5),
+            Surface::Green => p(0.25, 0.60, 1.0),
+            Surface::Sand => p(0.05, 0.10, 9.0),
+            Surface::Water | Surface::OutOfBounds => SurfaceParams { hazard: true, ..p(0.0, 0.0, 99.0) },
+        }
+    }
+}
+
+// ---------------------------------------------------------------- holes
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HoleFile {
+    name: String,
+    par: u32,
+    /// [x, y] = [column, row] of the tee tile.
+    tee: [i64; 2],
+    /// [x, y] = [column, row] of the cup tile.
+    cup: [i64; 2],
+    surface: Vec<String>,
+    height: Vec<String>,
+    /// Fixed wind [x, y] in tiles/s². Omit to roll it from the seed.
+    #[serde(default)]
+    wind: Option<[f32; 2]>,
+}
+
+/// A hole: a w×h tile grid. Tile (i, j) covers world x∈[i,i+1), y∈[j,j+1).
+/// Terrain is a smooth heightfield over tile corners.
+#[derive(Clone, Debug)]
+pub struct Hole {
+    pub name: String,
+    pub par: u32,
+    pub w: usize,
+    pub h: usize,
+    tiles: Vec<Surface>,
+    corners: Vec<f32>,
+    pub tee: V3,
+    pub cup: V3,
+    pub wind: Option<V3>,
+    /// Surface height of ponds: the lowest land tile bordering water.
+    pub water_level: f32,
+}
+
+impl Hole {
+    pub fn parse(file: &str, src: &str) -> Result<Hole, Vec<Diagnostic>> {
+        let mut d = Diags::new(file);
+        let f: HoleFile = match serde_json::from_str(src) {
+            Ok(f) => f,
+            Err(e) => {
+                d.json(&e);
+                return Err(d.list);
+            }
+        };
+
+        let h = f.surface.len();
+        let w = f.surface.first().map_or(0, |r| r.chars().count());
+        if h == 0 || w == 0 {
+            d.push("surface", "surface grid is empty", Some(SURFACE_LEGEND));
+            return Err(d.list);
+        }
+
+        let mut tiles = Vec::with_capacity(w * h);
+        for (r, row) in f.surface.iter().enumerate() {
+            let n = row.chars().count();
+            if n != w {
+                d.push(
+                    format!("surface[row {r}]"),
+                    format!("row has {n} tiles, expected {w}"),
+                    Some("every row must be as wide as row 0"),
+                );
+            }
+            for (c, ch) in row.chars().enumerate() {
+                match Surface::from_char(ch) {
+                    Some(s) => tiles.push(s),
+                    None => d.push(
+                        format!("surface[row {r}, col {c}]"),
+                        format!("unknown surface '{ch}'"),
+                        Some(SURFACE_LEGEND),
+                    ),
+                }
+            }
+        }
+
+        if f.height.len() != h {
+            d.push(
+                "height",
+                format!("height has {} rows, surface has {h}", f.height.len()),
+                Some("height and surface grids must have the same shape"),
+            );
+        }
+        let mut levels = Vec::with_capacity(w * h);
+        for (r, row) in f.height.iter().enumerate() {
+            let n = row.chars().count();
+            if n != w {
+                d.push(format!("height[row {r}]"), format!("row has {n} tiles, expected {w}"), None);
+            }
+            for (c, ch) in row.chars().enumerate() {
+                match ch.to_digit(10) {
+                    Some(v) => levels.push(v as f32 * HEIGHT_STEP),
+                    None => d.push(
+                        format!("height[row {r}, col {c}]"),
+                        format!("'{ch}' is not a height"),
+                        Some("heights are digits 0-9; each step is a quarter tile"),
+                    ),
+                }
+            }
+        }
+
+        if !(2..=6).contains(&f.par) {
+            d.push("par", format!("par {} is out of range", f.par), Some("par must be 2..=6"));
+        }
+
+        let grid_ok = d.list.is_empty();
+        let mut check_point = |key: &str, p: [i64; 2], want: Surface| {
+            let [x, y] = p;
+            if x < 0 || y < 0 || x as usize >= w || y as usize >= h {
+                d.push(key, format!("[{x}, {y}] is outside the {w}x{h} grid"), Some("coordinates are [column, row], 0-based"));
+            } else if grid_ok && tiles[y as usize * w + x as usize] != want {
+                let got = tiles[y as usize * w + x as usize];
+                d.push(key, format!("[{x}, {y}] is on {got:?}, expected {want:?}"), Some("coordinates are [column, row], 0-based"));
+            }
+        };
+        check_point("tee", f.tee, Surface::Tee);
+        check_point("cup", f.cup, Surface::Green);
+
+        if let Some([wx, wy]) = f.wind
+            && (wx * wx + wy * wy) > 9.0
+        {
+            d.push("wind", "wind stronger than 3.0 is not playable", None);
+        }
+
+        let corners = if d.list.is_empty() { corner_heights(w, h, &levels) } else { Vec::new() };
+        let water_level = if d.list.is_empty() { water_level(w, h, &tiles, &levels) } else { 0.0 };
+        d.finish(|| {
+            let mut hole = Hole {
+                name: f.name,
+                par: f.par,
+                w,
+                h,
+                tiles,
+                corners,
+                tee: V3::ZERO,
+                cup: V3::ZERO,
+                wind: f.wind.map(|[x, y]| V3::new(x, y, 0.0)),
+                water_level,
+            };
+            hole.tee = hole.on_ground(f.tee[0] as f32 + 0.5, f.tee[1] as f32 + 0.5);
+            hole.cup = hole.on_ground(f.cup[0] as f32 + 0.5, f.cup[1] as f32 + 0.5);
+            hole
+        })
+    }
+
+    pub fn surface(&self, i: usize, j: usize) -> Surface {
+        self.tiles[j * self.w + i]
+    }
+
+    /// Surface under a world point. Borders are smoothed (bilinear blend of
+    /// neighbouring tile centres) and lightly noise-warped, so courses read as
+    /// organic shapes rather than tile staircases. Each tile centre always keeps
+    /// its authored surface. Physics and rendering both use this.
+    pub fn surface_at(&self, x: f32, y: f32) -> Surface {
+        let (w, h) = (self.w as f32, self.h as f32);
+        if x < 0.0 || y < 0.0 || x >= w || y >= h {
+            return Surface::OutOfBounds;
+        }
+        let dx = (noise::value(x * 1.7 + 17.0, y * 1.7, 1) - 0.5) * 2.0 * SURFACE_WARP;
+        let dy = (noise::value(x * 1.7, y * 1.7 + 31.0, 2) - 0.5) * 2.0 * SURFACE_WARP;
+        let (sx, sy) = (x + dx - 0.5, y + dy - 0.5);
+        let (i0, j0) = (sx.floor(), sy.floor());
+        let (fx, fy) = (sx - i0, sy - j0);
+        let tile = |i: f32, j: f32| self.surface((i.clamp(0.0, w - 1.0)) as usize, (j.clamp(0.0, h - 1.0)) as usize);
+        let samples = [
+            (tile(i0, j0), (1.0 - fx) * (1.0 - fy)),
+            (tile(i0 + 1.0, j0), fx * (1.0 - fy)),
+            (tile(i0, j0 + 1.0), (1.0 - fx) * fy),
+            (tile(i0 + 1.0, j0 + 1.0), fx * fy),
+        ];
+        let mut best = (samples[0].0, -1.0f32);
+        for (s, _) in samples {
+            let weight: f32 = samples.iter().filter(|(t, _)| *t == s).map(|(_, w)| w).sum();
+            if weight > best.1 {
+                best = (s, weight);
+            }
+        }
+        best.0
+    }
+
+    /// Stable identity of the hole's geometry (for render caches and seeding decor).
+    pub fn fingerprint(&self) -> u64 {
+        let mut h = crate::rng::hash_str(&self.name) ^ ((self.w as u64) << 32 | self.h as u64);
+        for (k, s) in self.tiles.iter().enumerate() {
+            h = (h ^ (*s as u64 + k as u64 * 7)).wrapping_mul(0x0000_0100_0000_01B3);
+        }
+        for c in &self.corners {
+            h = (h ^ c.to_bits() as u64).wrapping_mul(0x0000_0100_0000_01B3);
+        }
+        h
+    }
+
+    /// Height at tile corner (ci, cj), 0 ≤ ci ≤ w, 0 ≤ cj ≤ h.
+    pub fn corner(&self, ci: usize, cj: usize) -> f32 {
+        self.corners[cj * (self.w + 1) + ci]
+    }
+
+    /// Ground height and its gradient (dz/dx, dz/dy) at a world point.
+    pub fn ground_grad(&self, x: f32, y: f32) -> (f32, f32, f32) {
+        let cx = x.clamp(0.0, self.w as f32);
+        let cy = y.clamp(0.0, self.h as f32);
+        let i = (cx as usize).min(self.w - 1);
+        let j = (cy as usize).min(self.h - 1);
+        let (fx, fy) = (cx - i as f32, cy - j as f32);
+        let (h00, h10) = (self.corner(i, j), self.corner(i + 1, j));
+        let (h01, h11) = (self.corner(i, j + 1), self.corner(i + 1, j + 1));
+        let g = h00 * (1.0 - fx) * (1.0 - fy) + h10 * fx * (1.0 - fy) + h01 * (1.0 - fx) * fy + h11 * fx * fy;
+        let gx = (h10 - h00) * (1.0 - fy) + (h11 - h01) * fy;
+        let gy = (h01 - h00) * (1.0 - fx) + (h11 - h10) * fx;
+        (g, gx, gy)
+    }
+
+    pub fn ground(&self, x: f32, y: f32) -> f32 {
+        self.ground_grad(x, y).0
+    }
+
+    pub fn on_ground(&self, x: f32, y: f32) -> V3 {
+        V3::new(x, y, self.ground(x, y))
+    }
+
+    pub fn normal(&self, x: f32, y: f32) -> V3 {
+        let (_, gx, gy) = self.ground_grad(x, y);
+        V3::new(-gx, -gy, 1.0).normalized()
+    }
+}
+
+fn water_level(w: usize, h: usize, tiles: &[Surface], levels: &[f32]) -> f32 {
+    let mut best = f32::MAX;
+    for j in 0..h {
+        for i in 0..w {
+            if tiles[j * w + i] == Surface::Water {
+                continue;
+            }
+            let near_water = [(0i64, 1i64), (0, -1), (1, 0), (-1, 0)].iter().any(|&(di, dj)| {
+                let (ni, nj) = (i as i64 + di, j as i64 + dj);
+                ni >= 0 && nj >= 0 && (ni as usize) < w && (nj as usize) < h && tiles[nj as usize * w + ni as usize] == Surface::Water
+            });
+            if near_water {
+                best = best.min(levels[j * w + i]);
+            }
+        }
+    }
+    if best == f32::MAX { 0.0 } else { best }
+}
+
+/// Each corner is the mean height of the (up to 4) tiles touching it, which
+/// turns the authored per-tile levels into gentle continuous slopes.
+fn corner_heights(w: usize, h: usize, levels: &[f32]) -> Vec<f32> {
+    let mut out = Vec::with_capacity((w + 1) * (h + 1));
+    for cj in 0..=h {
+        for ci in 0..=w {
+            let (mut sum, mut n) = (0.0, 0.0);
+            for (ti, tj) in [(ci.wrapping_sub(1), cj.wrapping_sub(1)), (ci, cj.wrapping_sub(1)), (ci.wrapping_sub(1), cj), (ci, cj)] {
+                if ti < w && tj < h {
+                    sum += levels[tj * w + ti];
+                    n += 1.0;
+                }
+            }
+            out.push(sum / n);
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------- clubs
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Club {
+    pub id: String,
+    pub name: String,
+    /// Launch speed at full power, tiles/s.
+    pub speed: f32,
+    /// Launch angle above horizontal. 0 = putt (ball starts rolling).
+    pub launch_deg: f32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClubsFile {
+    clubs: Vec<Club>,
+}
+
+pub fn parse_clubs(file: &str, src: &str) -> Result<Vec<Club>, Vec<Diagnostic>> {
+    let mut d = Diags::new(file);
+    let f: ClubsFile = match serde_json::from_str(src) {
+        Ok(f) => f,
+        Err(e) => {
+            d.json(&e);
+            return Err(d.list);
+        }
+    };
+    if f.clubs.is_empty() {
+        d.push("clubs", "no clubs defined", None);
+    }
+    for (k, c) in f.clubs.iter().enumerate() {
+        let at = format!("clubs[{k}] ({})", c.id);
+        if f.clubs[..k].iter().any(|o| o.id == c.id) {
+            d.push(&at, format!("duplicate club id '{}'", c.id), None);
+        }
+        if !(c.speed > 0.0 && c.speed <= 40.0) {
+            d.push(&at, format!("speed {} out of range", c.speed), Some("speed must be in (0, 40] tiles/s"));
+        }
+        if !(0.0..=70.0).contains(&c.launch_deg) {
+            d.push(&at, format!("launch_deg {} out of range", c.launch_deg), Some("launch_deg must be 0..=70"));
+        }
+    }
+    d.finish(|| f.clubs)
+}

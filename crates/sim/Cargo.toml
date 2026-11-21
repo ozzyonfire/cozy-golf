@@ -1,0 +1,10 @@
+[package]
+name = "golf-sim"
+version.workspace = true
+edition.workspace = true
+description = "Pure, deterministic golf simulation. No rendering, no clock, no I/O."
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+libm.workspace = true

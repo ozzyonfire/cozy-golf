@@ -1,0 +1,5 @@
+[alias]
+# The agent/test loop:  cargo drive <command> ...   (see CLAUDE.md)
+drive = "run -q --release -p golf-driver --"
+# Play natively.
+play = "run --release -p golf"

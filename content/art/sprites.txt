@@ -1,0 +1,162 @@
+# Hand-drawn sprites. One char per pixel; colours are defined in
+# crates/view/src/palette.rs (sprite_color). '.' is transparent.
+#
+#   sprite NAME ANCHOR_X ANCHOR_Y [outline]
+#
+# The anchor is the pixel that sits on the ground (in the un-outlined grid).
+# `outline` adds a 1px ink border. Preview everything: cargo drive art --png out/art.png
+
+sprite ball 1 1 outline
+www
+wwW
+wWW
+
+sprite peg 0 1
+w
+W
+
+sprite tee_marker 1 2 outline
+.r.
+rrr
+RRR
+
+# Golfer faces right; the ball sits just right of the front foot.
+sprite golfer_address 4 13 outline
+...ooo...
+..ooooo..
+.oOOOOOo.
+...sss...
+...sSs...
+..cccc...
+.ccccccs.
+.ccCcc..s
+..cCcc...W
+..KKKK...W
+..KK.KK..W
+..KK.KK..W
+..KK.KK..W
+..tt.tt..nn
+
+sprite golfer_back 4 13 outline
+nn.......
+.W.ooo...
+..Wooooo.
+.oOOOOOo.
+...sss...
+..ssSs...
+.sccccc..
+..ccccc..
+..cCccc..
+..cCcc...
+..KKKK...
+..KK.KK..
+..KK.KK..
+..tt.tt..
+
+sprite golfer_follow 4 13 outline
+...ooo..nn
+..ooooo.W.
+.oOOOOOoW.
+...sss.W..
+...sSssW..
+..ccccs...
+..ccccc...
+..cCccc...
+..cCcc....
+..KKKK....
+..KK.KK...
+..KK..KK..
+..KK..KK..
+..tt..tt..
+
+sprite golfer_cheer 4 13 outline
+.s.ooo.s.
+.sooooos.
+.oOOOOOo.
+.c.sss.c.
+.ccsSscc.
+..ccccc..
+..ccccc..
+..cCccc..
+..cCcc...
+..KKKK...
+..KK.KK..
+..KK.KK..
+..KK.KK..
+..tt.tt..
+
+sprite flag_a 0 0 outline
+rrrr...
+rrrrrr.
+rrrrrrr
+rrrrR..
+rrR....
+
+sprite flag_b 0 0 outline
+rrr....
+rrrrrr.
+rrrRrrr
+rrrrrr.
+rR.....
+
+sprite flower_pink 1 2
+.p.
+pyp
+.3.
+
+sprite flower_yellow 1 2
+.y.
+yYy
+.3.
+
+sprite flower_white 1 2
+.w.
+wyw
+.3.
+
+sprite flower_lav 1 3
+.v
+vv
+v3
+.3
+
+sprite tuft_0 2 2
+4...4
+.4.4.
+.343.
+
+sprite tuft_1 2 2
+..4..
+4.4.4
+.333.
+
+sprite reeds_0 2 7
+.m..m
+.m..m
+.3.m3
+.3.3.
+43.34
+.333.
+.434.
+..3..
+
+sprite reeds_1 2 7
+m....
+m..m.
+3..m.
+3.33.
+.333.
+4333.
+.434.
+..3..
+
+sprite lilypad_0 2 1
+.222.
+22.22
+.211.
+
+sprite lilypad_1 2 2
+..p..
+.2p22
+22222
+.211.
