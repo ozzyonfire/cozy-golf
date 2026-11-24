@@ -21,6 +21,14 @@ fi
 echo "web/dist ready ($(du -h web/dist/golf.wasm | cut -f1) wasm, miniquad $ver)"
 
 case "${1:-}" in
-  serve) python3 -m http.server 8000 --directory web/dist ;;
+  # no-store: phones otherwise keep serving a stale golf.wasm after rebuilds.
+  serve) python3 -c '
+import functools, http.server
+class H(http.server.SimpleHTTPRequestHandler):
+    def end_headers(self):
+        self.send_header("Cache-Control", "no-store")
+        super().end_headers()
+http.server.ThreadingHTTPServer(("", 8000), functools.partial(H, directory="web/dist")).serve_forever()
+' ;;
   zip)   (cd web/dist && python3 -m zipfile -c ../golf-web.zip index.html gl.js golf.wasm) && echo "web/golf-web.zip" ;;
 esac

@@ -11,6 +11,20 @@ www
 wwW
 wWW
 
+# Bigger balls for height: top-down, a rising ball comes toward the camera.
+sprite ball_m 1 1 outline
+.ww.
+wwwW
+wwWW
+.WW.
+
+sprite ball_l 2 2 outline
+.www.
+wwwwW
+wwwWW
+wwWWW
+.WWW.
+
 sprite peg 0 1
 w
 W

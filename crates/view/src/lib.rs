@@ -8,6 +8,7 @@
 //!       → effects, aim preview → HUD.
 
 pub mod art;
+pub mod camera;
 pub mod font;
 pub mod fx;
 pub mod hud;
@@ -16,17 +17,23 @@ pub mod raster;
 mod terrain;
 
 use art::Art;
-use golf_sim::{Event, Hole, PathPoint, Phase, V3, World, math};
+use golf_sim::{Event, PathPoint, Phase, V3, World, math};
 use palette::{INK, SHADOW, WHITE};
 pub use raster::Canvas;
 
-/// Native resolution. The game scales it up by an integer factor.
-pub const W: usize = 480;
-pub const H: usize = 270;
-pub const TILE_W: f32 = 24.0;
-pub const TILE_H: f32 = 12.0;
-/// Screen pixels per world unit of height.
-pub const Z_PX: f32 = 20.0;
+/// Reference resolution: a phone in portrait (the primary target). The real
+/// size adapts to the screen (`native_size`); desktop is typically 480x270.
+pub const W: usize = 195;
+pub const H: usize = 422;
+/// Default zoom: the short side of the screen shows about this many native pixels.
+pub const NATIVE_SHORT: f32 = 190.0;
+/// Zoom limits (pinch / wheel): the short side stays within this many native pixels.
+pub const NATIVE_SHORT_MIN: f32 = 120.0;
+pub const NATIVE_SHORT_MAX: f32 = 420.0;
+/// Screen pixels per world unit (one course tile) on the ground.
+pub const TILE: f32 = 24.0;
+/// Screen pixels per world unit of height (the oblique tilt).
+pub const Z_PX: f32 = 14.0;
 /// The ball sprite's centre sits this far (world units) above its position.
 const BALL_LIFT: f32 = 2.0 / Z_PX;
 
@@ -40,29 +47,31 @@ pub fn snap(p: P) -> P {
     (p.0.floor() + 0.5, p.1.floor() + 0.5)
 }
 
-/// Screen position of the world origin.
-#[derive(Clone, Copy, Debug)]
-pub struct Camera {
-    pub ox: f32,
-    pub oy: f32,
+pub use camera::{Camera, Rig};
+
+/// Pick the native resolution for a physical screen (in *physical* pixels):
+/// the largest integer pixel scale that keeps the short side at least
+/// `NATIVE_SHORT` native pixels. Returns (native_w, native_h, scale).
+/// 960x540 → 480x270 @2, phone portrait 1170x2532 → 195x422 @6.
+pub fn native_size(screen_w: f32, screen_h: f32) -> (usize, usize, u32) {
+    let short = screen_w.min(screen_h).max(1.0);
+    native_size_at(screen_w, screen_h, ((short / NATIVE_SHORT).floor() as u32).max(1))
 }
 
-impl Camera {
-    /// Frame the whole hole as a diorama in the middle of the screen.
-    pub fn centered_on(hole: &Hole) -> Camera {
-        let (w, h) = (hole.w as f32, hole.h as f32);
-        let (min_x, max_x) = (-h * TILE_W / 2.0, w * TILE_W / 2.0);
-        let min_y = -hole.corner(0, 0) * Z_PX - 30.0;
-        let max_y = (w + h) * TILE_H / 2.0 + 0.6 * Z_PX + 4.0;
-        Camera {
-            ox: (W as f32 / 2.0 - (min_x + max_x) / 2.0).round(),
-            oy: (H as f32 / 2.0 - (min_y + max_y) / 2.0).round(),
-        }
-    }
+/// Native resolution at a given integer scale (physical px per native px).
+pub fn native_size_at(screen_w: f32, screen_h: f32, scale: u32) -> (usize, usize, u32) {
+    let scale = scale.max(1);
+    let w = (screen_w / scale as f32).ceil().max(1.0) as usize;
+    let h = (screen_h / scale as f32).ceil().max(1.0) as usize;
+    (w, h, scale)
+}
 
-    pub fn project(&self, p: V3) -> P {
-        ((p.x - p.y) * TILE_W / 2.0 + self.ox, (p.x + p.y) * TILE_H / 2.0 - p.z * Z_PX + self.oy)
-    }
+/// Integer scales allowed for zooming on this screen: (most zoomed out, most zoomed in).
+pub fn scale_range(screen_w: f32, screen_h: f32) -> (u32, u32) {
+    let short = screen_w.min(screen_h).max(1.0);
+    let lo = ((short / NATIVE_SHORT_MAX).ceil() as u32).max(1);
+    let hi = ((short / NATIVE_SHORT_MIN).floor() as u32).max(lo);
+    (lo, hi)
 }
 
 /// Presentation state owned by the game (not the sim).
@@ -70,6 +79,8 @@ impl Camera {
 pub struct Ui {
     pub hud: bool,
     pub help: bool,
+    /// Show touch hints and controls wording.
+    pub touch: bool,
     pub hole_no: usize,
     pub club: String,
     pub aim_deg: f32,
@@ -86,6 +97,7 @@ impl Ui {
         Ui {
             hud: true,
             help: true,
+            touch: false,
             hole_no: 1,
             club: world.clubs.first().map(|c| c.name.clone()).unwrap_or_default(),
             aim_deg: world.aim_to_cup_deg(),
@@ -100,12 +112,14 @@ impl Ui {
 #[derive(Default)]
 pub struct Scene {
     pub fx: fx::Fx,
+    pub rig: Rig,
     terrain: Option<terrain::Layer>,
 }
 
 enum Item<'a> {
     Sprite(&'a str, P, bool),
-    Ball(P),
+    /// Screen position and height above the ground (world units).
+    Ball(P, f32),
     Flag(P, bool, u64),
 }
 
@@ -117,21 +131,56 @@ impl Scene {
     /// Call after every `World::step` with the events it returned.
     pub fn on_step(&mut self, world: &World, events: &[Event]) {
         self.fx.on_step(world, events);
+        self.rig.on_step(world, events);
     }
 
-    /// Forget effects (e.g. when loading a new hole).
+    /// Forget effects and re-frame the camera (e.g. when loading a new hole).
     pub fn reset(&mut self) {
         self.fx = fx::Fx::default();
+        self.rig.unsnap();
+    }
+
+    /// The viewport size the camera frames for. Set before stepping/rendering.
+    pub fn set_viewport(&mut self, w: usize, h: usize) {
+        self.rig.set_viewport(w, h);
+    }
+
+    pub fn viewport(&self) -> (usize, usize) {
+        self.rig.viewport()
+    }
+
+    /// Native screen pixel of a world point (current camera).
+    pub fn world_to_screen(&self, p: V3) -> P {
+        self.rig.camera().project(p)
+    }
+
+    /// Where the current shot preview comes to ground, if there is a preview.
+    pub fn landing(ui: &Ui) -> Option<V3> {
+        let putt = !ui.preview.iter().any(|p| p.airborne);
+        if putt {
+            ui.preview.iter().take(50).next_back().map(|p| p.pos)
+        } else {
+            ui.preview.iter().skip(1).find(|p| !p.airborne).map(|p| p.pos)
+        }
+    }
+
+    /// Ground point under a native screen pixel.
+    pub fn screen_to_ground(&self, world: &World, x: f32, y: f32) -> V3 {
+        self.rig.camera().unproject(&world.hole, x, y)
     }
 
     pub fn render(&mut self, world: &World, ui: &Ui, out: &mut Canvas) {
         let hole = &world.hole;
-        let cam = Camera::centered_on(hole);
+        self.rig.set_viewport(out.w, out.h);
+        if !self.rig.is_snapped() {
+            self.rig.snap(world);
+        }
+        let cam = self.rig.camera();
         if self.terrain.as_ref().is_none_or(|t| t.fingerprint != hole.fingerprint()) {
-            self.terrain = Some(terrain::Layer::build(hole, &cam));
+            self.terrain = Some(terrain::Layer::build(hole));
         }
         let layer = self.terrain.as_ref().unwrap();
-        layer.composite(out, world.tick);
+        layer.composite(out, &cam, world.tick);
 
         let art = Art::get();
         let ball = world.ball.pos;
@@ -140,7 +189,7 @@ impl Scene {
         // Golfer: at the ball while aiming, otherwise where the shot was taken.
         let golfer_at = if world.phase == Phase::Aiming { ball } else { world.last_rest };
         let a = math::rad(ui.aim_deg);
-        let facing_right = math::cos(a) - math::sin(a) >= 0.0;
+        let facing_right = math::cos(a) >= 0.0;
         let pose = match world.phase {
             Phase::Holed => "golfer_cheer",
             _ if ui.charging => "golfer_back",
@@ -151,35 +200,39 @@ impl Scene {
         let golfer_screen = (gp.0 + if facing_right { -5.0 } else { 5.0 }, gp.1 - 1.0);
 
         // Ground decals.
-        out.ellipse((golfer_screen.0, golfer_screen.1 + 0.5), 5.0, 2.0, SHADOW, 0.35);
+        out.ellipse((golfer_screen.0 + 1.0, golfer_screen.1 + 0.5), 5.0, 2.5, SHADOW, 0.35);
         if world.phase != Phase::Holed {
             let h = (ball.z - hole.ground(ball.x, ball.y)).max(0.0);
             let r = (2.6 - h * 0.4).max(1.4);
-            out.ellipse(snap(cam.project(ground_at(ball))), r, r * 0.5, SHADOW, 0.45);
+            out.ellipse(snap(cam.project(ground_at(ball))), r, r * 0.75, SHADOW, 0.45);
         }
 
-        // Depth-sorted sprites (back to front by world x + y).
+        // Depth-sorted sprites (back to front by world y: further up the screen is further away).
         let mut items: Vec<(f32, Item)> = layer
             .decor
             .iter()
-            .map(|d| (d.pos.x + d.pos.y, Item::Sprite(d.sprite.as_str(), snap(cam.project(d.pos)), d.flip)))
+            .map(|d| (d.pos.y, Item::Sprite(d.sprite.as_str(), snap(cam.project(d.pos)), d.flip)))
             .collect();
-        let wind_right = world.wind.x - world.wind.y >= 0.0;
-        items.push((hole.cup.x + hole.cup.y, Item::Flag(snap(cam.project(hole.cup)), wind_right, world.tick)));
-        items.push((golfer_at.x + golfer_at.y - 0.05, Item::Sprite(pose, golfer_screen, !facing_right)));
+        let wind_right = world.wind.x >= 0.0;
+        items.push((hole.cup.y, Item::Flag(snap(cam.project(hole.cup)), wind_right, world.tick)));
+        items.push((golfer_at.y - 0.02, Item::Sprite(pose, golfer_screen, !facing_right)));
         if world.phase != Phase::Holed {
             let on_tee = world.strokes == 0 && world.phase == Phase::Aiming;
             if on_tee {
-                items.push((ball.x + ball.y - 0.01, Item::Sprite("peg", snap(cam.project(ball)), false)));
+                items.push((ball.y - 0.01, Item::Sprite("peg", snap(cam.project(ball)), false)));
             }
             let lift = if on_tee { BALL_LIFT + 1.0 / Z_PX } else { BALL_LIFT };
-            items.push((ball.x + ball.y, Item::Ball(snap(cam.project(ball + V3::new(0.0, 0.0, lift))))));
+            let height = (ball.z - hole.ground(ball.x, ball.y)).max(0.0);
+            items.push((ball.y, Item::Ball(snap(cam.project(ball + V3::new(0.0, 0.0, lift))), height)));
         }
         items.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (_, item) in &items {
             match *item {
                 Item::Sprite(name, (x, y), flip) => out.blit(art.sprite(name), x as i32, y as i32, flip),
-                Item::Ball((x, y)) => out.blit(art.sprite("ball"), x as i32, y as i32, false),
+                Item::Ball((x, y), height) => {
+                    let name = if height > 2.2 { "ball_l" } else if height > 0.9 { "ball_m" } else { "ball" };
+                    out.blit(art.sprite(name), x as i32, y as i32, false)
+                }
                 Item::Flag((x, y), right, tick) => {
                     let (x, y) = (x as i32, y as i32);
                     let top = y - 26;
@@ -221,15 +274,16 @@ impl Scene {
             && let Some(land) = ui.preview.iter().skip(1).find(|p| !p.airborne)
         {
             let c = snap(cam.project(land.pos));
-            out.ellipse_ring(c, 5.0, 2.5, WHITE, 0.9);
-            out.ellipse_ring((c.0, c.1 + 1.0), 5.0, 2.5, INK, 0.25);
+            out.ellipse_ring(c, 5.0, 4.0, WHITE, 0.9);
+            out.ellipse_ring((c.0, c.1 + 1.0), 5.0, 4.0, INK, 0.25);
         }
     }
 }
 
-/// Convenience for headless use: render a world with a given UI to a new canvas.
+/// Convenience for headless use: render at the scene's viewport size.
 pub fn render(scene: &mut Scene, world: &World, ui: &Ui) -> Canvas {
-    let mut c = Canvas::new(W, H, palette::SKY[0]);
+    let (w, h) = scene.viewport();
+    let mut c = Canvas::new(w, h, palette::SKY[0]);
     scene.render(world, ui, &mut c);
     c
 }

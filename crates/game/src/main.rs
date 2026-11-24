@@ -3,8 +3,9 @@
 //! all drawing in golf-view, so what the driver screenshots is what you see.
 
 use golf_sim::{Club, DT, Event, Hole, Phase, Swing, World, parse_clubs, score_name};
-use golf_view::{self as view, Scene, Ui, raster::Canvas};
+use golf_view::{self as view, Scene, Ui, hud, raster::Canvas};
 use macroquad::prelude::*;
+use std::collections::HashMap;
 
 mod embedded {
     include!(concat!(env!("OUT_DIR"), "/content.rs"));
@@ -15,9 +16,25 @@ const CHARGE_PER_SEC: f32 = 0.9;
 const AIM_DEG_PER_SEC: f32 = 70.0;
 const MAX_STEPS_PER_FRAME: u32 = 5;
 const TOAST_SECS: f32 = 2.5;
+/// A press that moves less than this (native px) is a tap, not a pan.
+const TAP_SLOP: f32 = 3.0;
+const DOUBLE_TAP_SECS: f64 = 0.3;
+/// Finger-distance ratio that steps the zoom by one integer scale.
+const PINCH_STEP: f32 = 1.25;
+/// Grab radius (native px) around the landing ring for drag-to-aim; generous
+/// because a fingertip covers ~10 native px on a phone.
+const RING_GRAB: f32 = 16.0;
 
 fn window_conf() -> Conf {
-    Conf { window_title: "Cozy Golf".into(), window_width: 960, window_height: 540, window_resizable: true, ..Default::default() }
+    Conf {
+        window_title: "Cozy Golf".into(),
+        window_width: 960,
+        window_height: 540,
+        window_resizable: true,
+        // Physical pixels, so the integer pixel-art scale is crisp on phones.
+        high_dpi: true,
+        ..Default::default()
+    }
 }
 
 struct Content {
@@ -81,6 +98,54 @@ mod disk {
     }
 }
 
+/// What is charging the swing: the keyboard or the on-screen button.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Charge {
+    Key,
+    Pointer,
+}
+
+/// The single active pointer gesture (touch or mouse).
+#[derive(Clone, Copy)]
+enum Gesture {
+    Idle,
+    /// Pressed on the course; becomes a Pan once it moves past TAP_SLOP.
+    Tap { start: Vec2, last: Vec2 },
+    Pan { last: Vec2 },
+    /// Two fingers: zoom. `d0` is the finger distance at the last zoom step.
+    /// Stays active until every finger lifts (no stray pan/tap afterwards).
+    Pinch { d0: f32 },
+    /// Dragging the landing ring: aim follows the finger.
+    Aim,
+    Swing,
+    Button,
+}
+
+enum Ptr {
+    Down(Vec2),
+    Move(Vec2),
+    Up(Vec2),
+}
+
+/// Screen ↔ native mapping for the current frame. Everything here is in
+/// *physical* pixels: macroquad reports touches in physical pixels but the
+/// screen size and mouse in logical (CSS) pixels, so those get multiplied by
+/// the DPI scale. Mixing the two broke taps on high-DPI phones.
+#[derive(Clone, Copy)]
+struct Screen {
+    /// Physical pixels per native pixel.
+    scale: f32,
+    ox: f32,
+    oy: f32,
+    dpi: f32,
+}
+
+impl Screen {
+    fn native(&self, p: Vec2) -> (f32, f32) {
+        ((p.x - self.ox) / self.scale, (p.y - self.oy) / self.scale)
+    }
+}
+
 struct Game {
     content: Content,
     hole_idx: usize,
@@ -89,13 +154,27 @@ struct Game {
     club_idx: usize,
     aim_deg: f32,
     power: f32,
-    charging: bool,
+    charging: Option<Charge>,
+    gesture: Gesture,
+    touch_id: Option<u64>,
+    /// Every finger currently down (physical px), for pinch.
+    fingers: HashMap<u64, Vec2>,
+    touch_mode: bool,
+    /// Zoom: offset from the default integer scale for this screen.
+    zoom: i32,
+    /// After a zoom: keep this map pixel under this physical screen point.
+    zoom_anchor: Option<((f32, f32), Vec2)>,
+    last_tap: f64,
+    screen: Screen,
     pending: Option<Swing>,
     shots: Vec<Swing>,
     acc: f32,
     toast: Option<(String, f32)>,
     canvas: Canvas,
     texture: Texture2D,
+    /// Last shot preview and the swing it was simulated for (it's ~1-2 ms, so
+    /// only re-run when aim, club, power or the ball change).
+    preview: Option<(Swing, golf_sim::V3, Vec<golf_sim::PathPoint>)>,
 }
 
 impl Game {
@@ -112,13 +191,22 @@ impl Game {
             club_idx: 0,
             aim_deg: 0.0,
             power: 0.7,
-            charging: false,
+            charging: None,
+            gesture: Gesture::Idle,
+            touch_id: None,
+            fingers: HashMap::new(),
+            touch_mode: false,
+            zoom: 0,
+            zoom_anchor: None,
+            last_tap: -1.0,
+            screen: Screen { scale: 2.0, ox: 0.0, oy: 0.0, dpi: 1.0 },
             pending: None,
             shots: Vec::new(),
             acc: 0.0,
             toast: None,
             canvas,
             texture,
+            preview: None,
         };
         g.load_hole(0);
         g
@@ -132,7 +220,8 @@ impl Game {
         self.toast = None;
         self.aim_deg = self.world.aim_to_cup_deg();
         self.club_idx = 0;
-        self.charging = false;
+        self.charging = None;
+        self.gesture = Gesture::Idle;
         self.pending = None;
         self.shots.clear();
         self.acc = 0.0;
@@ -163,22 +252,42 @@ impl Game {
             if is_key_pressed(KeyCode::Down) || is_key_pressed(KeyCode::S) {
                 self.club_idx = (self.club_idx + 1) % n_clubs;
             }
-            if is_key_pressed(KeyCode::Space) {
-                self.charging = true;
+            if is_key_pressed(KeyCode::Space) && self.charging.is_none() {
+                self.charging = Some(Charge::Key);
                 self.power = 0.0;
             }
-            if self.charging {
-                if is_key_down(KeyCode::Space) {
-                    self.power = (self.power + CHARGE_PER_SEC * dt).min(1.0);
-                }
-                if is_key_released(KeyCode::Space) {
-                    self.charging = false;
-                    self.pending = Some(Swing { club: self.club().id.clone(), aim_deg: self.aim_deg, power: self.power });
-                }
-                if is_key_pressed(KeyCode::Escape) {
-                    self.charging = false;
-                }
+            if self.charging == Some(Charge::Key) && is_key_released(KeyCode::Space) {
+                self.release_swing();
             }
+            if is_key_pressed(KeyCode::Escape) {
+                self.charging = None;
+            }
+        }
+        for ev in self.pointer_events() {
+            self.on_pointer(ev);
+        }
+        let held = match self.charging {
+            Some(Charge::Key) => is_key_down(KeyCode::Space),
+            Some(Charge::Pointer) => matches!(self.gesture, Gesture::Swing),
+            None => false,
+        };
+        if held {
+            self.power = (self.power + CHARGE_PER_SEC * dt).min(1.0);
+        }
+        if is_key_pressed(KeyCode::C) {
+            self.scene.rig.recenter();
+        }
+        let centre = vec2(screen_width(), screen_height()) * self.screen.dpi / 2.0;
+        if is_key_pressed(KeyCode::Equal) || is_key_pressed(KeyCode::KpAdd) {
+            self.zoom_by(1, centre);
+        }
+        if is_key_pressed(KeyCode::Minus) || is_key_pressed(KeyCode::KpSubtract) {
+            self.zoom_by(-1, centre);
+        }
+        let wheel = mouse_wheel().1;
+        if wheel != 0.0 {
+            let m: Vec2 = mouse_position().into();
+            self.zoom_by(if wheel > 0.0 { 1 } else { -1 }, m * self.screen.dpi);
         }
 
         if is_key_pressed(KeyCode::R) {
@@ -228,6 +337,200 @@ impl Game {
         }
     }
 
+    fn release_swing(&mut self) {
+        if self.charging.take().is_some() && self.world.phase == Phase::Aiming {
+            // Same 1% steps as the preview, so the shot matches what was shown.
+            let power = (self.power * 100.0).round() / 100.0;
+            self.pending = Some(Swing { club: self.club().id.clone(), aim_deg: self.aim_deg, power });
+        }
+    }
+
+    /// Touches and the left mouse button as one pointer (physical px). The
+    /// first finger drives taps/pans/buttons; a second finger turns the
+    /// gesture into a pinch (handled here, not emitted).
+    fn pointer_events(&mut self) -> Vec<Ptr> {
+        let mut out = Vec::new();
+        for t in touches() {
+            self.touch_mode = true;
+            match t.phase {
+                TouchPhase::Started | TouchPhase::Moved | TouchPhase::Stationary => {
+                    self.fingers.insert(t.id, t.position);
+                }
+                TouchPhase::Ended | TouchPhase::Cancelled => {
+                    self.fingers.remove(&t.id);
+                }
+            }
+            let mine = self.touch_id == Some(t.id);
+            match t.phase {
+                TouchPhase::Started if self.touch_id.is_none() && self.fingers.len() == 1 => {
+                    self.touch_id = Some(t.id);
+                    out.push(Ptr::Down(t.position));
+                }
+                TouchPhase::Moved | TouchPhase::Stationary if mine => out.push(Ptr::Move(t.position)),
+                TouchPhase::Ended | TouchPhase::Cancelled if mine => {
+                    self.touch_id = None;
+                    out.push(Ptr::Up(t.position));
+                }
+                _ => {}
+            }
+        }
+        self.pinch(&mut out);
+        if !self.touch_mode {
+            let m = Vec2::from(mouse_position()) * self.screen.dpi;
+            if is_mouse_button_pressed(MouseButton::Left) {
+                out.push(Ptr::Down(m));
+            } else if is_mouse_button_down(MouseButton::Left) {
+                out.push(Ptr::Move(m));
+            }
+            if is_mouse_button_released(MouseButton::Left) {
+                out.push(Ptr::Up(m));
+            }
+        }
+        out
+    }
+
+    /// Two fingers down: zoom one integer scale per PINCH_STEP of spread,
+    /// anchored at the midpoint. Swing/button presses are never hijacked.
+    fn pinch(&mut self, out: &mut Vec<Ptr>) {
+        let pts: Vec<Vec2> = self.fingers.values().copied().take(2).collect();
+        if let Gesture::Pinch { d0 } = self.gesture {
+            out.clear();
+            if self.fingers.is_empty() {
+                self.gesture = Gesture::Idle;
+                self.touch_id = None;
+            } else if pts.len() == 2 {
+                let (d, mid) = (pts[0].distance(pts[1]).max(1.0), (pts[0] + pts[1]) / 2.0);
+                if d / d0 > PINCH_STEP {
+                    self.zoom_by(1, mid);
+                    self.gesture = Gesture::Pinch { d0: d };
+                } else if d0 / d > PINCH_STEP {
+                    self.zoom_by(-1, mid);
+                    self.gesture = Gesture::Pinch { d0: d };
+                }
+            }
+            return;
+        }
+        if pts.len() == 2 && !matches!(self.gesture, Gesture::Swing | Gesture::Button) {
+            out.clear();
+            self.gesture = Gesture::Pinch { d0: pts[0].distance(pts[1]).max(1.0) };
+        }
+    }
+
+    /// Step the zoom, keeping the map point under `at` (physical px) in place.
+    fn zoom_by(&mut self, dz: i32, at: Vec2) {
+        let (x, y) = self.screen.native(at);
+        let map = self.scene.rig.screen_to_map(x, y);
+        self.zoom += dz;
+        self.zoom_anchor = Some((map, at));
+    }
+
+    fn layout(&self) -> hud::Layout {
+        let mut ui = Ui::idle(&self.world);
+        ui.club = self.club().name.clone();
+        hud::layout(self.canvas.w, self.canvas.h, &ui)
+    }
+
+    fn on_pointer(&mut self, ev: Ptr) {
+        let lay = self.layout();
+        let aiming = self.world.phase == Phase::Aiming;
+        match ev {
+            Ptr::Down(p) => {
+                let (x, y) = self.screen.native(p);
+                self.gesture = if lay.swing.contains(x, y) {
+                    if aiming && self.charging.is_none() {
+                        self.charging = Some(Charge::Pointer);
+                        self.power = 0.0;
+                    }
+                    Gesture::Swing
+                } else if lay.club.contains(x, y) {
+                    if aiming {
+                        self.club_idx = (self.club_idx + 1) % self.content.clubs.len();
+                    }
+                    Gesture::Button
+                } else if aiming && self.near_landing(x, y) {
+                    Gesture::Aim
+                } else {
+                    Gesture::Tap { start: p, last: p }
+                };
+            }
+            Ptr::Move(p) => match self.gesture {
+                Gesture::Tap { start, last } => {
+                    if (p - start).length() / self.screen.scale > TAP_SLOP {
+                        self.pan(p - last);
+                        self.gesture = Gesture::Pan { last: p };
+                    } else {
+                        self.gesture = Gesture::Tap { start, last: p };
+                    }
+                }
+                Gesture::Pan { last } => {
+                    self.pan(p - last);
+                    self.gesture = Gesture::Pan { last: p };
+                }
+                Gesture::Aim => {
+                    let (x, y) = self.screen.native(p);
+                    self.aim_at(x, y);
+                }
+                Gesture::Swing => {
+                    // Slide well off the button to cancel the swing.
+                    let (x, y) = self.screen.native(p);
+                    if self.charging == Some(Charge::Pointer) && lay.swing.dist(x, y) > lay.swing.r * 2.5 {
+                        self.charging = None;
+                        self.toast("Swing cancelled");
+                    }
+                }
+                _ => {}
+            },
+            Ptr::Up(p) => {
+                match self.gesture {
+                    Gesture::Swing if self.charging == Some(Charge::Pointer) => self.release_swing(),
+                    Gesture::Tap { .. } => {
+                        let (x, y) = self.screen.native(p);
+                        self.tap(x, y);
+                    }
+                    _ => {}
+                }
+                self.gesture = Gesture::Idle;
+            }
+        }
+    }
+
+    fn pan(&mut self, delta: Vec2) {
+        let s = self.screen.scale;
+        self.scene.rig.pan(&self.world, delta.x / s, delta.y / s);
+    }
+
+    fn tap(&mut self, x: f32, y: f32) {
+        if self.world.phase == Phase::Holed {
+            self.load_hole(self.hole_idx + 1);
+            return;
+        }
+        let now = get_time();
+        if now - self.last_tap < DOUBLE_TAP_SECS {
+            self.scene.rig.recenter();
+        }
+        self.last_tap = now;
+        if self.world.phase == Phase::Aiming {
+            self.aim_at(x, y);
+        }
+    }
+
+    /// Aim at the ground under a native screen pixel.
+    fn aim_at(&mut self, x: f32, y: f32) {
+        let target = self.scene.screen_to_ground(&self.world, x, y);
+        let d = target - self.world.ball.pos;
+        if d.len_xy() > 0.3 {
+            self.aim_deg = golf_sim::math::deg(golf_sim::math::atan2(d.y, d.x));
+        }
+    }
+
+    /// Is (x, y) on the landing ring of the current preview?
+    fn near_landing(&self, x: f32, y: f32) -> bool {
+        Scene::landing(&self.ui()).is_some_and(|p| {
+            let (lx, ly) = self.scene.world_to_screen(p);
+            (lx - x).hypot(ly - y) <= RING_GRAB
+        })
+    }
+
     fn on_event(&mut self, e: Event, input: Option<&Swing>) {
         match e {
             Event::Swing { .. } => self.shots.extend(input.cloned()),
@@ -256,39 +559,79 @@ impl Game {
         }
     }
 
+    fn update_preview(&mut self) {
+        if self.world.phase != Phase::Aiming {
+            self.preview = None;
+            return;
+        }
+        // Power in 1% steps: charging changes it every frame.
+        let power = (self.power.max(0.15) * 100.0).round() / 100.0;
+        let swing = Swing { club: self.club().id.clone(), aim_deg: self.aim_deg, power };
+        let ball = self.world.ball.pos;
+        let fresh = self.preview.as_ref().is_some_and(|(s, b, _)| *s == swing && *b == ball);
+        if !fresh {
+            let path = self.world.simulate(&swing).path;
+            self.preview = Some((swing, ball, path));
+        }
+    }
+
     fn ui(&self) -> Ui {
-        let preview = if self.world.phase == Phase::Aiming {
-            let swing = Swing { club: self.club().id.clone(), aim_deg: self.aim_deg, power: self.power.max(0.15) };
-            self.world.simulate(&swing).path
-        } else {
-            Vec::new()
+        let preview = match &self.preview {
+            Some((_, _, path)) if self.world.phase == Phase::Aiming => path.clone(),
+            _ => Vec::new(),
         };
         Ui {
             hud: true,
             help: self.world.strokes == 0,
+            touch: self.touch_mode,
             hole_no: self.hole_idx + 1,
             club: self.club().name.clone(),
             aim_deg: self.aim_deg,
             power: self.power,
-            charging: self.charging,
+            charging: self.charging.is_some(),
             preview,
             toast: self.toast.as_ref().map(|(m, _)| m.clone()),
         }
     }
 
+    /// Fit the native canvas to the window: integer scale (default + zoom),
+    /// filling the screen. Works in physical pixels (see `Screen`).
+    fn fit_screen(&mut self) {
+        let dpi = screen_dpi_scale();
+        let (pw, ph) = (screen_width() * dpi, screen_height() * dpi);
+        let (_, _, base) = view::native_size(pw, ph);
+        let (lo, hi) = view::scale_range(pw, ph);
+        let scale = (base as i32 + self.zoom).clamp(lo as i32, hi as i32);
+        self.zoom = scale - base as i32;
+        let (nw, nh, scale) = view::native_size_at(pw, ph, scale as u32);
+        if (nw, nh) != (self.canvas.w, self.canvas.h) {
+            self.canvas = Canvas::new(nw, nh, view::palette::SKY[0]);
+            self.texture = Texture2D::from_rgba8(nw as u16, nh as u16, &self.canvas.px);
+            self.texture.set_filter(FilterMode::Nearest);
+            self.scene.set_viewport(nw, nh);
+        }
+        let s = scale as f32;
+        self.screen = Screen { scale: s, ox: ((pw - nw as f32 * s) / 2.0).floor(), oy: ((ph - nh as f32 * s) / 2.0).floor(), dpi };
+        if let Some((map, at)) = self.zoom_anchor.take() {
+            if !self.scene.rig.is_snapped() {
+                self.scene.rig.snap(&self.world);
+            }
+            let (x, y) = self.screen.native(at);
+            self.scene.rig.put(&self.world, map, (x, y));
+        }
+    }
+
     fn draw(&mut self) {
+        self.update_preview();
         let ui = self.ui();
         self.scene.render(&self.world, &ui, &mut self.canvas);
-        self.texture.update_from_bytes(view::W as u32, view::H as u32, &self.canvas.px);
-
-        clear_background(Color::from_rgba(40, 52, 50, 255));
-        let (sw, sh) = (screen_width(), screen_height());
-        let (vw, vh) = (view::W as f32, view::H as f32);
-        let fit = (sw / vw).min(sh / vh);
-        let scale = if fit >= 1.0 { fit.floor() } else { fit };
-        let (dw, dh) = (vw * scale, vh * scale);
-        let (ox, oy) = (((sw - dw) / 2.0).floor(), ((sh - dh) / 2.0).floor());
-        draw_texture_ex(&self.texture, ox, oy, WHITE, DrawTextureParams { dest_size: Some(vec2(dw, dh)), ..Default::default() });
+        let (nw, nh) = (self.canvas.w, self.canvas.h);
+        self.texture.update_from_bytes(nw as u32, nh as u32, &self.canvas.px);
+        clear_background(BLACK);
+        // macroquad draws in logical pixels: convert from physical.
+        let Screen { scale, ox, oy, dpi } = self.screen;
+        let dest = vec2(nw as f32 * scale, nh as f32 * scale) / dpi;
+        draw_texture_ex(&self.texture, ox / dpi, oy / dpi, WHITE, DrawTextureParams { dest_size: Some(dest), ..Default::default() });
     }
 }
 
@@ -298,8 +641,11 @@ async fn main() {
         Ok(c) => c,
         Err(e) => panic!("content failed validation:\n{e}"),
     };
+    // Touches are handled directly; don't also replay them as mouse clicks.
+    simulate_mouse_with_touch(false);
     let mut game = Game::new(content);
     loop {
+        game.fit_screen();
         game.update();
         game.draw();
         next_frame().await;

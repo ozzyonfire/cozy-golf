@@ -1,0 +1,202 @@
+//! Camera: a viewport over the map in top-down pixel space.
+//!
+//! The view looks straight down with a slight oblique tilt: ground x/y map
+//! 1:1 to screen x/y (`TILE` px per world unit) and height lifts things up the
+//! screen by `Z_PX` per unit. Hills read through shading, a flying ball rises
+//! off its shadow, and the projection stays affine (exact triangle fills).
+//!
+//! The rig follows the action deterministically (updated per sim tick, not per
+//! frame) so driver frames match the game: it frames ball + cup while aiming,
+//! follows the ball in flight, and yields to manual panning until the next swing.
+
+use crate::{TILE, Z_PX};
+use golf_sim::{Event, Hole, Phase, V3, World};
+
+/// World → screen: screen = top(p) + (ox, oy). Offsets are whole pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Camera {
+    pub ox: f32,
+    pub oy: f32,
+}
+
+pub fn top(p: V3) -> (f32, f32) {
+    (p.x * TILE, p.y * TILE - p.z * Z_PX)
+}
+
+impl Camera {
+    pub fn project(&self, p: V3) -> (f32, f32) {
+        let (x, y) = top(p);
+        (x + self.ox, y + self.oy)
+    }
+
+    /// Screen pixel → the ground point under it (iterates to account for terrain height).
+    pub fn unproject(&self, hole: &Hole, sx: f32, sy: f32) -> V3 {
+        let mut p = V3::ZERO;
+        for _ in 0..8 {
+            let x = (sx - self.ox) / TILE;
+            let y = (sy - self.oy + p.z * Z_PX) / TILE;
+            p = V3::new(x, y, hole.ground(x, y));
+        }
+        p
+    }
+}
+
+/// Extent of everything drawn for a hole (terrain, trees, front cliff, shadow) in screen pixels.
+#[derive(Clone, Copy, Debug)]
+pub struct Bounds {
+    pub min_x: f32,
+    pub min_y: f32,
+    pub max_x: f32,
+    pub max_y: f32,
+}
+
+impl Bounds {
+    pub fn of(hole: &Hole) -> Bounds {
+        let (w, h) = (hole.w as f32, hole.h as f32);
+        let mut max_z: f32 = 0.0;
+        for cj in 0..=hole.h {
+            for ci in 0..=hole.w {
+                max_z = max_z.max(hole.corner(ci, cj));
+            }
+        }
+        Bounds {
+            min_x: -16.0,
+            max_x: (w * TILE + 16.0).ceil(),
+            min_y: (-max_z * Z_PX - 38.0).floor(),
+            max_y: (h * TILE + 1.6 * Z_PX + 20.0).ceil(),
+        }
+    }
+    pub fn width(&self) -> usize {
+        (self.max_x - self.min_x) as usize
+    }
+    pub fn height(&self) -> usize {
+        (self.max_y - self.min_y) as usize
+    }
+}
+
+/// Keep a centre coordinate inside the map; centre the map if it fits.
+fn clamp_axis(c: f32, view: f32, lo: f32, hi: f32) -> f32 {
+    if hi - lo <= view { (lo + hi) / 2.0 } else { c.clamp(lo + view / 2.0, hi - view / 2.0) }
+}
+
+#[derive(Clone, Debug)]
+pub struct Rig {
+    /// Centre of the view in map pixels.
+    pub centre: (f32, f32),
+    /// True while the player has panned by hand; cleared by the next swing.
+    pub manual: bool,
+    snapped: bool,
+    view: (f32, f32),
+}
+
+impl Default for Rig {
+    fn default() -> Self {
+        Rig { centre: (0.0, 0.0), manual: false, snapped: false, view: (crate::W as f32, crate::H as f32) }
+    }
+}
+
+const FOLLOW: f32 = 0.08;
+/// While aiming, keep the ball at least this far (px) from the viewport edges
+/// (left/right, top, bottom). Top and bottom clear the HUD bars and leave the
+/// golfer room; the bottom bar (club card + SWING button) is the taller one.
+const FRAME_MARGIN_X: f32 = 36.0;
+const FRAME_MARGIN_TOP: f32 = 64.0;
+const FRAME_MARGIN_BOTTOM: f32 = 84.0;
+
+impl Rig {
+    pub fn set_viewport(&mut self, w: usize, h: usize) {
+        self.view = (w as f32, h as f32);
+    }
+
+    pub fn viewport(&self) -> (usize, usize) {
+        (self.view.0 as usize, self.view.1 as usize)
+    }
+
+    fn target(&self, world: &World) -> (f32, f32) {
+        let ball = top(world.ball.pos);
+        let cup = top(world.hole.cup);
+        match world.phase {
+            Phase::Moving => ball,
+            Phase::Holed => cup,
+            Phase::Aiming => {
+                // Lean from the ball toward the cup, but keep the ball inside
+                // the margins: centre c puts the ball at b - c + view/2.
+                let lean = |b: f32, c: f32, view: f32, lo_margin: f32, hi_margin: f32| {
+                    let (lo, hi) = (b - view / 2.0 + hi_margin, b + view / 2.0 - lo_margin);
+                    let want = (b + c) / 2.0;
+                    if lo <= hi { want.clamp(lo, hi) } else { (lo + hi) / 2.0 }
+                };
+                (
+                    lean(ball.0, cup.0, self.view.0, FRAME_MARGIN_X, FRAME_MARGIN_X),
+                    lean(ball.1, cup.1, self.view.1, FRAME_MARGIN_TOP, FRAME_MARGIN_BOTTOM),
+                )
+            }
+        }
+    }
+
+    fn clamp(&self, c: (f32, f32), b: &Bounds) -> (f32, f32) {
+        (clamp_axis(c.0, self.view.0, b.min_x, b.max_x), clamp_axis(c.1, self.view.1, b.min_y, b.max_y))
+    }
+
+    /// Advance one sim tick.
+    pub fn on_step(&mut self, world: &World, events: &[Event]) {
+        if events.iter().any(|e| matches!(e, Event::Swing { .. })) {
+            self.manual = false;
+        }
+        let b = Bounds::of(&world.hole);
+        if !self.snapped {
+            self.centre = self.clamp(self.target(world), &b);
+            self.snapped = true;
+        } else if !self.manual {
+            let t = self.clamp(self.target(world), &b);
+            self.centre.0 += (t.0 - self.centre.0) * FOLLOW;
+            self.centre.1 += (t.1 - self.centre.1) * FOLLOW;
+        }
+        self.centre = self.clamp(self.centre, &b);
+    }
+
+    /// Jump straight to the framing target (new hole, first frame).
+    pub fn snap(&mut self, world: &World) {
+        self.snapped = true;
+        self.manual = false;
+        let b = Bounds::of(&world.hole);
+        self.centre = self.clamp(self.target(world), &b);
+    }
+
+    pub fn is_snapped(&self) -> bool {
+        self.snapped
+    }
+
+    pub fn unsnap(&mut self) {
+        self.snapped = false;
+        self.manual = false;
+    }
+
+    /// Drag by (dx, dy) native pixels: the map follows the finger.
+    pub fn pan(&mut self, world: &World, dx: f32, dy: f32) {
+        self.manual = true;
+        let b = Bounds::of(&world.hole);
+        self.centre = self.clamp((self.centre.0 - dx, self.centre.1 - dy), &b);
+    }
+
+    /// Map pixel under a native screen pixel.
+    pub fn screen_to_map(&self, x: f32, y: f32) -> (f32, f32) {
+        (self.centre.0 + x - self.view.0 / 2.0, self.centre.1 + y - self.view.1 / 2.0)
+    }
+
+    /// Move the view so map pixel `map` sits under native screen pixel `at`
+    /// (zoom anchoring). Counts as manual camera control.
+    pub fn put(&mut self, world: &World, map: (f32, f32), at: (f32, f32)) {
+        self.manual = true;
+        let b = Bounds::of(&world.hole);
+        self.centre = self.clamp((map.0 - at.0 + self.view.0 / 2.0, map.1 - at.1 + self.view.1 / 2.0), &b);
+    }
+
+    pub fn recenter(&mut self) {
+        self.manual = false;
+    }
+
+    pub fn camera(&self) -> Camera {
+        Camera { ox: (self.view.0 / 2.0 - self.centre.0).round(), oy: (self.view.1 / 2.0 - self.centre.1).round() }
+    }
+}

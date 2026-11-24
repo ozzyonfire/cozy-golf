@@ -116,7 +116,7 @@ impl Fx {
             let fade = 1.0 - p.life as f32 / p.max as f32;
             if p.ring {
                 let r = 2.5 + p.life as f32 * 0.22;
-                c.ellipse_ring((x, y), r, r * 0.5, p.color, fade.min(0.9));
+                c.ellipse_ring((x, y), r, r * 0.75, p.color, fade.min(0.9));
             } else {
                 c.blend(x as i32, y as i32, p.color, (fade * 2.0).min(1.0));
                 if p.vel.z != 0.0 {

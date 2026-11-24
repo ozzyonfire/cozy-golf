@@ -2,16 +2,41 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- No browser zoom: pinch/double-tap belong to the game. -->
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <!-- "Add to Home Screen" launches full screen with no browser chrome. -->
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="theme-color" content="#9fcfc9">
   <title>Cozy Golf</title>
   <style>
-    html, body { margin: 0; height: 100%; overflow: hidden; background: #283432; }
-    canvas { display: block; width: 100vw; height: 100vh; outline: none; image-rendering: pixelated; }
+    html, body {
+      margin: 0; height: 100%; overflow: hidden; background: #9fcfc9;
+      overscroll-behavior: none;            /* no pull-to-refresh / bounce */
+      -webkit-user-select: none; user-select: none;
+      -webkit-touch-callout: none;
+      -webkit-tap-highlight-color: transparent;
+    }
+    canvas {
+      display: block; outline: none;
+      position: fixed; inset: 0;
+      width: 100vw; height: 100vh; height: 100dvh;   /* dvh: excludes mobile URL bar */
+      touch-action: none;                   /* all gestures go to the game */
+      image-rendering: pixelated;
+    }
   </style>
 </head>
 <body>
   <canvas id="glcanvas" tabindex="1"></canvas>
   <script src="gl.js"></script>
-  <script>load("golf.wasm"); document.getElementById("glcanvas").focus();</script>
+  <script>
+    load("golf.wasm");
+    const c = document.getElementById("glcanvas");
+    c.focus();
+    c.addEventListener("contextmenu", e => e.preventDefault());
+    // iOS Safari ignores user-scalable=no for pinch; block gesture events too.
+    document.addEventListener("gesturestart", e => e.preventDefault());
+  </script>
 </body>
 </html>

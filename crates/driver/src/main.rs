@@ -24,13 +24,14 @@ commands:
       while the ball moves, --contact tiles those frames into one sheet
       (--crop x,y,w,h zooms ×3 on a native-pixel region; also applies to --png), --trace writes one JSON snapshot per tick.
       Final-frame staging: --preview SHOT (aim arc), --toast TEXT, --charging,
-      --hud false. --settle TICKS keeps time running after the last
+      --hud false, --touch true (touch hints). --size WxH sets the native
+      viewport (default phone portrait 293x633; desktop 480x270). --settle TICKS keeps time running after the last
       shot (frames included) so effects play out.
 
   best --hole FILE [--seed N] [--shots FILE] [--club ID] [--top N]
       Brute-force search for the best next shot (after any --shots).
 
-  bench --hole FILE [--frames N]
+  bench --hole FILE [--frames N] [--size WxH]
       Time terrain build + per-frame render (sim preview included).
 
   art [--png FILE] [--scale N]
@@ -201,10 +202,25 @@ fn write_png(path: &Path, c: &Canvas) -> Result<(), String> {
     w.write_image_data(&c.px).map_err(|e| err(&e))
 }
 
+/// Viewport from --size WxH (native pixels), default phone portrait (view::W x view::H).
+fn new_scene(args: &Args) -> Result<Scene, String> {
+    let mut scene = Scene::new();
+    let (w, h) = match args.get("size") {
+        None => (golf_view::W, golf_view::H),
+        Some(v) => match v.split_once('x').map(|(a, b)| (a.parse::<usize>(), b.parse::<usize>())) {
+            Some((Ok(w), Ok(h))) if (64..=4096).contains(&w) && (64..=4096).contains(&h) => (w, h),
+            _ => return Err(format!("--size: expected WxH native pixels like 293x633, got '{v}'")),
+        },
+    };
+    scene.set_viewport(w, h);
+    Ok(scene)
+}
+
 fn ui_for(world: &World, args: &Args, club: Option<&str>) -> Ui {
     let mut ui = Ui::idle(world);
     ui.hud = args.get("hud") != Some("false");
     ui.help = ui.hud;
+    ui.touch = args.get("touch").is_some_and(|v| v != "false");
     if let Some(c) = club.and_then(|id| world.club(id)) {
         ui.club = c.name.clone();
     }
@@ -334,7 +350,7 @@ fn cmd_run(args: &Args) -> Result<(), String> {
     };
     let mut trace = String::new();
     let tracing = args.get("trace").is_some();
-    let mut scene = Scene::new();
+    let mut scene = new_scene(args)?;
     let mut club: Option<String> = None;
 
     if let Some(dir) = &rec.dir {
@@ -545,17 +561,22 @@ fn cmd_autoplay(args: &Args) -> Result<(), String> {
 fn cmd_bench(args: &Args) -> Result<(), String> {
     let (world, _) = setup(args)?;
     let n: u32 = args.num("frames", 300)?;
-    let mut scene = Scene::new();
+    let mut scene = new_scene(args)?;
     let mut ui = ui_for(&world, args, None);
     let swing = Swing { club: world.clubs[0].id.clone(), aim_deg: world.aim_to_cup_deg(), power: 0.8 };
-    let mut canvas = Canvas::new(golf_view::W, golf_view::H, golf_view::palette::INK);
+    let (vw, vh) = scene.viewport();
+    let mut canvas = Canvas::new(vw, vh, golf_view::palette::INK);
     let t0 = std::time::Instant::now();
     scene.render(&world, &ui, &mut canvas); // includes building the terrain cache
     let first = t0.elapsed();
     let mut w = world.clone();
+    // The game caches the preview until aim/club/power change, so an idle
+    // frame simulates nothing; time the simulation separately.
+    let t_sim = std::time::Instant::now();
+    ui.preview = w.simulate(&swing).path;
+    let sim_ms = t_sim.elapsed().as_secs_f64() * 1000.0;
     let t1 = std::time::Instant::now();
     for _ in 0..n {
-        ui.preview = w.simulate(&swing).path;
         let ev = w.step(None);
         scene.on_step(&w, &ev);
         scene.render(&w, &ui, &mut canvas);
@@ -563,6 +584,7 @@ fn cmd_bench(args: &Args) -> Result<(), String> {
     let per = t1.elapsed().as_secs_f64() * 1000.0 / n as f64;
     print_json(&serde_json::json!({
         "first_frame_ms": first.as_secs_f64() * 1000.0,
+        "preview_sim_ms": sim_ms,
         "frame_ms": per,
         "budget_ms": 16.7,
         "verdict": if per < 4.0 { "ok" } else if per < 16.7 { "watch: wasm is ~1.5-2x slower" } else { "OVER BUDGET" },

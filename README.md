@@ -1,6 +1,6 @@
 # Cozy Golf
 
-A cozy isometric pixel-art golf game (roguelike to come). Rust + macroquad,
+A cozy top-down pixel-art golf game, phone-first (roguelike to come). Rust + macroquad,
 with a deterministic, headless-first core.
 
 ```sh

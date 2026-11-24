@@ -1,6 +1,7 @@
 # Cozy Golf: agent guide
 
-Cozy isometric pixel-art golf (roguelike direction). Rust + macroquad. Built
+Cozy top-down pixel-art golf (roguelike direction), built for phones in
+portrait first. Rust + macroquad. Built
 "agent-native": every behaviour can be run, seen and verified headlessly
 through one deterministic driver.
 
@@ -9,7 +10,7 @@ through one deterministic driver.
 | crate | role | may depend on |
 |---|---|---|
 | `crates/sim` (`golf-sim`) | rules + physics: `World::step(Option<&Swing>) -> Vec<Event>` at a fixed 60 Hz | serde, libm only |
-| `crates/view` (`golf-view`) | `Scene::render(world, ui)` → pixels, all software at 480×270: cached terrain layer (per-pixel materials, animated water + cloud shadows), depth-sorted sprites, fx, in-canvas HUD | sim |
+| `crates/view` (`golf-view`) | `Scene::render(world, ui)` → pixels, all software at the native size (phone portrait ~293×633): cached terrain layer (per-pixel materials, animated water + cloud shadows), depth-sorted sprites, fx, in-canvas HUD | sim |
 | `crates/driver` (`golf-driver`) | headless CLI: validate / run / best / autoplay, JSON out, PNG screenshots | sim, view |
 | `crates/game` (`golf`) | macroquad host only: window, input, builds `Ui`, uploads the software frame as a texture | sim, view, macroquad |
 | `content/` | holes (`holes/*.json`), clubs, hand-drawn sprites (`art/sprites.txt`), example shot scripts | n/a |
@@ -66,8 +67,43 @@ PNGs (Read tool) to check visuals. After tuning physics or editing a hole, run
 same shape. Corners average neighbouring tiles, so terrain is smooth slopes;
 ponds are water tiles set lower than their banks (depth shading uses this).
 `tee`/`cup` are `[column, row]`. Optional `wind: [x, y]`, otherwise it's rolled
-from the seed. Row 0 / column 0 is the back (top) corner on screen; +x runs
-down-right, +y runs down-left.
+from the seed. Row 0 is the top of the screen, +x runs right, +y runs down.
+Holes are tall (portrait): tee near the bottom, cup near the top.
+
+## Screen, camera, input
+
+- Projection (`camera::top`): top-down with a slight oblique tilt. Ground x/y
+  map straight to screen (`TILE` = 24 px per world unit), height lifts things up
+  the screen (`Z_PX` = 14 px per unit). Hills read through hill-shading; a flying
+  ball rises off its shadow and swaps to bigger sprites (`ball_m`, `ball_l`).
+  Sprites sort back to front by world y. The front (bottom) edge shows a cliff.
+- Native resolution adapts to the device (`view::native_size`, input in
+  *physical* pixels: largest integer scale keeping the short side ≥
+  `NATIVE_SHORT` = 190 px). iPhone portrait (1170×2532) → 195×422 @6 is the
+  reference (`view::W/H`, driver default); desktop 960×540 → 480×270. Lay out
+  the HUD relative to the canvas size and keep thumb controls at the bottom.
+- Zoom = a different integer scale (`native_size_at`, limits `scale_range`):
+  pinch on touch, mouse wheel or +/- on desktop, anchored on the fingers/cursor
+  via `Rig::put`. The HUD is in the same canvas, so it scales with the zoom.
+- Units gotcha (macroquad on the web): `touches()` are physical pixels, but
+  `screen_width()` and `mouse_position()` are logical (CSS) pixels. The game
+  converts everything to physical (`Screen`), and draws in logical
+  (divides by `dpi`). Mixing them breaks taps on high-DPI phones.
+- The terrain is cached for the whole map (`camera::Bounds`); `camera::Rig`
+  picks the viewport per sim tick (deterministic): frame ball+cup while aiming,
+  follow the ball in flight, manual pan until the next swing, clamp to the map.
+- Input (`game`): one pointer for touch + mouse (mouse ignored once a touch is
+  seen); a second finger turns it into a pinch. Drag = pan, tap course = aim
+  at that spot (`Scene::screen_to_ground`), drag starting on the landing ring =
+  fine aim (follows the finger), SWING button = hold to charge /
+  release to hit / slide off to cancel, club card = next club, double-tap or C =
+  recenter. Hit areas come from `hud::layout`, the same rects that are drawn.
+- Check layouts headlessly: default size is portrait (`--touch true` for touch
+  hints); `--size 480x270` for desktop, `422x195` for landscape phones,
+  `293x633` / `146x316` for zoomed out / in.
+- Aim framing keeps the ball clear of the HUD bars (`FRAME_MARGIN_*` in camera.rs).
+- The game caches the shot preview until aim/club/power(1% steps)/ball change;
+  the swing uses the same rounded power, so the preview is exactly the shot.
 
 ## Art
 
