@@ -47,7 +47,7 @@ cargo drive autoplay --hole ...                        # bot plays it; verdict o
 cargo drive run --hole ... --shot ... --contact out/s.png --every 5 --settle 40 \
   [--crop x,y,w,h]                                     # motion as one sheet; crop zooms ×3
 cargo drive run --hole ... --png out/a.png --preview '{"club":"driver","power":0.8}' \
-  --charging true --toast "Birdie!" [--crop ...] [--hud false]   # stage any UI state
+  --meter '{"cursor":0.05,"power":0.7}' --toast "Birdie!" [--crop ...] [--hud false]   # stage any UI state
 cargo drive art                                        # every sprite on a labelled sheet
 cargo drive bench --hole ...                           # ms per frame vs budget
 ```
@@ -55,8 +55,9 @@ cargo drive bench --hole ...                           # ms per frame vs budget
 Art review loop: change art/palette/terrain → `cargo drive art` and a `--png`
 (plus `--crop` on the detail) → look at it → iterate. For motion use `--contact`.
 
-Shots: `{"club", "power" 0..1, "aim_deg"?}` (absolute, world space, 0° = +x)
-or `"aim_offset_deg"` relative to the cup; default aims at the cup. Look at the
+Shots: `{"club", "power" 0..1, "aim_deg"?, "accuracy"?}` (aim absolute, world
+space, 0° = +x) or `"aim_offset_deg"` relative to the cup; default aims at the
+cup. `accuracy` is the swing meter's strike: 0 pure, -1 full hook, +1 full slice. Look at the
 PNGs (Read tool) to check visuals. After tuning physics or editing a hole, run
 `autoplay` on every hole and read the `verdict`.
 
@@ -93,11 +94,27 @@ Holes are tall (portrait): tee near the bottom, cup near the top.
   picks the viewport per sim tick (deterministic): frame ball+cup while aiming,
   follow the ball in flight, manual pan until the next swing, clamp to the map.
 - Input (`game`): one pointer for touch + mouse (mouse ignored once a touch is
-  seen); a second finger turns it into a pinch. Drag = pan, tap course = aim
-  at that spot (`Scene::screen_to_ground`), drag starting on the landing ring =
-  fine aim (follows the finger), SWING button = hold to charge /
-  release to hit / slide off to cancel, club card = next club, double-tap or C =
-  recenter. Hit areas come from `hud::layout`, the same rects that are drawn.
+  seen); a second finger turns it into a pinch. Drag = pan, tap course = set
+  the target (aim + distance, `Scene::screen_to_ground`), drag starting on the
+  ring = move the target, SWING = three-tap meter (below; while it runs a tap
+  anywhere counts), club card = next club, double-tap or C = recenter. Keys:
+  arrows L/R aim, W/S distance, Up/Down club, Space = meter, Esc cancels.
+  Hit areas come from `hud::layout`, the same rects that are drawn.
+
+## Swing
+
+- The ring is the *target*. The game solves the power whose pure strike
+  reaches it (`World::power_for`, bisection on `World::reach`) and caches the
+  preview keyed on club, aim, distance, ball, hole fingerprint and wind. The
+  ring is drawn at the preview's `ShotSim::contact()` with its carry in yards
+  (`YARDS_PER_UNIT` = 10); the hole card shows the pin distance.
+- Three-tap meter (`sim/src/meter.rs`, pure, host passes dt): tap 1 starts,
+  cursor rises 0→1 and bounces back (back at 0 = cancelled); tap 2 locks power
+  (the ink notch marks the target's power); the cursor falls toward the white
+  sweet line; tap 3 sets `accuracy` (early = hook, late = slice, inside
+  `SWEET` = pure; leaving the zone = full slice).
+- In the sim a miss turns the launch by `MISS_AIM_DEG`, curves the flight
+  sideways (`World::curve`, `MISS_CURVE`) and loses `MISS_SPEED_LOSS` speed.
 - Check layouts headlessly: default size is portrait (`--touch true` for touch
   hints); `--size 480x270` for desktop, `422x195` for landscape phones,
   `293x633` / `146x316` for zoomed out / in.

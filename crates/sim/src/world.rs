@@ -23,6 +23,12 @@ pub const CUP_MAX_ROLL_SPEED: f32 = 2.2;
 pub const CUP_MAX_LAND_SPEED: f32 = 1.5;
 /// Safety valve: any shot settles after this many ticks.
 pub const MAX_SHOT_TICKS: u32 = TICK_HZ * 20;
+/// A full miss (`accuracy` ±1) starts this many degrees off line...
+pub const MISS_AIM_DEG: f32 = 6.0;
+/// ...curves further that way in flight (sideways accel, units/s²)...
+pub const MISS_CURVE: f32 = 1.8;
+/// ...and loses this fraction of club speed.
+pub const MISS_SPEED_LOSS: f32 = 0.12;
 
 /// The only input the sim accepts. `aim_deg` is in world space: 0° = +x, 90° = +y.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -30,6 +36,14 @@ pub struct Swing {
     pub club: String,
     pub aim_deg: f32,
     pub power: f32,
+    /// Strike quality from the swing meter: 0 = pure, -1 = full hook (early,
+    /// curves left of the line of travel), +1 = full slice (late, curves right).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub accuracy: f32,
+}
+
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +84,8 @@ pub struct World {
     pub tick: u64,
     pub shot_ticks: u32,
     pub last_rest: V3,
+    /// Sideways acceleration of the current shot (from a mis-hit).
+    pub curve: f32,
 }
 
 /// Machine-readable view of the state, for the driver / tests / agents.
@@ -99,6 +115,18 @@ pub struct ShotSim {
     pub end: World,
 }
 
+impl ShotSim {
+    /// Where the shot first meets the ground: touchdown for lofted shots, the
+    /// stopping point for putts, the splash point for hazards, the cup if holed.
+    pub fn contact(&self) -> Option<V3> {
+        self.events.iter().find_map(|e| match e {
+            Event::Bounce { at, .. } | Event::Penalty { at, .. } | Event::Rest { at, .. } => Some(*at),
+            Event::Holed { .. } => Some(self.end.hole.cup),
+            _ => None,
+        })
+    }
+}
+
 impl World {
     pub fn new(hole: Hole, clubs: Vec<Club>, seed: u64) -> World {
         let wind = hole.wind.unwrap_or_else(|| {
@@ -119,6 +147,7 @@ impl World {
             tick: 0,
             shot_ticks: 0,
             last_rest: tee,
+            curve: 0.0,
         }
     }
 
@@ -183,18 +212,42 @@ impl World {
         ShotSim { path, events, end: w }
     }
 
+    /// How far (from the ball, horizontally) a shot first reaches the ground:
+    /// the landing point for lofted clubs, the resting point for putts.
+    pub fn reach(&self, swing: &Swing) -> f32 {
+        self.simulate(swing).contact().map_or(0.0, |p| p.dist_xy(self.ball.pos))
+    }
+
+    /// The power (0..1) whose pure strike reaches `dist`, by bisection on
+    /// `reach`. Clamps to full power when `dist` is out of range.
+    pub fn power_for(&self, club: &str, aim_deg: f32, dist: f32) -> f32 {
+        let at = |power: f32| self.reach(&Swing { club: club.into(), aim_deg, power, accuracy: 0.0 });
+        if at(1.0) <= dist {
+            return 1.0;
+        }
+        let (mut lo, mut hi) = (0.0f32, 1.0f32);
+        for _ in 0..16 {
+            let mid = (lo + hi) / 2.0;
+            if at(mid) < dist { lo = mid } else { hi = mid }
+        }
+        (lo + hi) / 2.0
+    }
+
     fn launch(&mut self, s: &Swing, ev: &mut Vec<Event>) {
         let Some(club) = self.club(&s.club).cloned() else {
             let have: Vec<_> = self.clubs.iter().map(|c| c.id.as_str()).collect();
             ev.push(Event::Rejected { reason: format!("unknown club '{}' (have: {})", s.club, have.join(", ")) });
             return;
         };
-        if !(s.power.is_finite() && s.aim_deg.is_finite()) {
-            ev.push(Event::Rejected { reason: "power and aim_deg must be finite".into() });
+        if !(s.power.is_finite() && s.aim_deg.is_finite() && s.accuracy.is_finite()) {
+            ev.push(Event::Rejected { reason: "power, aim_deg and accuracy must be finite".into() });
             return;
         }
-        let speed = club.speed * s.power.clamp(0.0, 1.0);
-        let (a, th) = (math::rad(s.aim_deg), math::rad(club.launch_deg));
+        let miss = s.accuracy.clamp(-1.0, 1.0);
+        let speed = club.speed * s.power.clamp(0.0, 1.0) * (1.0 - MISS_SPEED_LOSS * miss.abs());
+        // Positive angles turn clockwise on screen (+x toward +y), i.e. right of the line.
+        let (a, th) = (math::rad(s.aim_deg + miss * MISS_AIM_DEG), math::rad(club.launch_deg));
+        self.curve = miss * MISS_CURVE;
         let horiz = speed * math::cos(th);
         self.ball.vel = V3::new(math::cos(a) * horiz, math::sin(a) * horiz, speed * math::sin(th));
         self.ball.airborne = self.ball.vel.z > 0.0;
@@ -208,6 +261,13 @@ impl World {
     fn fly(&mut self, ev: &mut Vec<Event>) {
         let mut v = self.ball.vel;
         v.z -= GRAVITY * DT;
+        let h = math::sqrt(v.x * v.x + v.y * v.y);
+        if self.curve != 0.0 && h > 1e-3 {
+            // Right of travel is (-vy, vx) with y pointing down the screen.
+            let (rx, ry) = (-v.y / h, v.x / h);
+            v.x += rx * self.curve * DT;
+            v.y += ry * self.curve * DT;
+        }
         v.x += (self.wind.x * WIND_ACCEL - v.x * AIR_DRAG) * DT;
         v.y += (self.wind.y * WIND_ACCEL - v.y * AIR_DRAG) * DT;
         let mut p = self.ball.pos + v * DT;

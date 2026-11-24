@@ -17,6 +17,7 @@ pub mod raster;
 mod terrain;
 
 use art::Art;
+use golf_sim::meter::Meter;
 use golf_sim::{Event, PathPoint, Phase, V3, World, math};
 use palette::{INK, SHADOW, WHITE};
 pub use raster::Canvas;
@@ -84,11 +85,22 @@ pub struct Ui {
     pub hole_no: usize,
     pub club: String,
     pub aim_deg: f32,
-    pub power: f32,
-    pub charging: bool,
-    /// Simulated preview of the current shot (from `World::simulate`).
+    /// Power whose pure strike reaches the target (the notch on the meter).
+    pub target_power: f32,
+    /// The swing meter while a swing is in progress.
+    pub meter: Option<Meter>,
+    /// Simulated preview of the intended (pure) shot at `target_power`.
     pub preview: Vec<PathPoint>,
+    /// Where that shot first meets the ground (`ShotSim::contact`): the ring.
+    pub landing: Option<V3>,
     pub toast: Option<String>,
+}
+
+/// Presentation scale for distances: world units (tiles) to yards.
+pub const YARDS_PER_UNIT: f32 = 10.0;
+
+pub fn yards(units: f32) -> i32 {
+    (units * YARDS_PER_UNIT).round() as i32
 }
 
 impl Ui {
@@ -101,9 +113,10 @@ impl Ui {
             hole_no: 1,
             club: world.clubs.first().map(|c| c.name.clone()).unwrap_or_default(),
             aim_deg: world.aim_to_cup_deg(),
-            power: 0.0,
-            charging: false,
+            target_power: 0.0,
+            meter: None,
             preview: Vec::new(),
+            landing: None,
             toast: None,
         }
     }
@@ -154,16 +167,6 @@ impl Scene {
         self.rig.camera().project(p)
     }
 
-    /// Where the current shot preview comes to ground, if there is a preview.
-    pub fn landing(ui: &Ui) -> Option<V3> {
-        let putt = !ui.preview.iter().any(|p| p.airborne);
-        if putt {
-            ui.preview.iter().take(50).next_back().map(|p| p.pos)
-        } else {
-            ui.preview.iter().skip(1).find(|p| !p.airborne).map(|p| p.pos)
-        }
-    }
-
     /// Ground point under a native screen pixel.
     pub fn screen_to_ground(&self, world: &World, x: f32, y: f32) -> V3 {
         self.rig.camera().unproject(&world.hole, x, y)
@@ -192,7 +195,7 @@ impl Scene {
         let facing_right = math::cos(a) >= 0.0;
         let pose = match world.phase {
             Phase::Holed => "golfer_cheer",
-            _ if ui.charging => "golfer_back",
+            _ if ui.meter.is_some() => "golfer_back",
             Phase::Moving if world.shot_ticks < 45 => "golfer_follow",
             _ => "golfer_address",
         };
@@ -270,12 +273,16 @@ impl Scene {
                 out.rect(x, y, 2, 1, WHITE);
             }
         }
-        if !putt
-            && let Some(land) = ui.preview.iter().skip(1).find(|p| !p.airborne)
-        {
-            let c = snap(cam.project(land.pos));
+        if let Some(land) = ui.landing {
+            let c = snap(cam.project(land));
             out.ellipse_ring(c, 5.0, 4.0, WHITE, 0.9);
             out.ellipse_ring((c.0, c.1 + 1.0), 5.0, 4.0, INK, 0.25);
+            // Carry in yards, on a tag beside the ring.
+            let label = format!("{}Y", yards(land.dist_xy(world.ball.pos)));
+            let (lx, ly) = (c.0 as i32 + 8, c.1 as i32 - 3);
+            let lw = font::width(&label, 1);
+            out.rect_blend(lx - 2, ly - 2, lw + 4, 9, INK, 0.55);
+            font::draw(out, lx, ly, &label, WHITE, 1);
         }
     }
 }

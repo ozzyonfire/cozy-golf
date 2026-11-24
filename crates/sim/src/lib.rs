@@ -6,6 +6,7 @@
 
 pub mod content;
 pub mod math;
+pub mod meter;
 pub mod noise;
 pub mod rng;
 pub mod world;

@@ -2,7 +2,8 @@
 //! texture to show the software-rendered frame. All rules live in golf-sim and
 //! all drawing in golf-view, so what the driver screenshots is what you see.
 
-use golf_sim::{Club, DT, Event, Hole, Phase, Swing, World, parse_clubs, score_name};
+use golf_sim::meter::{Meter, Outcome};
+use golf_sim::{Club, DT, Event, Hole, PathPoint, Phase, Swing, V3, World, parse_clubs, score_name};
 use golf_view::{self as view, Scene, Ui, hud, raster::Canvas};
 use macroquad::prelude::*;
 use std::collections::HashMap;
@@ -12,7 +13,8 @@ mod embedded {
 }
 
 const SEED: u64 = 1;
-const CHARGE_PER_SEC: f32 = 0.9;
+/// Keyboard target distance change (world units per second).
+const DIST_PER_SEC: f32 = 4.0;
 const AIM_DEG_PER_SEC: f32 = 70.0;
 const MAX_STEPS_PER_FRAME: u32 = 5;
 const TOAST_SECS: f32 = 2.5;
@@ -98,11 +100,14 @@ mod disk {
     }
 }
 
-/// What is charging the swing: the keyboard or the on-screen button.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Charge {
-    Key,
-    Pointer,
+/// The cached shot preview: the pure strike that reaches the target.
+struct Preview {
+    /// Everything the preview depends on. Includes the hole and wind, so a
+    /// new hole with the ball on the same spot can't reuse a stale preview.
+    key: (String, f32, f32, V3, u64, V3),
+    power: f32,
+    path: Vec<PathPoint>,
+    landing: Option<V3>,
 }
 
 /// The single active pointer gesture (touch or mouse).
@@ -115,9 +120,9 @@ enum Gesture {
     /// Two fingers: zoom. `d0` is the finger distance at the last zoom step.
     /// Stays active until every finger lifts (no stray pan/tap afterwards).
     Pinch { d0: f32 },
-    /// Dragging the landing ring: aim follows the finger.
+    /// Dragging the landing ring: the target follows the finger.
     Aim,
-    Swing,
+    /// A press that's already been handled (buttons, meter taps).
     Button,
 }
 
@@ -153,8 +158,10 @@ struct Game {
     scene: Scene,
     club_idx: usize,
     aim_deg: f32,
-    power: f32,
-    charging: Option<Charge>,
+    /// Distance to the target the player picked (clamped to the club's reach
+    /// when solving for power, so switching clubs keeps the intent).
+    want_dist: f32,
+    meter: Option<Meter>,
     gesture: Gesture,
     touch_id: Option<u64>,
     /// Every finger currently down (physical px), for pinch.
@@ -172,9 +179,8 @@ struct Game {
     toast: Option<(String, f32)>,
     canvas: Canvas,
     texture: Texture2D,
-    /// Last shot preview and the swing it was simulated for (it's ~1-2 ms, so
-    /// only re-run when aim, club, power or the ball change).
-    preview: Option<(Swing, golf_sim::V3, Vec<golf_sim::PathPoint>)>,
+    /// Re-solved only when the club, target, ball or hole change.
+    preview: Option<Preview>,
 }
 
 impl Game {
@@ -190,8 +196,8 @@ impl Game {
             world,
             club_idx: 0,
             aim_deg: 0.0,
-            power: 0.7,
-            charging: None,
+            want_dist: 0.0,
+            meter: None,
             gesture: Gesture::Idle,
             touch_id: None,
             fingers: HashMap::new(),
@@ -218,13 +224,19 @@ impl Game {
         self.world = World::new(hole, self.content.clubs.clone(), SEED);
         self.scene.reset();
         self.toast = None;
-        self.aim_deg = self.world.aim_to_cup_deg();
+        self.reset_target();
         self.club_idx = 0;
-        self.charging = None;
+        self.meter = None;
         self.gesture = Gesture::Idle;
         self.pending = None;
         self.shots.clear();
         self.acc = 0.0;
+    }
+
+    /// Aim at the cup, as far as the cup (the club's reach caps it).
+    fn reset_target(&mut self) {
+        self.aim_deg = self.world.aim_to_cup_deg();
+        self.want_dist = self.world.ball.pos.dist_xy(self.world.hole.cup);
     }
 
     fn club(&self) -> &Club {
@@ -239,40 +251,38 @@ impl Game {
         let dt = get_frame_time().min(0.1);
         let n_clubs = self.content.clubs.len();
 
-        if self.world.phase == Phase::Aiming {
+        if self.world.phase == Phase::Aiming && self.meter.is_none() {
+            let fine = if is_key_down(KeyCode::LeftShift) { 0.2 } else { 1.0 };
             if is_key_down(KeyCode::Left) || is_key_down(KeyCode::A) {
-                self.aim_deg -= AIM_DEG_PER_SEC * dt * if is_key_down(KeyCode::LeftShift) { 0.2 } else { 1.0 };
+                self.aim_deg -= AIM_DEG_PER_SEC * dt * fine;
             }
             if is_key_down(KeyCode::Right) || is_key_down(KeyCode::D) {
-                self.aim_deg += AIM_DEG_PER_SEC * dt * if is_key_down(KeyCode::LeftShift) { 0.2 } else { 1.0 };
+                self.aim_deg += AIM_DEG_PER_SEC * dt * fine;
             }
-            if is_key_pressed(KeyCode::Up) || is_key_pressed(KeyCode::W) {
+            if is_key_down(KeyCode::W) {
+                self.want_dist += DIST_PER_SEC * dt * fine;
+            }
+            if is_key_down(KeyCode::S) {
+                self.want_dist = (self.want_dist - DIST_PER_SEC * dt * fine).max(0.5);
+            }
+            if is_key_pressed(KeyCode::Up) {
                 self.club_idx = (self.club_idx + n_clubs - 1) % n_clubs;
             }
-            if is_key_pressed(KeyCode::Down) || is_key_pressed(KeyCode::S) {
+            if is_key_pressed(KeyCode::Down) {
                 self.club_idx = (self.club_idx + 1) % n_clubs;
             }
-            if is_key_pressed(KeyCode::Space) && self.charging.is_none() {
-                self.charging = Some(Charge::Key);
-                self.power = 0.0;
-            }
-            if self.charging == Some(Charge::Key) && is_key_released(KeyCode::Space) {
-                self.release_swing();
-            }
-            if is_key_pressed(KeyCode::Escape) {
-                self.charging = None;
-            }
+        }
+        if is_key_pressed(KeyCode::Space) {
+            self.meter_press();
+        }
+        if is_key_pressed(KeyCode::Escape) && self.meter.take().is_some() {
+            self.toast("Swing cancelled");
         }
         for ev in self.pointer_events() {
             self.on_pointer(ev);
         }
-        let held = match self.charging {
-            Some(Charge::Key) => is_key_down(KeyCode::Space),
-            Some(Charge::Pointer) => matches!(self.gesture, Gesture::Swing),
-            None => false,
-        };
-        if held {
-            self.power = (self.power + CHARGE_PER_SEC * dt).min(1.0);
+        if let Some(out) = self.meter.as_mut().and_then(|m| m.advance(dt)) {
+            self.finish_swing(out);
         }
         if is_key_pressed(KeyCode::C) {
             self.scene.rig.recenter();
@@ -337,11 +347,39 @@ impl Game {
         }
     }
 
-    fn release_swing(&mut self) {
-        if self.charging.take().is_some() && self.world.phase == Phase::Aiming {
-            // Same 1% steps as the preview, so the shot matches what was shown.
-            let power = (self.power * 100.0).round() / 100.0;
-            self.pending = Some(Swing { club: self.club().id.clone(), aim_deg: self.aim_deg, power });
+    /// SWING button / Space / any tap while the meter runs: start the meter,
+    /// set power, then set accuracy (three taps).
+    fn meter_press(&mut self) {
+        if self.world.phase != Phase::Aiming || self.pending.is_some() {
+            return;
+        }
+        match &mut self.meter {
+            None => self.meter = Some(Meter::start()),
+            Some(m) => {
+                if let Some(out) = m.tap() {
+                    self.finish_swing(out);
+                }
+            }
+        }
+    }
+
+    fn finish_swing(&mut self, out: Outcome) {
+        self.meter = None;
+        match out {
+            Outcome::Cancelled => self.toast("Swing cancelled"),
+            Outcome::Hit { power, accuracy } => {
+                // Round so replays/shot files stay readable.
+                let r = |v: f32| (v * 1000.0).round() / 1000.0;
+                let swing = Swing { club: self.club().id.clone(), aim_deg: r(self.aim_deg), power: r(power), accuracy: r(accuracy) };
+                if accuracy == 0.0 {
+                    self.toast("Pure!");
+                } else if accuracy < -0.5 {
+                    self.toast("Hooked!");
+                } else if accuracy > 0.5 {
+                    self.toast("Sliced!");
+                }
+                self.pending = Some(swing);
+            }
         }
     }
 
@@ -410,7 +448,7 @@ impl Game {
             }
             return;
         }
-        if pts.len() == 2 && !matches!(self.gesture, Gesture::Swing | Gesture::Button) {
+        if pts.len() == 2 && !matches!(self.gesture, Gesture::Button) {
             out.clear();
             self.gesture = Gesture::Pinch { d0: pts[0].distance(pts[1]).max(1.0) };
         }
@@ -436,12 +474,10 @@ impl Game {
         match ev {
             Ptr::Down(p) => {
                 let (x, y) = self.screen.native(p);
-                self.gesture = if lay.swing.contains(x, y) {
-                    if aiming && self.charging.is_none() {
-                        self.charging = Some(Charge::Pointer);
-                        self.power = 0.0;
-                    }
-                    Gesture::Swing
+                self.gesture = if self.meter.is_some() || lay.swing.contains(x, y) {
+                    // While the meter runs, a tap anywhere counts: big target.
+                    self.meter_press();
+                    Gesture::Button
                 } else if lay.club.contains(x, y) {
                     if aiming {
                         self.club_idx = (self.club_idx + 1) % self.content.clubs.len();
@@ -468,26 +504,14 @@ impl Game {
                 }
                 Gesture::Aim => {
                     let (x, y) = self.screen.native(p);
-                    self.aim_at(x, y);
-                }
-                Gesture::Swing => {
-                    // Slide well off the button to cancel the swing.
-                    let (x, y) = self.screen.native(p);
-                    if self.charging == Some(Charge::Pointer) && lay.swing.dist(x, y) > lay.swing.r * 2.5 {
-                        self.charging = None;
-                        self.toast("Swing cancelled");
-                    }
+                    self.target_at(x, y);
                 }
                 _ => {}
             },
             Ptr::Up(p) => {
-                match self.gesture {
-                    Gesture::Swing if self.charging == Some(Charge::Pointer) => self.release_swing(),
-                    Gesture::Tap { .. } => {
-                        let (x, y) = self.screen.native(p);
-                        self.tap(x, y);
-                    }
-                    _ => {}
+                if let Gesture::Tap { .. } = self.gesture {
+                    let (x, y) = self.screen.native(p);
+                    self.tap(x, y);
                 }
                 self.gesture = Gesture::Idle;
             }
@@ -510,22 +534,23 @@ impl Game {
         }
         self.last_tap = now;
         if self.world.phase == Phase::Aiming {
-            self.aim_at(x, y);
+            self.target_at(x, y);
         }
     }
 
-    /// Aim at the ground under a native screen pixel.
-    fn aim_at(&mut self, x: f32, y: f32) {
+    /// Target the ground under a native screen pixel: sets aim and distance.
+    fn target_at(&mut self, x: f32, y: f32) {
         let target = self.scene.screen_to_ground(&self.world, x, y);
         let d = target - self.world.ball.pos;
         if d.len_xy() > 0.3 {
             self.aim_deg = golf_sim::math::deg(golf_sim::math::atan2(d.y, d.x));
+            self.want_dist = d.len_xy();
         }
     }
 
     /// Is (x, y) on the landing ring of the current preview?
     fn near_landing(&self, x: f32, y: f32) -> bool {
-        Scene::landing(&self.ui()).is_some_and(|p| {
+        self.preview.as_ref().and_then(|p| p.landing).is_some_and(|p| {
             let (lx, ly) = self.scene.world_to_screen(p);
             (lx - x).hypot(ly - y) <= RING_GRAB
         })
@@ -540,10 +565,10 @@ impl Game {
                     golf_sim::Surface::Water => "Splash! +1 stroke",
                     _ => "Into the trees! +1 stroke",
                 });
-                self.aim_deg = self.world.aim_to_cup_deg();
+                self.reset_target();
             }
             Event::Rest { surface, .. } => {
-                self.aim_deg = self.world.aim_to_cup_deg();
+                self.reset_target();
                 if surface == golf_sim::Surface::Green
                     && let Some(i) = self.content.clubs.iter().position(|c| c.launch_deg == 0.0)
                 {
@@ -564,22 +589,19 @@ impl Game {
             self.preview = None;
             return;
         }
-        // Power in 1% steps: charging changes it every frame.
-        let power = (self.power.max(0.15) * 100.0).round() / 100.0;
-        let swing = Swing { club: self.club().id.clone(), aim_deg: self.aim_deg, power };
-        let ball = self.world.ball.pos;
-        let fresh = self.preview.as_ref().is_some_and(|(s, b, _)| *s == swing && *b == ball);
-        if !fresh {
-            let path = self.world.simulate(&swing).path;
-            self.preview = Some((swing, ball, path));
+        let w = &self.world;
+        let club = self.club().id.clone();
+        let key = (club.clone(), self.aim_deg, self.want_dist, w.ball.pos, w.hole.fingerprint(), w.wind);
+        if self.preview.as_ref().is_some_and(|p| p.key == key) {
+            return;
         }
+        let power = w.power_for(&club, self.aim_deg, self.want_dist);
+        let sim = w.simulate(&Swing { club, aim_deg: self.aim_deg, power, accuracy: 0.0 });
+        self.preview = Some(Preview { key, power, landing: sim.contact(), path: sim.path });
     }
 
     fn ui(&self) -> Ui {
-        let preview = match &self.preview {
-            Some((_, _, path)) if self.world.phase == Phase::Aiming => path.clone(),
-            _ => Vec::new(),
-        };
+        let p = self.preview.as_ref().filter(|_| self.world.phase == Phase::Aiming);
         Ui {
             hud: true,
             help: self.world.strokes == 0,
@@ -587,9 +609,10 @@ impl Game {
             hole_no: self.hole_idx + 1,
             club: self.club().name.clone(),
             aim_deg: self.aim_deg,
-            power: self.power,
-            charging: self.charging.is_some(),
-            preview,
+            target_power: p.map_or(0.0, |p| p.power),
+            meter: self.meter,
+            preview: p.map(|p| p.path.clone()).unwrap_or_default(),
+            landing: p.and_then(|p| p.landing),
             toast: self.toast.as_ref().map(|(m, _)| m.clone()),
         }
     }

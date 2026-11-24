@@ -3,9 +3,10 @@
 //! the game hit-tests exactly what is drawn.
 
 use crate::font;
-use crate::palette::{CREAM, CREAM_DARK, GRASS, INK, RED, SHADOW, YELLOW, mix};
+use crate::palette::{CREAM, CREAM_DARK, GRASS, INK, RED, SHADOW, WHITE, YELLOW, mix};
 use crate::raster::Canvas;
-use crate::Ui;
+use crate::{Ui, yards};
+use golf_sim::meter::{ACC_ZONE, SWEET, Stage};
 use golf_sim::{Phase, World};
 
 #[derive(Clone, Copy, Debug)]
@@ -44,6 +45,8 @@ impl Circle {
 pub struct Layout {
     pub swing: Circle,
     pub club: Rect,
+    /// The swing meter track (above the bottom row, full width).
+    pub meter: Rect,
 }
 
 const CARD_H: i32 = 31;
@@ -52,10 +55,10 @@ pub fn layout(w: usize, h: usize, ui: &Ui) -> Layout {
     let (w, h) = (w as i32, h as i32);
     let club = ui.club.to_uppercase();
     let cw = font::width(&club, 2).max(30) + 26;
-    Layout {
-        swing: Circle { cx: (w - 30) as f32 + 0.5, cy: (h - 30) as f32 + 0.5, r: 22.0 },
-        club: Rect { x: 6, y: h - CARD_H - 6, w: cw, h: CARD_H },
-    }
+    let swing = Circle { cx: (w - 30) as f32 + 0.5, cy: (h - 30) as f32 + 0.5, r: 22.0 };
+    // Meter sits just above the SWING button (the bottom row's tallest part).
+    let meter_y = (swing.cy - swing.r) as i32 - 16;
+    Layout { swing, club: Rect { x: 6, y: h - CARD_H - 6, w: cw, h: CARD_H }, meter: Rect { x: 12, y: meter_y, w: (w - 24).min(260), h: 10 } }
 }
 
 /// Rounded cream panel with a soft drop shadow.
@@ -81,48 +84,79 @@ fn power_color(t: f32) -> crate::Rgba {
     if t < 0.5 { mix(GRASS[4], YELLOW, t * 2.0) } else { mix(YELLOW, RED, (t - 0.5) * 2.0) }
 }
 
-/// Round SWING button; while charging, a power ring fills clockwise from the top.
+/// Round SWING button; its label follows the meter stage.
 fn swing_button(c: &mut Canvas, b: Circle, ui: &Ui, enabled: bool) {
     // Slightly under the hit radius so the pixel circle has no cardinal nubs.
     let (cx, cy, r) = (b.cx, b.cy, b.r - 0.4);
+    let active = ui.meter.is_some();
     c.ellipse((cx, cy + 2.0), r, r, SHADOW, 0.35);
-    c.ellipse((cx, cy), r, r, INK, 1.0);
-    c.ellipse((cx, cy), r - 1.0, r - 1.0, if ui.charging { CREAM_DARK } else { CREAM }, 1.0);
-    if ui.charging {
-        let filled = ui.power * std::f32::consts::TAU;
-        for y in (cy - r) as i32..=(cy + r) as i32 {
-            for x in (cx - r) as i32..=(cx + r) as i32 {
-                let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
-                let d = (dx * dx + dy * dy).sqrt();
-                if d < r - 2.0 && d > r - 7.0 {
-                    // Angle clockwise from 12 o'clock.
-                    let a = dx.atan2(-dy).rem_euclid(std::f32::consts::TAU);
-                    if a <= filled {
-                        c.set(x, y, power_color(a / std::f32::consts::TAU));
-                    }
-                }
-            }
-        }
-    }
-    let label = "SWING";
+    c.ellipse((cx, cy + if active { 1.0 } else { 0.0 }), r, r, INK, 1.0);
+    c.ellipse((cx, cy + if active { 1.0 } else { 0.0 }), r - 1.0, r - 1.0, if active { YELLOW } else { CREAM }, 1.0);
+    let label = match ui.meter.map(|m| m.stage) {
+        None => "SWING",
+        Some(Stage::Rising | Stage::Falling) => "POWER",
+        Some(Stage::Locked { .. }) => "HIT!",
+    };
     let lw = font::width(label, 1);
     let col = if enabled { INK } else { CREAM_DARK };
-    font::draw(c, (cx - lw as f32 / 2.0) as i32, (cy - 2.0) as i32, label, col, 1);
+    font::draw(c, (cx - lw as f32 / 2.0) as i32, (cy - 2.0) as i32 + active as i32, label, col, 1);
+}
+
+/// The three-tap meter: power grows right from the sweet line (0); the
+/// accuracy zone sits around the line; a notch marks the power that reaches
+/// the target ring.
+fn meter(c: &mut Canvas, r: Rect, ui: &Ui) {
+    let span = 1.0 + ACC_ZONE;
+    let x_of = |v: f32| r.x + ((v + ACC_ZONE) / span * r.w as f32).round() as i32;
+    panel(c, r.x - 4, r.y - 4, r.w + 8, r.h + 8);
+    c.rect(r.x, r.y, r.w, r.h, CREAM_DARK);
+    // Accuracy zone and sweet band.
+    let (z0, z1) = (x_of(-ACC_ZONE), x_of(ACC_ZONE));
+    c.rect(z0, r.y, z1 - z0, r.h, mix(CREAM_DARK, YELLOW, 0.45));
+    let (s0, s1) = (x_of(-SWEET), x_of(SWEET));
+    c.rect(s0, r.y, (s1 - s0).max(1), r.h, GRASS[4]);
+    // Power fill.
+    let fill_to = ui.meter.map(|m| m.power().unwrap_or(m.cursor.max(0.0)));
+    if let Some(p) = fill_to {
+        let (a, b) = (x_of(0.0), x_of(p));
+        let locked = ui.meter.and_then(|m| m.power()).is_some();
+        for x in a..b {
+            let col = power_color((x - a) as f32 / (x_of(1.0) - a).max(1) as f32);
+            c.rect(x, r.y + 2, 1, r.h - 4, if locked { mix(col, CREAM, 0.35) } else { col });
+        }
+    }
+    for k in 1..4 {
+        c.rect(x_of(k as f32 / 4.0), r.y + r.h - 3, 1, 3, INK);
+    }
+    // Sweet line.
+    c.rect(x_of(0.0), r.y - 1, 1, r.h + 2, WHITE);
+    // Target notch: a little ink triangle above the track.
+    let tx = x_of(ui.target_power);
+    for k in 0..3 {
+        c.rect(tx - k, r.y - 2 - k, 1 + 2 * k, 1, INK);
+    }
+    c.rect(tx, r.y, 1, r.h, INK);
+    // Cursor.
+    if let Some(m) = ui.meter {
+        let x = x_of(m.cursor);
+        c.rect(x - 1, r.y - 2, 3, r.h + 4, INK);
+        c.rect(x, r.y - 1, 1, r.h + 2, WHITE);
+    }
 }
 
 pub fn draw(c: &mut Canvas, world: &World, ui: &Ui) {
     let hole = &world.hole;
-    let (w, h) = (c.w as i32, c.h as i32);
+    let w = c.w as i32;
     let lay = layout(c.w, c.h, ui);
 
     // Hole card (top-left) and wind (top-right). Narrow screens (zoomed in)
     // get compact cards so the two never overlap.
     let name = hole.name.to_uppercase();
-    let info = format!("HOLE {}  PAR {}  STROKES {}", ui.hole_no, hole.par, world.strokes);
+    let pin = yards(world.ball.pos.dist_xy(hole.cup));
+    let info = format!("PAR {}  SHOT {}  PIN {pin}Y", hole.par, world.strokes);
     let full_w = font::width(&name, 2).max(font::width(&info, 1)) + 14;
     let compact = full_w + 60 + 18 > w;
     let wind_w = if compact {
-        let info = format!("PAR {}  SHOT {}", hole.par, world.strokes);
         panel(c, 6, 6, font::width(&name, 1).max(font::width(&info, 1)) + 14, CARD_H);
         font::draw(c, 13, 12, &name, INK, 1);
         font::draw(c, 13, 23, &info, GRASS[2], 1);
@@ -166,23 +200,9 @@ pub fn draw(c: &mut Canvas, world: &World, ui: &Ui) {
     // Swing button (bottom-right).
     swing_button(c, lay.swing, ui, world.phase == Phase::Aiming);
 
-    // Power meter between the two cards, when there's room.
-    let room = (lay.swing.cx - lay.swing.r) as i32 - (r.x + r.w) - 16;
-    if ui.charging && room >= 40 {
-        let (bw, bh) = (room.min(130), 10);
-        let bx = r.x + r.w + 8 + (room - bw) / 2;
-        let by = h - 24;
-        panel(c, bx - 4, by - 4, bw + 8, bh + 8);
-        c.rect(bx, by, bw, bh, CREAM_DARK);
-        let fill = (ui.power * bw as f32) as i32;
-        for x in 0..fill {
-            let col = power_color(x as f32 / bw as f32);
-            c.rect(bx + x, by, 1, bh, col);
-            c.set(bx + x, by + 1, mix(col, CREAM, 0.5));
-        }
-        for k in 1..4 {
-            c.rect(bx + bw * k / 4, by + bh - 3, 1, 3, INK);
-        }
+    // Swing meter (while aiming).
+    if world.phase == Phase::Aiming {
+        meter(c, lay.meter, ui);
     }
 
     // Toast.
@@ -195,19 +215,22 @@ pub fn draw(c: &mut Canvas, world: &World, ui: &Ui) {
         font::draw_shadowed(c, tx, ty, &msg, RED, CREAM_DARK, scale);
     }
 
-    // Hint: bottom centre when there's room between the cards, else under the top cards.
-    let hint = match (world.phase == Phase::Holed, ui.touch) {
-        (true, true) => Some("TAP FOR NEXT HOLE"),
-        (true, false) => Some("ENTER NEXT HOLE   R PLAY AGAIN"),
-        (false, true) if ui.help => Some("TAP AIM  DRAG RING  HOLD SWING"),
-        (false, false) if ui.help => Some("< > AIM   ^ V CLUB   SPACE SWING"),
+    // Hint under the top cards: the meter's next step while swinging,
+    // otherwise first-shot help.
+    let hint = match (world.phase, ui.meter.map(|m| m.stage), ui.touch) {
+        (Phase::Holed, _, true) => Some("TAP FOR NEXT HOLE"),
+        (Phase::Holed, _, false) => Some("ENTER NEXT HOLE   R PLAY AGAIN"),
+        (_, Some(Stage::Rising | Stage::Falling), true) => Some("TAP AT THE NOTCH FOR POWER"),
+        (_, Some(Stage::Rising | Stage::Falling), false) => Some("SPACE AT THE NOTCH FOR POWER"),
+        (_, Some(Stage::Locked { .. }), true) => Some("TAP ON THE WHITE LINE"),
+        (_, Some(Stage::Locked { .. }), false) => Some("SPACE ON THE WHITE LINE"),
+        (_, None, true) if ui.help => Some("TAP TARGET  THEN SWING"),
+        (_, None, false) if ui.help => Some("< > AIM  W S DIST  ^ V CLUB  SPACE SWING"),
         _ => None,
     };
-    if let Some(hint) = hint
-        && !ui.charging
-    {
+    if let Some(hint) = hint {
         let hw = font::width(hint, 1);
-        let (hx, hy) = if hw + 8 <= room { (r.x + r.w + 8 + (room - hw) / 2, h - 19) } else { ((w - hw) / 2, 6 + CARD_H + 8) };
+        let (hx, hy) = ((w - hw) / 2, 6 + CARD_H + 8);
         panel(c, hx - 5, hy - 4, hw + 10, 13);
         font::draw(c, hx, hy, hint, INK, 1);
     }

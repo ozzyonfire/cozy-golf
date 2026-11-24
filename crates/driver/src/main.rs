@@ -19,11 +19,13 @@ commands:
       [--png FILE] [--frames DIR] [--contact FILE] [--every N] [--scale N] [--trace FILE]
       Play shots headlessly as fast as possible. Prints a JSON report.
       A shot is {\"club\": \"iron\", \"power\": 0.8} plus optional
-      \"aim_deg\" (absolute, world space) or \"aim_offset_deg\" (relative to the cup).
+      \"aim_deg\" (absolute, world space) or \"aim_offset_deg\" (relative to the cup),
+      and \"accuracy\" (swing meter: 0 pure, -1 full hook, +1 full slice).
       --png writes the final frame, --frames writes one PNG every N ticks
       while the ball moves, --contact tiles those frames into one sheet
       (--crop x,y,w,h zooms ×3 on a native-pixel region; also applies to --png), --trace writes one JSON snapshot per tick.
-      Final-frame staging: --preview SHOT (aim arc), --toast TEXT, --charging,
+      Final-frame staging: --preview SHOT (aim arc, ring, meter notch), --toast TEXT,
+      --meter '{\"cursor\":0.6}' or '{\"cursor\":0.05,\"power\":0.7}' (swing meter),
       --hud false, --touch true (touch hints). --size WxH sets the native
       viewport (default phone portrait 293x633; desktop 480x270). --settle TICKS keeps time running after the last
       shot (frames included) so effects play out.
@@ -114,6 +116,13 @@ struct ShotSpec {
     aim_deg: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     aim_offset_deg: Option<f32>,
+    /// Swing-meter strike quality: 0 pure, -1 full hook, +1 full slice.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    accuracy: f32,
+}
+
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
 }
 
 impl ShotSpec {
@@ -121,14 +130,29 @@ impl ShotSpec {
         self.aim_deg.unwrap_or_else(|| w.aim_to_cup_deg() + self.aim_offset_deg.unwrap_or(0.0))
     }
     fn resolve(&self, w: &World) -> Swing {
-        Swing { club: self.club.clone(), aim_deg: self.resolve_aim(w), power: self.power }
+        Swing { club: self.club.clone(), aim_deg: self.resolve_aim(w), power: self.power, accuracy: self.accuracy }
     }
 }
 
 impl From<&Swing> for ShotSpec {
     fn from(s: &Swing) -> Self {
-        ShotSpec { club: s.club.clone(), power: s.power, aim_deg: Some(s.aim_deg), aim_offset_deg: None }
+        ShotSpec { club: s.club.clone(), power: s.power, aim_deg: Some(s.aim_deg), aim_offset_deg: None, accuracy: s.accuracy }
     }
+}
+
+/// `--meter '{"cursor":0.6}'` (waiting for the power tap) or
+/// `--meter '{"cursor":0.05,"power":0.7}'` (power set, waiting for accuracy).
+fn parse_meter(v: &str) -> Result<golf_sim::meter::Meter, String> {
+    use golf_sim::meter::{Meter, Stage};
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct M {
+        cursor: f32,
+        power: Option<f32>,
+    }
+    let m: M = serde_json::from_str(v).map_err(|e| format!("--meter: {e} (expected {{\"cursor\": 0.6, \"power\"?: 0.7}})"))?;
+    let stage = m.power.map_or(Stage::Rising, |power| Stage::Locked { power });
+    Ok(Meter { cursor: m.cursor, stage })
 }
 
 /// Same format the game writes to replays/.
@@ -404,14 +428,16 @@ fn cmd_run(args: &Args) -> Result<(), String> {
             let swing = spec.resolve(&world);
             ui.club = world.club(&swing.club).map(|c| c.name.clone()).unwrap_or_default();
             ui.aim_deg = swing.aim_deg;
-            ui.power = swing.power;
-            ui.preview = world.simulate(&swing).path;
+            ui.target_power = swing.power;
+            let sim = world.simulate(&Swing { accuracy: 0.0, ..swing });
+            ui.landing = sim.contact();
+            ui.preview = sim.path;
         }
         if let Some(t) = args.get("toast") {
             ui.toast = Some(t.to_string());
         }
-        if args.get("charging").is_some() {
-            ui.charging = true;
+        if let Some(m) = args.get("meter") {
+            ui.meter = Some(parse_meter(m)?);
         }
         match parse_crop(args)? {
             Some(r) => write_png(Path::new(f), &crop_canvas(&golf_view::render(&mut scene, &world, &ui), r))?,
@@ -458,7 +484,7 @@ fn search(world: &World, clubs: &[String]) -> Vec<Candidate> {
     for club in clubs {
         for k in -30..=30 {
             for p in 4..=20 {
-                let swing = Swing { club: club.clone(), aim_deg: base + k as f32 * 1.5, power: p as f32 * 0.05 };
+                let swing = Swing { club: club.clone(), aim_deg: base + k as f32 * 1.5, power: p as f32 * 0.05, accuracy: 0.0 };
                 let sim = world.simulate(&swing);
                 let end = &sim.end;
                 let holed = end.phase == Phase::Holed;
@@ -563,7 +589,7 @@ fn cmd_bench(args: &Args) -> Result<(), String> {
     let n: u32 = args.num("frames", 300)?;
     let mut scene = new_scene(args)?;
     let mut ui = ui_for(&world, args, None);
-    let swing = Swing { club: world.clubs[0].id.clone(), aim_deg: world.aim_to_cup_deg(), power: 0.8 };
+    let swing = Swing { club: world.clubs[0].id.clone(), aim_deg: world.aim_to_cup_deg(), power: 0.8, accuracy: 0.0 };
     let (vw, vh) = scene.viewport();
     let mut canvas = Canvas::new(vw, vh, golf_view::palette::INK);
     let t0 = std::time::Instant::now();
