@@ -41,15 +41,16 @@ delta". Accepted.
 
 ### 2. A narrow input boundary
 
-The only thing that enters the sim is a `Swing`
-(`club, power, aim, accuracy`). Touch gestures, the swing meter's timing,
-zoom and camera pans all live outside it. They either produce a `Swing` or
-only change what's shown.
+The only input to hole physics is a `Swing` (`club, power, aim, accuracy`).
+`Round` owns the ordered course and scores a hole once it receives the
+`Holed` event. It accepts an explicit `Advance` input between holes. Touch
+gestures, swing meter timing, zoom and camera pans live in the host.
 
 **Why:** if a player action can't be written as sim input, the driver can't
 reproduce it, and bugs in it can't be pinned down. A narrow boundary also
-makes replays tiny (a list of swings) and keeps the physics testable without
-any UI.
+makes replays compact and keeps the physics testable without any UI. Round
+replays identify the ordered holes and seed, then apply accepted commands,
+settling each shot before the next command. Idle presentation time is omitted.
 
 When a mechanic needs more state (the three-tap meter, say), the *logic* still
 goes in the sim as a pure, clock-free state machine (`sim::meter`), and the host

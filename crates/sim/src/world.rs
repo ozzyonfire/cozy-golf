@@ -18,9 +18,9 @@ pub const ROLL_SLOPE: f32 = 5.0 / 7.0;
 /// Below this into-ground speed a bounce turns into a roll.
 pub const MIN_BOUNCE: f32 = 1.0;
 pub const REST_SPEED: f32 = 0.05;
-pub const CUP_RADIUS: f32 = 0.22;
+pub const CUP_RADIUS: f32 = 0.16;
 pub const CUP_MAX_ROLL_SPEED: f32 = 2.2;
-pub const CUP_MAX_LAND_SPEED: f32 = 1.5;
+pub const CUP_MAX_LAND_SPEED: f32 = 2.2;
 /// Safety valve: any shot settles after this many ticks.
 pub const MAX_SHOT_TICKS: u32 = TICK_HZ * 20;
 /// A full miss (`accuracy` ±1) starts this many degrees off line...
@@ -30,7 +30,7 @@ pub const MISS_CURVE: f32 = 1.8;
 /// ...and loses this fraction of club speed.
 pub const MISS_SPEED_LOSS: f32 = 0.12;
 
-/// The only input the sim accepts. `aim_deg` is in world space: 0° = +x, 90° = +y.
+/// The only input the hole physics accepts. `aim_deg` is in world space: 0° = +x, 90° = +y.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Swing {
     pub club: String,
@@ -244,9 +244,16 @@ impl World {
             return;
         }
         let miss = s.accuracy.clamp(-1.0, 1.0);
-        let speed = club.speed * s.power.clamp(0.0, 1.0) * (1.0 - MISS_SPEED_LOSS * miss.abs());
+        let is_putter = club.launch_deg == 0.0;
+        let tight_lie = !is_putter
+            && self.hole.surface_at(self.ball.pos.x, self.ball.pos.y) == Surface::Green;
+        // A lofted club nips the ball up off the close-cut turf.
+        let lie_speed = if tight_lie { 0.65 } else { 1.0 };
+        let loft = if tight_lie { club.launch_deg.max(38.0) } else { club.launch_deg };
+        let speed = club.speed * lie_speed * s.power.clamp(0.0, 1.0) * (1.0 - MISS_SPEED_LOSS * miss.abs());
         // Positive angles turn clockwise on screen (+x toward +y), i.e. right of the line.
-        let (a, th) = (math::rad(s.aim_deg + miss * MISS_AIM_DEG), math::rad(club.launch_deg));
+        let aim_error = if is_putter { MISS_AIM_DEG * 0.5 } else { MISS_AIM_DEG };
+        let (a, th) = (math::rad(s.aim_deg + miss * aim_error), math::rad(loft));
         self.curve = miss * MISS_CURVE;
         let horiz = speed * math::cos(th);
         self.ball.vel = V3::new(math::cos(a) * horiz, math::sin(a) * horiz, speed * math::sin(th));
@@ -285,7 +292,7 @@ impl World {
         if surface.params().hazard {
             return self.penalty(surface, p, ev);
         }
-        if p.dist_xy(self.hole.cup) < CUP_RADIUS && v.len_xy() < CUP_MAX_LAND_SPEED {
+        if p.dist_xy(self.hole.cup) < CUP_RADIUS && v.len() < CUP_MAX_LAND_SPEED {
             return self.holed(ev);
         }
         let n = self.hole.normal(p.x, p.y);
