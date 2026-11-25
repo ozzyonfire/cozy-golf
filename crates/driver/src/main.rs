@@ -38,6 +38,8 @@ commands:
       viewport (default phone portrait 195x422; desktop 480x270).
       --screen-size WxH renders at physical size (e.g. 1170x2532). With it,
       --zoom min|max|OFFSET changes the course scale, and --crop uses physical pixels.
+      --dpi D (with --screen-size) caps the HUD at 3 CSS px per native px, as the
+      game does, e.g. --screen-size 2560x1440 --dpi 1 for a big desktop browser.
       --scale N multiplies the output (default 1 with --screen-size, otherwise 2).
       --settle TICKS keeps time running after the last shot so effects play out.
 
@@ -279,7 +281,11 @@ fn new_scene(args: &Args) -> Result<(Scene, Display), String> {
             Some("max") => i32::MAX,
             _ => args.num("zoom", 0)?,
         };
-        Display::new(w, h, zoom)
+        let dpi = match args.get("dpi") {
+            Some(_) => Some(args.num::<f32>("dpi", 1.0)?),
+            None => None,
+        };
+        Display::for_screen(w, h, zoom, dpi)
     } else {
         if args.get("zoom").is_some() {
             return Err("--zoom requires --screen-size".into());

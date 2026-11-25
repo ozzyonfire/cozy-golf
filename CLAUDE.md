@@ -95,6 +95,9 @@ Holes are tall (portrait): tee near the bottom, cup near the top.
   fingers/cursor via `Rig::put`. The HUD and round screens use a separate
   canvas at the device's default `native_size`, so controls retain their size
   and position. The HUD and course each use their own coordinates for input.
+  The HUD scale is capped at `UI_MAX_CSS_SCALE` (3) CSS px per native px
+  (`Display::for_screen` with the dpi), so big desktop/browser windows don't
+  get a giant HUD; phones are under the cap. Driver: `--screen-size 2560x1440 --dpi 1`.
 - Units gotcha (macroquad on the web): `touches()` are physical pixels, but
   `screen_width()` and `mouse_position()` are logical (CSS) pixels. The game
   converts everything to physical (`Screen`), and draws in logical
