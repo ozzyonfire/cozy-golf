@@ -2,33 +2,30 @@ use std::path::{Path, PathBuf};
 
 use golf_sim::{Event, HoleScore, Phase, Round, RoundInput, RoundReplay, RoundTotal, World};
 use golf_view::round::{Screen, Ui};
-use golf_view::{Canvas, Scene};
+use golf_view::{Canvas, Scene, display::Display};
 
 use super::{
-    Args, crop_canvas, load_clubs, load_hole, new_scene, parse_crop, print_json, read, ui_for,
-    write_png,
+    Args, load_clubs, load_hole, new_scene, print_json, read, render_frame, ui_for, write_frame_png,
 };
 
 fn write_frame(
     args: &Args,
     scene: &mut Scene,
+    display: &Display,
     world: &World,
-    screen: Option<&Ui<'_>>,
+    screen: Option<Ui<'_>>,
 ) -> Result<(), String> {
     let Some(path) = args.get("png") else {
         return Ok(());
     };
-    let (w, h) = scene.viewport();
-    let mut frame = Canvas::new(w, h, golf_view::palette::INK);
-    match screen {
-        Some(ui) => scene.render_round(world, ui, &mut frame),
-        None => scene.render(world, &ui_for(world, args, None), &mut frame),
-    }
-    let frame = match parse_crop(args)? {
-        Some(crop) => crop_canvas(&frame, crop),
-        None => frame.upscaled(args.num("scale", 2)?),
+    let frame = if let Some(ui) = screen {
+        let mut course = Canvas::new(display.world.w, display.world.h, golf_view::palette::SKY[0]);
+        scene.render_round(world, ui, &mut course, display.ui);
+        display.composite(&course, scene.ui_canvas())
+    } else {
+        render_frame(scene, display, world, &ui_for(world, args, None))
     };
-    write_png(Path::new(path), &frame)
+    write_frame_png(args, Path::new(path), frame)
 }
 
 pub fn replay(args: &Args) -> Result<(), String> {
@@ -47,7 +44,7 @@ pub fn replay(args: &Args) -> Result<(), String> {
         .map(|p| load_hole(p))
         .collect::<Result<Vec<_>, _>>()?;
     let mut round = Round::new(holes, load_clubs(args)?, replay.seed)?;
-    let mut scene = new_scene(args)?;
+    let (mut scene, display) = new_scene(args)?;
 
     for (i, input) in replay.inputs.into_iter().enumerate() {
         let advance = input == RoundInput::Advance;
@@ -80,14 +77,14 @@ pub fn replay(args: &Args) -> Result<(), String> {
     let ui = screen.map(|screen| Ui {
         screen,
         index: round.index(),
-        scores: round.scores(),
+        scores: round.scores().into(),
         total,
         best_round: round.is_complete().then_some(total.strokes),
-        best_holes: &best_holes,
+        best_holes: best_holes.as_slice().into(),
         page: 0,
         muted: args.get("muted") == Some("true"),
     });
-    write_frame(args, &mut scene, round.world(), ui.as_ref())?;
+    write_frame(args, &mut scene, &display, round.world(), ui)?;
     print_json(&serde_json::json!({
         "seed": replay.seed,
         "hole": round.index() + 1,
@@ -173,14 +170,15 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
     let ui = Ui {
         screen,
         index,
-        scores: &scores,
+        scores: scores.as_slice().into(),
         total,
-        best_holes: &best_holes,
+        best_holes: best_holes.as_slice().into(),
         page: args.num("page", 0)?,
         muted: args.get("muted") == Some("true"),
         best_round: (screen == Screen::Summary).then(|| total.strokes.saturating_sub(1)),
     };
-    write_frame(args, &mut new_scene(args)?, &world, Some(&ui))?;
+    let (mut scene, display) = new_scene(args)?;
+    write_frame(args, &mut scene, &display, &world, Some(ui))?;
     print_json(
         &serde_json::json!({ "screen": name, "scores": scores, "total": total, "vs_par": total.vs_par() }),
     );

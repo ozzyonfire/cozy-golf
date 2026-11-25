@@ -2,12 +2,14 @@
 //! Layout adapts to the canvas size; `layout()` exposes the touch targets so
 //! the game hit-tests exactly what is drawn.
 
+use std::borrow::Cow;
+
 use crate::font;
 use crate::palette::{CREAM, CREAM_DARK, GRASS, INK, RED, SHADOW, WHITE, YELLOW, mix};
 use crate::raster::Canvas;
 use crate::{Ui, yards};
-use golf_sim::meter::{ACC_ZONE, SWEET, Stage};
-use golf_sim::{Phase, World};
+use golf_sim::meter::{ACC_ZONE, SWEET, Meter, Stage};
+use golf_sim::{Phase, V3, World};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Rect {
@@ -52,9 +54,69 @@ pub struct Layout {
 
 const CARD_H: i32 = 31;
 
+#[derive(PartialEq)]
+pub(crate) struct State<'a> {
+    name: Cow<'a, str>,
+    par: u32,
+    pin: i32,
+    strokes: u32,
+    wind: V3,
+    phase: Phase,
+    club: Cow<'a, str>,
+    meter: Option<Meter>,
+    target_power: f32,
+    help: bool,
+    touch: bool,
+    muted: bool,
+    toast: Option<Cow<'a, str>>,
+}
+
+impl<'a> State<'a> {
+    pub fn new(world: &'a World, ui: &'a Ui) -> Self {
+        let hole = &world.hole;
+        Self {
+            name: Cow::Borrowed(&hole.name),
+            par: hole.par,
+            pin: yards(world.ball.pos.dist_xy(hole.cup)),
+            strokes: world.strokes,
+            wind: world.wind,
+            phase: world.phase,
+            club: Cow::Borrowed(&ui.club),
+            meter: ui.meter,
+            target_power: ui.target_power,
+            help: ui.help,
+            touch: ui.touch,
+            muted: ui.muted,
+            toast: ui.toast.as_deref().map(Cow::Borrowed),
+        }
+    }
+
+    pub fn into_owned(self) -> State<'static> {
+        State {
+            name: Cow::Owned(self.name.into_owned()),
+            club: Cow::Owned(self.club.into_owned()),
+            toast: self.toast.map(|s| Cow::Owned(s.into_owned())),
+            par: self.par,
+            pin: self.pin,
+            strokes: self.strokes,
+            wind: self.wind,
+            phase: self.phase,
+            meter: self.meter,
+            target_power: self.target_power,
+            help: self.help,
+            touch: self.touch,
+            muted: self.muted,
+        }
+    }
+}
+
 pub fn layout(w: usize, h: usize, ui: &Ui) -> Layout {
+    layout_for_club(w, h, &ui.club)
+}
+
+fn layout_for_club(w: usize, h: usize, club: &str) -> Layout {
     let (w, h) = (w as i32, h as i32);
-    let club = ui.club.to_uppercase();
+    let club = club.to_uppercase();
     let cw = font::width(&club, 2).max(30) + 26;
     let swing = Circle { cx: (w - 30) as f32 + 0.5, cy: (h - 30) as f32 + 0.5, r: 22.0 };
     // Meter sits just above the SWING button (the bottom row's tallest part).
@@ -115,7 +177,7 @@ pub(crate) fn sound_button(c: &mut Canvas, r: Rect, muted: bool) {
 }
 
 /// Round SWING button; its label follows the meter stage.
-fn swing_button(c: &mut Canvas, b: Circle, ui: &Ui, enabled: bool) {
+fn swing_button(c: &mut Canvas, b: Circle, ui: &State<'_>, enabled: bool) {
     // Slightly under the hit radius so the pixel circle has no cardinal nubs.
     let (cx, cy, r) = (b.cx, b.cy, b.r - 0.4);
     let active = ui.meter.is_some();
@@ -135,7 +197,7 @@ fn swing_button(c: &mut Canvas, b: Circle, ui: &Ui, enabled: bool) {
 /// The three-tap meter: power grows right from the sweet line (0); the
 /// accuracy zone sits around the line; a notch marks the power that reaches
 /// the target ring.
-fn meter(c: &mut Canvas, r: Rect, ui: &Ui) {
+fn meter(c: &mut Canvas, r: Rect, ui: &State<'_>) {
     let span = 1.0 + ACC_ZONE;
     let x_of = |v: f32| r.x + ((v + ACC_ZONE) / span * r.w as f32).round() as i32;
     panel(c, r.x - 4, r.y - 4, r.w + 8, r.h + 8);
@@ -174,19 +236,16 @@ fn meter(c: &mut Canvas, r: Rect, ui: &Ui) {
     }
 }
 
-pub(crate) fn draw(c: &mut Canvas, world: &World, ui: &Ui, show_sound: bool) {
-    let hole = &world.hole;
+pub(crate) fn draw(c: &mut Canvas, ui: &State<'_>, show_sound: bool) {
     let w = c.w as i32;
-    let lay = layout(c.w, c.h, ui);
+    let lay = layout_for_club(c.w, c.h, &ui.club);
     if show_sound {
         sound_button(c, lay.sound, ui.muted);
     }
 
-    // Hole card (top-left) and wind (top-right). Narrow screens (zoomed in)
-    // get compact cards so the two never overlap.
-    let name = hole.name.to_uppercase();
-    let pin = yards(world.ball.pos.dist_xy(hole.cup));
-    let info = format!("PAR {}  SHOT {}  PIN {pin}Y", hole.par, world.strokes);
+    // Narrow screens get compact cards so the hole card and wind never overlap.
+    let name = ui.name.to_uppercase();
+    let info = format!("PAR {}  SHOT {}  PIN {}Y", ui.par, ui.strokes, ui.pin);
     let full_w = font::width(&name, 2).max(font::width(&info, 1)) + 14;
     let compact = full_w + 60 + 18 > w;
     let wind_w = if compact {
@@ -201,8 +260,8 @@ pub(crate) fn draw(c: &mut Canvas, world: &World, ui: &Ui, show_sound: bool) {
         60
     };
 
-    let (wx, wy) = (world.wind.x, world.wind.y);
-    let strength = world.wind.len_xy();
+    let (wx, wy) = (ui.wind.x, ui.wind.y);
+    let strength = ui.wind.len_xy();
     let (x0, y0) = (w - wind_w - 6, 6);
     panel(c, x0, y0, wind_w, CARD_H);
     font::draw(c, x0 + 7, y0 + 6, "WIND", INK, 1);
@@ -218,7 +277,7 @@ pub(crate) fn draw(c: &mut Canvas, world: &World, ui: &Ui, show_sound: bool) {
         arrow(c, (x0 + wind_w - 16) as f32, (y0 + 16) as f32, wx / l, wy / l, len);
     }
 
-    if world.phase != Phase::Holed {
+    if ui.phase != Phase::Holed {
         // Club card (bottom-left): tap to change club.
         let club = ui.club.to_uppercase();
         let r = lay.club;
@@ -232,10 +291,10 @@ pub(crate) fn draw(c: &mut Canvas, world: &World, ui: &Ui, show_sound: bool) {
         }
 
         // Swing button (bottom-right).
-        swing_button(c, lay.swing, ui, world.phase == Phase::Aiming);
+        swing_button(c, lay.swing, ui, ui.phase == Phase::Aiming);
 
         // Swing meter (while aiming).
-        if world.phase == Phase::Aiming {
+        if ui.phase == Phase::Aiming {
             meter(c, lay.meter, ui);
         }
 
@@ -253,7 +312,7 @@ pub(crate) fn draw(c: &mut Canvas, world: &World, ui: &Ui, show_sound: bool) {
 
     // Hint under the top cards: the meter's next step while swinging,
     // otherwise first-shot help.
-    let hint = match (world.phase, ui.meter.map(|m| m.stage), ui.touch) {
+    let hint = match (ui.phase, ui.meter.map(|m| m.stage), ui.touch) {
         (Phase::Holed, _, _) => None,
         (_, Some(Stage::Rising | Stage::Falling), true) => Some("TAP AT THE NOTCH FOR POWER"),
         (_, Some(Stage::Rising | Stage::Falling), false) => Some("SPACE AT THE NOTCH FOR POWER"),

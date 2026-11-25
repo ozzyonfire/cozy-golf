@@ -266,28 +266,40 @@ impl Layer {
             let bot = g(gx, gy + 1) + (g(gx + 1, gy + 1) - g(gx, gy + 1)) * tx;
             top + (bot - top) * ty
         };
-        for y in 0..out.h as i32 {
+        let base = self.base.px.as_chunks::<4>().0;
+        for (y, row) in out.px.chunks_exact_mut(out.w * 4).enumerate() {
+            let y = y as i32;
             let sky_t = y as f32 / out.h as f32 * 2.0;
-            for x in 0..out.w as i32 {
-                let (mx, my) = (x + dx, y + dy);
+            // The 4×4 dither repeats across each sky row. Wide zoom exposes
+            // more of this backdrop, so evaluate its colours once per row.
+            let sky = [0, 1, 2, 3].map(|x| ramp(&SKY, sky_t, x, y));
+            let sky_shadow = sky.map(|c| mix(c, SHADOW, 0.22));
+            let my = y + dy;
+            for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let mx = x as i32 + dx;
                 let inside = mx >= 0 && my >= 0 && mx < lw && my < lh;
                 let i = if inside { (my * lw + mx) as usize } else { 0 };
                 let kind = if inside { self.kind[i] } else { Kind::None };
-                match kind {
-                    Kind::None => out.set(x, y, ramp(&SKY, sky_t, x, y)),
-                    Kind::BgShadow => out.set(x, y, mix(ramp(&SKY, sky_t, x, y), SHADOW, 0.22)),
-                    Kind::Skirt => out.set(x, y, self.base.get(mx, my).unwrap()),
+                let color = match kind {
+                    Kind::None => sky[x & 3],
+                    Kind::BgShadow => sky_shadow[x & 3],
+                    Kind::Skirt => {
+                        *pixel = base[i];
+                        continue;
+                    }
                     Kind::Land | Kind::Water | Kind::Shore => {
-                        let c = if kind == Kind::Land {
-                            self.base.get(mx, my).unwrap()
+                        let color = if kind == Kind::Land {
+                            let [r, g, b, a] = base[i];
+                            Rgba(r, g, b, a)
                         } else {
                             water_pixel(self.wx[i], self.wy[i], self.depth[i], kind == Kind::Shore, mx, my, tick)
                         };
                         let cloud = cloud_at(mx, my);
                         let shaded = cloud > 0.6 + (bayer(mx, my) - 0.5) * 0.05;
-                        out.set(x, y, if shaded { mix(c, SHADOW, 0.17) } else { c });
+                        if shaded { mix(color, SHADOW, 0.17) } else { color }
                     }
-                }
+                };
+                *pixel = [color.0, color.1, color.2, color.3];
             }
         }
     }

@@ -1,10 +1,11 @@
 //! The playable game. macroquad is only the host here: window, input, and a
-//! texture to show the software-rendered frame. All rules live in golf-sim and
+//! textures to show the software-rendered frame. All rules live in golf-sim and
 //! all drawing in golf-view, so what the driver screenshots is what you see.
 
 use golf_sim::meter::{Meter, Outcome};
 use golf_sim::{Club, DT, Event, Hole, PathPoint, Phase, Round, RoundInput, Swing, V3, parse_clubs};
 use golf_view::{self as view, Scene, Ui, hud, raster::Canvas, round::Screen as RoundScreen};
+use golf_view::display::{Display, Layer};
 use golf_view::sfx::UiTransition;
 use macroquad::prelude::*;
 use std::collections::HashMap;
@@ -126,23 +127,86 @@ enum Ptr {
     Up(Vec2),
 }
 
-/// Screen ↔ native mapping for the current frame. Everything here is in
-/// *physical* pixels: macroquad reports touches in physical pixels but the
-/// screen size and mouse in logical (CSS) pixels, so those get multiplied by
-/// the DPI scale. Mixing the two broke taps on high-DPI phones.
-#[derive(Clone, Copy)]
-struct Screen {
-    /// Physical pixels per native pixel.
-    scale: f32,
-    ox: f32,
-    oy: f32,
-    dpi: f32,
+/// Macroquad draws in logical pixels. Layer placement is in physical pixels
+/// so the GPU presents each native pixel at an integer scale.
+fn draw_layer(texture: &Texture2D, layer: Layer, dpi: f32) {
+    let scale = layer.scale as f32;
+    let dest = vec2(layer.w as f32 * scale, layer.h as f32 * scale) / dpi;
+    draw_texture_ex(
+        texture,
+        layer.x as f32 / dpi,
+        layer.y as f32 / dpi,
+        WHITE,
+        DrawTextureParams { dest_size: Some(dest), ..Default::default() },
+    );
 }
 
-impl Screen {
-    fn native(&self, p: Vec2) -> (f32, f32) {
-        ((p.x - self.ox) / self.scale, (p.y - self.oy) / self.scale)
-    }
+fn layer_texture(canvas: &Canvas) -> Texture2D {
+    let texture = Texture2D::from_rgba8(canvas.w as u16, canvas.h as u16, &canvas.px);
+    texture.set_filter(FilterMode::Nearest);
+    texture
+}
+
+fn frame_material() -> Material {
+    use macroquad::miniquad::{UniformDesc, UniformType};
+
+    load_material(
+        ShaderSource::Glsl {
+            vertex: "#version 100
+                attribute vec3 position;
+                attribute vec2 texcoord;
+                #ifdef GL_FRAGMENT_PRECISION_HIGH
+                    varying highp vec2 uv;
+                #else
+                    varying mediump vec2 uv;
+                #endif
+                uniform mat4 Model;
+                uniform mat4 Projection;
+                void main() {
+                    gl_Position = Projection * Model * vec4(position, 1.0);
+                    uv = texcoord;
+                }",
+            fragment: "#version 100
+                #ifdef GL_FRAGMENT_PRECISION_HIGH
+                    precision highp float;
+                    varying highp vec2 uv;
+                #else
+                    precision mediump float;
+                    varying mediump vec2 uv;
+                #endif
+                uniform sampler2D Texture;
+                uniform sampler2D Course;
+                uniform vec4 CourseUv;
+                void main() {
+                    vec4 ui = texture2D(Texture, uv);
+                    if (ui.a == 1.0) {
+                        gl_FragColor = ui;
+                    } else {
+                        vec3 course = texture2D(Course, CourseUv.xy + uv * CourseUv.zw).rgb;
+                        if (ui.a == 0.0) {
+                            gl_FragColor = vec4(course, 1.0);
+                        } else {
+                            #ifdef GL_FRAGMENT_PRECISION_HIGH
+                                // Match Display::composite's RGBA8 source-over rounding.
+                                float a = floor(ui.a * 255.0 + 0.5);
+                                vec3 fg = floor(ui.rgb * 255.0 + 0.5);
+                                vec3 bg = floor(course * 255.0 + 0.5);
+                                vec3 rgb = floor((fg * a + bg * (255.0 - a) + 127.5) / 255.0);
+                                gl_FragColor = vec4(rgb / 255.0, 1.0);
+                            #else
+                                gl_FragColor = vec4(mix(course, ui.rgb, ui.a), 1.0);
+                            #endif
+                        }
+                    }
+                }",
+        },
+        MaterialParams {
+            uniforms: vec![UniformDesc::new("CourseUv", UniformType::Float4)],
+            textures: vec!["Course".into()],
+            ..Default::default()
+        },
+    )
+    .expect("frame texture material")
 }
 
 struct Game {
@@ -170,12 +234,17 @@ struct Game {
     /// After a zoom: keep this map pixel under this physical screen point.
     zoom_anchor: Option<((f32, f32), Vec2)>,
     last_tap: f64,
-    screen: Screen,
+    display: Display,
+    /// Macroquad reports touches in physical pixels, but mouse and screen
+    /// dimensions in logical pixels. Convert the latter with this factor.
+    dpi: f32,
     pending: Option<Swing>,
     acc: f32,
     toast: Option<(String, f32)>,
-    canvas: Canvas,
-    texture: Texture2D,
+    world_canvas: Canvas,
+    world_texture: Texture2D,
+    ui_texture: Option<Texture2D>,
+    frame_material: Material,
     /// Re-solved only when the club, target, ball or hole change.
     preview: Option<Preview>,
 }
@@ -183,8 +252,9 @@ struct Game {
 impl Game {
     fn new(content: Content, audio: audio::Audio) -> Game {
         let canvas = Canvas::new(view::W, view::H, view::palette::SKY[0]);
-        let texture = Texture2D::from_rgba8(view::W as u16, view::H as u16, &canvas.px);
-        texture.set_filter(FilterMode::Nearest);
+        let texture = layer_texture(&canvas);
+        let frame_material = frame_material();
+        frame_material.set_texture("Course", texture.clone());
         let round = content.round();
         let records = records::Records::load(&content.holes);
         let mut g = Game {
@@ -207,12 +277,15 @@ impl Game {
             zoom: 0,
             zoom_anchor: None,
             last_tap: -1.0,
-            screen: Screen { scale: 2.0, ox: 0.0, oy: 0.0, dpi: 1.0 },
+            display: Display::native(view::W, view::H),
+            dpi: 1.0,
             pending: None,
             acc: 0.0,
             toast: None,
-            canvas,
-            texture,
+            world_canvas: canvas,
+            world_texture: texture,
+            ui_texture: None,
+            frame_material,
             preview: None,
         };
         g.reset_hole();
@@ -315,7 +388,7 @@ impl Game {
         if is_key_pressed(KeyCode::C) {
             self.scene.rig.recenter();
         }
-        let centre = vec2(screen_width(), screen_height()) * self.screen.dpi / 2.0;
+        let centre = vec2(screen_width(), screen_height()) * self.dpi / 2.0;
         if is_key_pressed(KeyCode::Equal) || is_key_pressed(KeyCode::KpAdd) {
             self.zoom_by(1, centre);
         }
@@ -325,7 +398,7 @@ impl Game {
         let wheel = mouse_wheel().1;
         if wheel != 0.0 {
             let m: Vec2 = mouse_position().into();
-            self.zoom_by(if wheel > 0.0 { 1 } else { -1 }, m * self.screen.dpi);
+            self.zoom_by(if wheel > 0.0 { 1 } else { -1 }, m * self.dpi);
         }
 
         // Fixed-timestep sim.
@@ -435,7 +508,7 @@ impl Game {
             self.pinch(&mut out);
         }
         if !self.touch_mode {
-            let m = Vec2::from(mouse_position()) * self.screen.dpi;
+            let m = Vec2::from(mouse_position()) * self.dpi;
             if is_mouse_button_pressed(MouseButton::Left) {
                 out.push(Ptr::Down(m));
             } else if is_mouse_button_down(MouseButton::Left) {
@@ -477,7 +550,7 @@ impl Game {
 
     /// Step the zoom, keeping the map point under `at` (physical px) in place.
     fn zoom_by(&mut self, dz: i32, at: Vec2) {
-        let (x, y) = self.screen.native(at);
+        let (x, y) = self.display.world.native(at.x, at.y);
         let map = self.scene.rig.screen_to_map(x, y);
         self.zoom += dz;
         self.zoom_anchor = Some((map, at));
@@ -486,7 +559,7 @@ impl Game {
     fn layout(&self) -> hud::Layout {
         let mut ui = Ui::idle(self.round.world());
         ui.club = self.club().name.clone();
-        hud::layout(self.canvas.w, self.canvas.h, &ui)
+        hud::layout(self.display.ui.w, self.display.ui.h, &ui)
     }
 
     fn on_pointer(&mut self, ev: Ptr) {
@@ -494,7 +567,8 @@ impl Game {
         let aiming = self.round.world().phase == Phase::Aiming;
         match ev {
             Ptr::Down(p) => {
-                let (x, y) = self.screen.native(p);
+                let (x, y) = self.display.ui.native(p.x, p.y);
+                let (wx, wy) = self.display.world.native(p.x, p.y);
                 self.gesture = if lay.sound.contains(x, y) {
                     self.audio.toggle_mute();
                     Gesture::Button
@@ -507,7 +581,7 @@ impl Game {
                         self.select_club((self.club_idx + 1) % self.content.clubs.len());
                     }
                     Gesture::Button
-                } else if aiming && self.near_landing(x, y) {
+                } else if aiming && self.near_landing(wx, wy) {
                     Gesture::Aim
                 } else {
                     Gesture::Tap { start: p, last: p }
@@ -515,7 +589,7 @@ impl Game {
             }
             Ptr::Move(p) => match self.gesture {
                 Gesture::Tap { start, last } => {
-                    if (p - start).length() / self.screen.scale > TAP_SLOP {
+                    if (p - start).length() / self.display.ui.scale as f32 > TAP_SLOP {
                         self.pan(p - last);
                         self.gesture = Gesture::Pan { last: p };
                     } else {
@@ -527,14 +601,14 @@ impl Game {
                     self.gesture = Gesture::Pan { last: p };
                 }
                 Gesture::Aim => {
-                    let (x, y) = self.screen.native(p);
+                    let (x, y) = self.display.world.native(p.x, p.y);
                     self.target_at(x, y);
                 }
                 _ => {}
             },
             Ptr::Up(p) => {
                 if let Gesture::Tap { .. } = self.gesture {
-                    let (x, y) = self.screen.native(p);
+                    let (x, y) = self.display.world.native(p.x, p.y);
                     self.tap(x, y);
                 }
                 self.gesture = Gesture::Idle;
@@ -543,7 +617,7 @@ impl Game {
     }
 
     fn pan(&mut self, delta: Vec2) {
-        let s = self.screen.scale;
+        let s = self.display.world.scale as f32;
         self.scene.rig.pan(self.round.world(), delta.x / s, delta.y / s);
     }
 
@@ -634,49 +708,67 @@ impl Game {
         }
     }
 
-    /// Fit the native canvas to the window: integer scale (default + zoom),
-    /// filling the screen. Works in physical pixels (see `Screen`).
     fn fit_screen(&mut self) {
-        let dpi = screen_dpi_scale();
-        let (pw, ph) = (screen_width() * dpi, screen_height() * dpi);
-        let (_, _, base) = view::native_size(pw, ph);
-        let (lo, hi) = view::scale_range(pw, ph);
-        let scale = (base as i32 + self.zoom).clamp(lo as i32, hi as i32);
-        self.zoom = scale - base as i32;
-        let (nw, nh, scale) = view::native_size_at(pw, ph, scale as u32);
-        if (nw, nh) != (self.canvas.w, self.canvas.h) {
-            self.canvas = Canvas::new(nw, nh, view::palette::SKY[0]);
-            self.texture = Texture2D::from_rgba8(nw as u16, nh as u16, &self.canvas.px);
-            self.texture.set_filter(FilterMode::Nearest);
-            self.scene.set_viewport(nw, nh);
+        self.dpi = screen_dpi_scale();
+        let pw = (screen_width() * self.dpi).round().max(1.0) as usize;
+        let ph = (screen_height() * self.dpi).round().max(1.0) as usize;
+        let display = Display::new(pw, ph, self.zoom);
+        self.zoom = display.world.scale as i32 - display.ui.scale as i32;
+        if (display.world.w, display.world.h) != (self.world_canvas.w, self.world_canvas.h) {
+            self.world_canvas = Canvas::new(display.world.w, display.world.h, view::palette::SKY[0]);
+            self.world_texture = layer_texture(&self.world_canvas);
+            self.frame_material.set_texture("Course", self.world_texture.clone());
         }
-        let s = scale as f32;
-        self.screen = Screen { scale: s, ox: ((pw - nw as f32 * s) / 2.0).floor(), oy: ((ph - nh as f32 * s) / 2.0).floor(), dpi };
-        if let Some((map, at)) = self.zoom_anchor.take() {
+        let world_changed = display.world != self.display.world;
+        self.display = display;
+        self.scene.set_display(&display);
+        if let Some((map, at)) = self.zoom_anchor.take().filter(|_| world_changed) {
             if !self.scene.rig.is_snapped() {
                 self.scene.rig.snap(self.round.world());
             }
-            let (x, y) = self.screen.native(at);
+            let (x, y) = display.world.native(at.x, at.y);
             self.scene.rig.put(self.round.world(), map, (x, y));
         }
     }
 
     fn draw(&mut self) {
-        if let Some(screen) = self.round_screen {
+        let ui_changed = if let Some(screen) = self.round_screen {
             let ui = Self::round_ui(&self.round, &self.records, screen, self.score_page, self.audio.muted());
-            self.scene.render_round(self.round.world(), &ui, &mut self.canvas);
+            self.scene.render_round(self.round.world(), ui, &mut self.world_canvas, self.display.ui)
         } else {
             self.update_preview();
             let ui = self.ui();
-            self.scene.render(self.round.world(), &ui, &mut self.canvas);
+            self.scene.render_world(self.round.world(), &ui, &mut self.world_canvas);
+            self.scene.render_ui(self.round.world(), &ui, self.display.ui)
+        };
+        if ui_changed {
+            let canvas = self.scene.ui_canvas();
+            match &self.ui_texture {
+                Some(tex) if tex.width() as usize == canvas.w && tex.height() as usize == canvas.h => {
+                    tex.update_from_bytes(canvas.w as u32, canvas.h as u32, &canvas.px);
+                }
+                _ => self.ui_texture = Some(layer_texture(canvas)),
+            }
         }
-        let (nw, nh) = (self.canvas.w, self.canvas.h);
-        self.texture.update_from_bytes(nw as u32, nh as u32, &self.canvas.px);
+        self.world_texture.update_from_bytes(self.world_canvas.w as u32, self.world_canvas.h as u32, &self.world_canvas.px);
         clear_background(BLACK);
-        // macroquad draws in logical pixels: convert from physical.
-        let Screen { scale, ox, oy, dpi } = self.screen;
-        let dest = vec2(nw as f32 * scale, nh as f32 * scale) / dpi;
-        draw_texture_ex(&self.texture, ox / dpi, oy / dpi, WHITE, DrawTextureParams { dest_size: Some(dest), ..Default::default() });
+        if let Some(texture) = &self.ui_texture {
+            let world = self.display.world;
+            let ui = self.display.ui;
+            let world_w = world.w as f32 * world.scale as f32;
+            let world_h = world.h as f32 * world.scale as f32;
+            // Map the UI quad's UVs into the independently scaled course texture.
+            let course_uv = vec4(
+                (ui.x - world.x) as f32 / world_w,
+                (ui.y - world.y) as f32 / world_h,
+                ui.w as f32 * ui.scale as f32 / world_w,
+                ui.h as f32 * ui.scale as f32 / world_h,
+            );
+            self.frame_material.set_uniform("CourseUv", course_uv);
+            gl_use_material(&self.frame_material);
+            draw_layer(texture, ui, self.dpi);
+            gl_use_default_material();
+        }
     }
 }
 
