@@ -5,6 +5,7 @@
 //! - transcendental math through `math::*` (libm) for cross-platform determinism
 
 pub mod content;
+pub mod r#gen;
 pub mod math;
 pub mod meter;
 pub mod noise;

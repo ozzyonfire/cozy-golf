@@ -124,20 +124,21 @@ impl Surface {
 
 // ---------------------------------------------------------------- holes
 
-#[derive(Deserialize)]
+/// The on-disk hole format, also used when authoring holes procedurally.
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct HoleFile {
-    name: String,
-    par: u32,
+pub struct HoleFile {
+    pub(crate) name: String,
+    pub(crate) par: u32,
     /// [x, y] = [column, row] of the tee tile.
-    tee: [i64; 2],
+    pub(crate) tee: [i64; 2],
     /// [x, y] = [column, row] of the cup tile.
-    cup: [i64; 2],
-    surface: Vec<String>,
-    height: Vec<String>,
+    pub(crate) cup: [i64; 2],
+    pub(crate) surface: Vec<String>,
+    pub(crate) height: Vec<String>,
     /// Fixed wind [x, y] in tiles/s². Omit to roll it from the seed.
-    #[serde(default)]
-    wind: Option<[f32; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) wind: Option<[f32; 2]>,
 }
 
 /// A hole: a w×h tile grid. Tile (i, j) covers world x∈[i,i+1), y∈[j,j+1).
@@ -159,15 +160,22 @@ pub struct Hole {
 
 impl Hole {
     pub fn parse(file: &str, src: &str) -> Result<Hole, Vec<Diagnostic>> {
-        let mut d = Diags::new(file);
         let f: HoleFile = match serde_json::from_str(src) {
             Ok(f) => f,
             Err(e) => {
+                let mut d = Diags::new(file);
                 d.json(&e);
                 return Err(d.list);
             }
         };
+        f.validate(file)
+    }
+}
 
+impl HoleFile {
+    pub fn validate(&self, file: &str) -> Result<Hole, Vec<Diagnostic>> {
+        let f = self;
+        let mut d = Diags::new(file);
         let h = f.surface.len();
         let w = f.surface.first().map_or(0, |r| r.chars().count());
         if h == 0 || w == 0 {
@@ -249,7 +257,7 @@ impl Hole {
         let water_level = if d.list.is_empty() { water_level(w, h, &tiles, &levels) } else { 0.0 };
         d.finish(|| {
             let mut hole = Hole {
-                name: f.name,
+                name: f.name.clone(),
                 par: f.par,
                 w,
                 h,
@@ -265,7 +273,9 @@ impl Hole {
             hole
         })
     }
+}
 
+impl Hole {
     pub fn surface(&self, i: usize, j: usize) -> Surface {
         self.tiles[j * self.w + i]
     }
