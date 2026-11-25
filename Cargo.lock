@@ -123,6 +123,7 @@ dependencies = [
  "golf-sim",
  "golf-view",
  "macroquad",
+ "serde",
  "serde_json",
 ]
 
