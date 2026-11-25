@@ -47,7 +47,13 @@ pub fn generate_file(seed: u64, params: Params) -> Result<HoleFile, Vec<Diagnost
         5 => (20, 68),
         _ => return invalid("par", "unsupported target par", "choose 3, 4, or 5"),
     };
-    let (w, h) = params.size.unwrap_or(default_size);
+    let mut rng = Rng::new(seed);
+    let (w, h) = params.size.unwrap_or_else(|| {
+        let (w, h) = default_size;
+        let variation = (rng.next_u64() % u64::from(params.par * 2)) as usize;
+        let long_tee = if variation % 3 == 2 { 7 } else { 0 };
+        (w, (h + variation + long_tee).min(80))
+    });
     if !(12..=32).contains(&w) || !(18..=80).contains(&h) || h <= w {
         return invalid(
             "size",
@@ -64,29 +70,39 @@ pub fn generate_file(seed: u64, params: Params) -> Result<HoleFile, Vec<Diagnost
         );
     }
 
-    let mut rng = Rng::new(seed);
     let span = (w - 1) as f32;
     let mirror = if rng.next_f32() < 0.5 { -1.0 } else { 1.0 };
-    let tee_x = (span * 0.5 + mirror * span * rng.range(0.08, 0.27)).round();
+    let lane = |offset| span * (0.5 + mirror * offset);
+    let tee_x = lane(rng.range(0.12, 0.28)).round();
     let tee_y = (h - 3) as f32 - rng.range(0.0, 2.0).floor();
-    let cup_x = (span * 0.5 + mirror * span * rng.range(-0.28, 0.20)).round();
+    let long = params.par > 3;
+    let double_bend = long && rng.next_f32() < 0.45;
+    let cup_x = lane(if double_bend {
+        rng.range(-0.25, -0.16)
+    } else {
+        rng.range(0.11, 0.26)
+    })
+    .round();
     let cup_y = rng.range(3.0, 5.0).floor();
 
-    // Long holes can turn around a wooded corner, or swing back into an S.
-    let turn = if params.par > 3 {
-        rng.range(-0.26, 0.24)
+    // Alternate shoulders on long holes to make the bends visible at tile scale.
+    let (first_turn, second_turn) = if long {
+        (
+            rng.range(-0.28, -0.20),
+            if double_bend {
+                rng.range(0.20, 0.28)
+            } else {
+                rng.range(-0.09, -0.03)
+            },
+        )
     } else {
-        rng.range(-0.14, 0.09)
+        (rng.range(-0.22, 0.13), rng.range(-0.16, 0.18))
     };
-    let fairway = [
-        tee_x,
-        span * (0.5 + mirror * turn),
-        span * (0.5 + mirror * rng.range(-0.24, 0.24)),
-        cup_x,
-    ];
+    let fairway = [tee_x, lane(first_turn), lane(second_turn), cup_x];
     let route_x = |t| spline(fairway, t);
     let route_y = |t| tee_y + (cup_y - tee_y) * t;
     let landing_center = if params.par == 4 { 0.54 } else { 0.36 };
+    let split = long && rng.next_f32() < 0.33;
     let width = |t| {
         let approach = swell(t, 0.91, 0.23);
         let landing = swell(t, landing_center, 0.25)
@@ -98,12 +114,28 @@ pub fn generate_file(seed: u64, params: Params) -> Result<HoleFile, Vec<Diagnost
         1.95 + 0.9 * landing - 0.55 * approach - difficulty * 0.65
             + if params.par > 3 { 0.30 } else { 0.0 }
     };
+    let green_style = rng.next_u64() % 3;
     let green = Oval {
         x: cup_x + rng.range(-0.65, 0.65),
         y: cup_y + rng.range(-0.6, 0.6),
-        rx: rng.range(2.1, 2.85),
-        ry: rng.range(1.65, 2.6),
+        rx: if green_style == 0 {
+            rng.range(2.6, 3.25)
+        } else {
+            rng.range(1.8, 2.45)
+        },
+        ry: if green_style == 1 {
+            rng.range(2.55, 3.1)
+        } else {
+            rng.range(1.6, 2.25)
+        },
         skew: rng.range(-0.38, 0.38),
+    };
+    let green_lobe = Oval {
+        x: green.x - mirror * 1.6,
+        y: green.y + 1.35,
+        rx: 1.6,
+        ry: 1.65,
+        skew: mirror * 0.2,
     };
     let guard_side = if cup_x >= span * 0.65 {
         -1.0
@@ -130,22 +162,52 @@ pub fn generate_file(seed: u64, params: Params) -> Result<HoleFile, Vec<Diagnost
         ry: rng.range(1.3, 2.15),
         skew: hazard_side * 0.33,
     };
-    let pond_t = if rng.next_f32() < 0.45 {
+    let water_carry = !split && rng.next_f32() < 0.25 + difficulty * 0.15;
+    let pond_t = if water_carry {
+        (1.0 - 5.5 / (tee_y - cup_y)).max(0.57)
+    } else if rng.next_f32() < 0.45 {
         rng.range(0.18, 0.36)
     } else {
         rng.range(0.54, 0.75)
     };
     let pond_x = route_x(pond_t);
     let pond_side = if pond_x < span * 0.5 { 1.0 } else { -1.0 };
-    let pond = (rng.next_f32() < 0.42 + difficulty * 0.40).then(|| Oval {
-        x: (pond_x + pond_side * (width(pond_t) + 2.35 - difficulty * 0.95)).clamp(3.9, span - 3.9),
-        y: route_y(pond_t),
-        rx: rng.range(1.75, 2.6),
-        ry: rng.range(2.0, 3.2),
-        skew: rng.range(-0.45, 0.45),
-    });
+    let pond =
+        (water_carry || (!split && rng.next_f32() < 0.42 + difficulty * 0.40)).then(|| Oval {
+            x: if water_carry {
+                pond_x
+            } else {
+                (pond_x + pond_side * (width(pond_t) + 2.35 - difficulty * 0.95))
+                    .clamp(3.9, span - 3.9)
+            },
+            y: route_y(pond_t),
+            rx: if water_carry {
+                width(pond_t) + 1.35
+            } else {
+                rng.range(1.75, 2.6)
+            },
+            ry: if water_carry {
+                rng.range(1.7, 2.25)
+            } else {
+                rng.range(2.0, 3.2)
+            },
+            skew: rng.range(-0.45, 0.45),
+        });
 
     let phase = rng.range(0.0, std::f32::consts::TAU);
+    let grove_t = rng.range(0.23, 0.8);
+    let grove_side = if route_x(grove_t) < span * 0.5 {
+        1.0
+    } else {
+        -1.0
+    };
+    let grove = Oval {
+        x: route_x(grove_t) + grove_side * rng.range(4.8, 6.1),
+        y: route_y(grove_t),
+        rx: rng.range(1.0, 2.1),
+        ry: rng.range(2.0, 4.5),
+        skew: grove_side * 0.18,
+    };
     let tee = Oval {
         x: tee_x + mirror * rng.range(-0.25, 0.45),
         y: tee_y + rng.range(-0.15, 0.35),
@@ -153,8 +215,6 @@ pub fn generate_file(seed: u64, params: Params) -> Result<HoleFile, Vec<Diagnost
         ry: rng.range(1.18, 1.6),
         skew: mirror * 0.24,
     };
-    let bailout_t = rng.range(0.50, 0.84);
-    let bailout_left = route_x(bailout_t) > span * 0.5;
     let carries = if params.par == 3 {
         [rng.range(0.0, 0.14), f32::INFINITY]
     } else {
@@ -178,24 +238,35 @@ pub fn generate_file(seed: u64, params: Params) -> Result<HoleFile, Vec<Diagnost
         let y = row as f32;
         let t = ((tee_y - y) / (tee_y - cup_y)).clamp(0.0, 1.0);
         let center = route_x(t);
-        let half_width = width(t) + 0.3 * sin(t * 16.0 + phase);
-        let bailout = 2.9 * swell(t, bailout_t, 0.23);
-        let left_belt = 1.9 + 1.0 * sin(t * 9.0 + phase) + if bailout_left { bailout } else { 0.0 };
-        let right_belt =
-            1.9 + 1.0 * cos(t * 11.0 + phase) + if bailout_left { 0.0 } else { bailout };
+        let fork = if split {
+            swell(t, landing_center, 0.19)
+        } else {
+            0.0
+        };
+        let center = mix(center, span * 0.5, fork * 0.55);
+        let half_width = width(t) + 0.3 * sin(t * 16.0 + phase) + fork * 2.45;
+        let left_belt = 0.45 + 1.2 * swell(t, 0.37, 0.24);
+        let right_belt = 0.45 + 1.2 * swell(t, 0.68, 0.22);
         let mut surfaces = String::with_capacity(w);
         let mut levels = String::with_capacity(w);
         for col in 0..w {
             let x = col as f32;
             let lateral = x - center;
-            let green_dist = green.distance(x, y);
+            let mut green_dist = green.distance(x, y);
+            if green_style == 2 {
+                let lobe = green_lobe.distance(x, y);
+                // Round off the join between the two putting surfaces.
+                let blend = (0.45 - (green_dist - lobe).abs()).max(0.0);
+                green_dist = green_dist.min(lobe) - blend * blend / 1.8;
+            }
             let tee_dist = tee.distance(x, y);
             let pond_dist = pond.as_ref().map_or(f32::INFINITY, |p| p.distance(x, y));
             let in_woods = col == 0
                 || col == w - 1
                 || row == 0
                 || row == h - 1
-                || ((lateral < -half_width - left_belt || lateral > half_width + right_belt)
+                || ((x <= left_belt || span - x <= right_belt || grove.distance(x, y) <= 1.0)
+                    && lateral.abs() > half_width + 0.5
                     && green_dist > 2.65
                     && tee_dist > 3.4
                     && pond_dist > 1.95
@@ -204,10 +275,16 @@ pub fn generate_file(seed: u64, params: Params) -> Result<HoleFile, Vec<Diagnost
             let rough_break = carries
                 .iter()
                 .any(|&at| (carry_line - at).abs() * (tee_y - cup_y) < 0.9);
-            let on_fairway =
-                lateral.abs() < half_width && y >= cup_y && y < tee_y - 1.6 && !rough_break;
-            let in_water =
-                pond_dist <= 1.0 && lateral.abs() > 1.75 && green_dist > 1.55 && tee_dist > 1.9;
+            let split_island = lateral.abs() < (fork - 0.29).max(0.0) * 2.4;
+            let on_fairway = lateral.abs() < half_width
+                && y >= cup_y
+                && y < tee_y - 1.6
+                && !rough_break
+                && !split_island;
+            let in_water = pond_dist <= 1.0
+                && (water_carry || lateral.abs() > 1.75)
+                && green_dist > 1.55
+                && tee_dist > 1.9;
 
             let tile = if in_woods {
                 '#'
@@ -218,7 +295,7 @@ pub fn generate_file(seed: u64, params: Params) -> Result<HoleFile, Vec<Diagnost
             } else if in_water {
                 'W'
             } else if guard.distance(x, y) <= 1.0
-                || (params.par > 3 && landing_bunker.distance(x, y) <= 1.0 && lateral.abs() > 1.2)
+                || (long && !split && landing_bunker.distance(x, y) <= 1.0 && lateral.abs() > 1.2)
             {
                 'S'
             } else if on_fairway {

@@ -235,13 +235,10 @@ mod tests {
             par: 3,
             ..Params::default()
         };
-        // Exercise the retry path on a compact hole where the bot can ace.
-        let params = Params {
-            size: Some((14, 22)),
-            ..params
-        };
-        let first = generate_checked(1, params, &clubs).unwrap();
-        let again = generate_checked(1, params, &clubs).unwrap();
+        // This seed gives the bot an ace on its first candidate.
+        let seed = 38;
+        let first = generate_checked(seed, params, &clubs).unwrap();
+        let again = generate_checked(seed, params, &clubs).unwrap();
         assert!(first.attempts.len() > 1);
         assert_eq!(
             serde_json::to_string(&first.attempts).unwrap(),
