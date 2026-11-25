@@ -67,3 +67,79 @@ fn camera_never_leaves_the_map_when_panning() {
     scene.rig.pan(&w, 300.0, 0.0);
     assert_eq!(scene.rig.camera().ox, c.ox);
 }
+
+#[test]
+fn zoom_keeps_the_hud_in_place_and_reuses_its_pixels() {
+    use golf_view::{Ui, display::Display};
+
+    let world = world();
+    let mut ui = Ui::idle(&world);
+    ui.touch = true;
+    ui.toast = Some("Birdie!".into());
+    let mut scene = Scene::new();
+
+    for (w, h) in [(1170, 2532), (960, 540), (2532, 1170)] {
+        let base = Display::new(w, h, 0);
+        assert!(scene.render_ui(&world, &ui, base.ui));
+        let pixels = scene.ui_canvas().px.clone();
+
+        for zoom in [i32::MIN, 0, i32::MAX] {
+            let display = Display::new(w, h, zoom);
+            assert_eq!(display.ui, base.ui);
+            scene.set_display(&display);
+            scene.rig.snap(&world);
+            assert!(!scene.render_ui(&world, &ui, display.ui));
+            assert_eq!(scene.ui_canvas().px, pixels);
+
+            let (_, ball_y) = scene.world_to_screen(world.ball.pos);
+            let physical_y = display.world.y as f32 + ball_y * display.world.scale as f32;
+            let (_, hud_y) = display.ui.native(0.0, physical_y);
+            let layout = golf_view::hud::layout(base.ui.w, base.ui.h, &ui);
+            assert!(hud_y < layout.meter.y as f32, "{w}x{h} zoom {zoom}");
+        }
+
+        ui.muted = !ui.muted;
+        assert!(scene.render_ui(&world, &ui, base.ui));
+        assert_ne!(scene.ui_canvas().px, pixels);
+    }
+}
+
+#[test]
+fn zoom_keeps_run_overlay_pixels_and_hit_targets_fixed() {
+    use golf_sim::{content::parse_run_content, run::Run};
+    use golf_view::{Canvas, Rgba, Ui, display::Display, run::{Screen, layout}};
+
+    let clubs = world().clubs;
+    let content = parse_run_content("run.json", include_str!("../../../content/run.json"), &clubs).unwrap();
+    let run = Run::new(1, &clubs, content).unwrap();
+    let ui = Ui::idle(run.world());
+    let mut scene = Scene::new();
+
+    for (w, h) in [(1170, 2532), (960, 540)] {
+        let min = Display::new(w, h, i32::MIN);
+        let max = Display::new(w, h, i32::MAX);
+        assert_ne!(min.world.scale, max.world.scale);
+        assert_eq!(min.ui, max.ui);
+
+        for screen in [Some(Screen::Start), None] {
+            let mut render = |display: Display| {
+                scene.set_display(&display);
+                let mut course = Canvas::new(display.world.w, display.world.h, Rgba(0, 0, 0, 255));
+                let changed = match screen {
+                    Some(screen) => scene.render_run(&run, screen, &mut course, display.ui),
+                    None => scene.render_run_play(&run, &ui, &mut course, display.ui),
+                };
+                (changed, scene.ui_canvas().px.clone())
+            };
+            let (changed, pixels) = render(min);
+            assert!(changed);
+            assert_eq!(render(max), (false, pixels));
+        }
+
+        let start = layout(min.ui.w, min.ui.h, Screen::Start).action;
+        let physical_x = min.ui.x + (start.x + start.w / 2) * min.ui.scale as i32;
+        let physical_y = min.ui.y + (start.y + start.h / 2) * min.ui.scale as i32;
+        let (x, y) = max.ui.native(physical_x as f32, physical_y as f32);
+        assert!(start.contains(x, y));
+    }
+}

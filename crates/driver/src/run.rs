@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use golf_driver::evaluation::{Bot, Skill};
 use golf_sim::content::{Reward, RunContent, parse_run_content};
 use golf_sim::run::{Run, RunInput, RunPhase, RunReplay};
 use golf_sim::{Club, Swing};
@@ -8,9 +9,7 @@ use golf_view::{Canvas, art::Art};
 use serde::Serialize;
 use serde_json::json;
 
-use super::{
-    Args, autoplay_swing, load_clubs, new_scene, print_json, read, report_diags, ui_for, write_png,
-};
+use super::{Args, load_clubs, new_scene, print_json, read, report_diags, ui_for, write_frame_png};
 
 pub fn load_content(args: &Args, clubs: &[Club]) -> Result<RunContent, String> {
     let path = PathBuf::from(args.get("content").unwrap_or("content")).join("run.json");
@@ -95,9 +94,12 @@ fn choose(run: &mut Run, policy: &str, picks: &mut Vec<Pick>) -> Result<(), Stri
     run.apply(RunInput::Advance)
 }
 
-fn play_hole(run: &mut Run) -> Result<(), String> {
+fn play_hole(run: &mut Run, skill: Skill) -> Result<(), String> {
+    let mut bot = Bot::new(skill, run.world().seed);
     while run.phase() == RunPhase::Playing {
-        let swing = autoplay_swing(run.world()).ok_or("autoplay found no shot")?;
+        let swing = bot
+            .next_swing(run.world())
+            .ok_or("autoplay found no shot")?;
         run.apply(RunInput::Swing(swing))?;
     }
     Ok(())
@@ -108,13 +110,11 @@ pub fn simulate(args: &Args) -> Result<(), String> {
     if !matches!(policy, "first" | "relic" | "club") {
         return Err("--picks must be first, relic or club".into());
     }
-    if args.get("skill").unwrap_or("perfect") != "perfect" {
-        return Err("--skill must be perfect".into());
-    }
+    let skill = args.get("skill").unwrap_or("perfect").parse::<Skill>()?;
     let (mut run, mut picks) = setup(args)?;
     if args.get("replay").is_none() {
         while !run.is_finished() {
-            play_hole(&mut run)?;
+            play_hole(&mut run, skill)?;
             if run.phase() == RunPhase::Offer {
                 choose(&mut run, policy, &mut picks)?;
             }
@@ -170,7 +170,7 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
     };
     let (mut run, mut picks) = setup(args)?;
     if args.get("replay").is_none() && screen != Some(Screen::Start) {
-        play_hole(&mut run)?;
+        play_hole(&mut run, Skill::Perfect)?;
         if screen != Some(Screen::Offer) && run.phase() == RunPhase::Offer {
             choose(&mut run, "relic", &mut picks)?;
         }
@@ -198,17 +198,20 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
         ));
     }
     if let Some(path) = args.get("png") {
-        let mut scene = new_scene(args)?;
-        let (w, h) = scene.viewport();
-        let mut frame = Canvas::new(w, h, golf_view::palette::INK);
+        let (mut scene, display) = new_scene(args)?;
+        let mut course = Canvas::new(display.world.w, display.world.h, golf_view::palette::INK);
         if let Some(screen) = screen {
-            scene.render_run(&run, screen, &mut frame);
+            scene.render_run(&run, screen, &mut course, display.ui);
         } else {
             let mut ui = ui_for(run.world(), args, None);
             ui.hole_no = run.index() + 1;
-            scene.render_run_play(&run, &ui, &mut frame);
+            scene.render_run_play(&run, &ui, &mut course, display.ui);
         }
-        write_png(Path::new(path), &frame.upscaled(args.num("scale", 2)?))?;
+        write_frame_png(
+            args,
+            Path::new(path),
+            display.composite(&course, scene.ui_canvas()),
+        )?;
     }
     let mut summary = report(&run, &picks, run.replay().seed);
     summary["screen"] = json!(name);

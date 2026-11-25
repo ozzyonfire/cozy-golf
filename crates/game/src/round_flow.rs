@@ -49,10 +49,10 @@ impl Game {
         Ui {
             screen,
             index: round.index(),
-            scores: round.scores(),
+            scores: round.scores().into(),
             total: round.total(),
             best_round: records.best_round,
-            best_holes: &records.best_holes,
+            best_holes: records.best_holes.as_slice().into(),
             page,
             muted,
         }
@@ -68,13 +68,13 @@ impl Game {
             self.score_page,
             self.audio.muted(),
         );
-        let layout = round::layout(self.canvas.w, self.canvas.h, &ui);
+        let layout = round::layout(self.display.ui.w, self.display.ui.h, &ui);
         self.score_page = layout.page;
         let pointer = self
             .pointer_events()
             .into_iter()
             .find_map(|event| match event {
-                Ptr::Down(p) => Some(self.screen.native(p)),
+                Ptr::Down(p) => Some(self.display.ui.native(p.x, p.y)),
                 _ => None,
             });
         let hit = |r: golf_view::hud::Rect| pointer.is_some_and(|(x, y)| r.contains(x, y));

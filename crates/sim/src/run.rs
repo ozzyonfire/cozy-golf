@@ -10,8 +10,8 @@ use crate::{
 };
 
 pub const HOLES: usize = 9;
-pub const START_ACORNS: u32 = 8;
-pub const MAX_ACORNS: u32 = 10;
+pub const START_ACORNS: u32 = 10;
+pub const MAX_ACORNS: u32 = 13;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -30,7 +30,7 @@ pub struct RunReplay {
 }
 
 impl RunReplay {
-    pub const VERSION: u32 = 1;
+    pub const VERSION: u32 = 2;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -475,7 +475,7 @@ mod tests {
         assert_eq!(score_acorns(8, 6, 4), 6);
         assert_eq!(score_acorns(6, 3, 4), 7);
         assert_eq!(score_acorns(8, 1, 4), 9);
-        assert_eq!(score_acorns(10, 2, 4), 10);
+        assert_eq!(score_acorns(MAX_ACORNS, 2, 4), MAX_ACORNS);
         assert_eq!(score_acorns(1, 6, 4), 0);
     }
 }

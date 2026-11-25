@@ -9,6 +9,7 @@
 
 pub mod art;
 pub mod camera;
+pub mod display;
 pub mod font;
 pub mod fx;
 pub mod hud;
@@ -132,6 +133,58 @@ pub struct Scene {
     pub fx: fx::Fx,
     pub rig: Rig,
     terrain: Option<terrain::Layer>,
+    overlay: Canvas,
+    overlay_state: Option<Overlay<'static>>,
+}
+
+#[derive(PartialEq)]
+enum Overlay<'a> {
+    Hidden,
+    Hud(hud::State<'a>),
+    RunHud { hud: hud::State<'a>, status: run::Status<'a> },
+    RunMenu(run::Menu),
+    Round {
+        ui: round::Ui<'a>,
+        intro: round::Intro<'a>,
+        holed: Option<hud::State<'a>>,
+    },
+}
+
+impl Overlay<'_> {
+    fn into_owned(self) -> Overlay<'static> {
+        match self {
+            Self::Hidden => Overlay::Hidden,
+            Self::Hud(hud) => Overlay::Hud(hud.into_owned()),
+            Self::RunHud { hud, status } => Overlay::RunHud {
+                hud: hud.into_owned(),
+                status: status.into_owned(),
+            },
+            Self::RunMenu(menu) => Overlay::RunMenu(menu),
+            Self::Round { ui, intro, holed } => Overlay::Round {
+                ui: ui.into_owned(),
+                intro: intro.into_owned(),
+                holed: holed.map(hud::State::into_owned),
+            },
+        }
+    }
+
+    fn draw(&self, out: &mut Canvas) {
+        match self {
+            Self::Hidden => {}
+            Self::Hud(state) => hud::draw(out, state, true),
+            Self::RunHud { hud, status } => {
+                hud::draw(out, hud, true);
+                run::status(out, status);
+            }
+            Self::RunMenu(menu) => run::draw(out, menu),
+            Self::Round { ui, intro, holed } => {
+                if let Some(state) = holed {
+                    hud::draw(out, state, false);
+                }
+                round::draw(out, intro, ui);
+            }
+        }
+    }
 }
 
 enum Item<'a> {
@@ -160,7 +213,13 @@ impl Scene {
 
     /// The viewport size the camera frames for. Set before stepping/rendering.
     pub fn set_viewport(&mut self, w: usize, h: usize) {
-        self.rig.set_viewport(w, h);
+        self.rig.set_viewport(w, h, 1.0);
+    }
+
+    pub fn set_display(&mut self, display: &display::Display) {
+        let world = display.world;
+        let ui_to_world = display.ui.scale as f32 / world.scale as f32;
+        self.rig.set_viewport(world.w, world.h, ui_to_world);
     }
 
     pub fn viewport(&self) -> (usize, usize) {
@@ -177,16 +236,21 @@ impl Scene {
         self.rig.camera().unproject(&world.hole, x, y)
     }
 
-    pub fn render(&mut self, world: &World, ui: &Ui, out: &mut Canvas) {
+    /// Build the terrain cache ahead of rendering, if necessary.
+    pub fn prepare_terrain(&mut self, hole: &golf_sim::Hole) {
+        if self.terrain.as_ref().is_none_or(|t| t.fingerprint != hole.fingerprint()) {
+            self.terrain = Some(terrain::Layer::build(hole));
+        }
+    }
+
+    pub fn render_world(&mut self, world: &World, ui: &Ui, out: &mut Canvas) {
         let hole = &world.hole;
-        self.rig.set_viewport(out.w, out.h);
+        debug_assert_eq!(self.viewport(), (out.w, out.h));
         if !self.rig.is_snapped() {
             self.rig.snap(world);
         }
         let cam = self.fx.camera(self.rig.camera(), world.tick);
-        if self.terrain.as_ref().is_none_or(|t| t.fingerprint != hole.fingerprint()) {
-            self.terrain = Some(terrain::Layer::build(hole));
-        }
+        self.prepare_terrain(hole);
         let layer = self.terrain.as_ref().unwrap();
         layer.composite(out, &cam, world.tick);
 
@@ -268,21 +332,52 @@ impl Scene {
 
         self.draw_preview(out, &cam, ui, world);
         self.fx.draw(out, &cam, world.tick);
-        if ui.hud {
-            hud::draw(out, world, ui, true);
-        }
     }
 
-    pub fn render_round(&mut self, world: &World, ui: &round::Ui<'_>, out: &mut Canvas) {
-        let mut course = Ui::idle(world);
-        course.hud = false;
-        course.help = false;
-        self.render(world, &course, out);
-        if ui.screen == round::Screen::Holed {
-            course.toast = Some(golf_sim::score_name(world.strokes, world.hole.par));
-            hud::draw(out, world, &course, false);
+    pub fn ui_canvas(&self) -> &Canvas {
+        &self.overlay
+    }
+
+    /// Rasterize the overlay only when its visible state or dimensions change.
+    /// Returns true if the host needs to upload new UI pixels.
+    fn update_overlay(&mut self, layer: display::Layer, state: Overlay<'_>) -> bool {
+        let resized = (self.overlay.w, self.overlay.h) != (layer.w, layer.h);
+        if !resized && self.overlay_state.as_ref() == Some(&state) {
+            return false;
         }
-        round::draw(out, world, ui);
+        let clear = Rgba(0, 0, 0, 0);
+        if resized {
+            self.overlay = Canvas::new(layer.w, layer.h, clear);
+        } else {
+            self.overlay.clear(clear);
+        }
+        state.draw(&mut self.overlay);
+        self.overlay_state = Some(state.into_owned());
+        true
+    }
+
+    pub fn render_ui(&mut self, world: &World, ui: &Ui, layer: display::Layer) -> bool {
+        let state = if ui.hud { Overlay::Hud(hud::State::new(world, ui)) } else { Overlay::Hidden };
+        self.update_overlay(layer, state)
+    }
+
+    pub fn render_round(
+        &mut self,
+        world: &World,
+        ui: round::Ui<'_>,
+        out: &mut Canvas,
+        layer: display::Layer,
+    ) -> bool {
+        let mut course = Ui::idle(world);
+        course.help = false;
+        self.render_world(world, &course, out);
+        let holed = if ui.screen == round::Screen::Holed {
+            course.toast = Some(golf_sim::score_name(world.strokes, world.hole.par));
+            Some(hud::State::new(world, &course))
+        } else {
+            None
+        };
+        self.update_overlay(layer, Overlay::Round { ui, intro: round::Intro::new(world), holed })
     }
 
     pub fn render_run(
@@ -290,18 +385,26 @@ impl Scene {
         run: &golf_sim::run::Run,
         screen: run::Screen,
         out: &mut Canvas,
-    ) {
-        let mut course = Ui::idle(run.world());
-        course.hud = false;
-        self.render(run.world(), &course, out);
-        run::draw(out, run, screen);
+        layer: display::Layer,
+    ) -> bool {
+        self.render_world(run.world(), &Ui::idle(run.world()), out);
+        self.update_overlay(layer, Overlay::RunMenu(run::Menu::new(run, screen)))
     }
 
-    pub fn render_run_play(&mut self, run: &golf_sim::run::Run, ui: &Ui, out: &mut Canvas) {
-        self.render(run.world(), ui, out);
-        if ui.hud {
-            run::status(out, run);
-        }
+    pub fn render_run_play(
+        &mut self,
+        run: &golf_sim::run::Run,
+        ui: &Ui,
+        out: &mut Canvas,
+        layer: display::Layer,
+    ) -> bool {
+        self.render_world(run.world(), ui, out);
+        let state = if ui.hud {
+            Overlay::RunHud { hud: hud::State::new(run.world(), ui), status: run::Status::new(run) }
+        } else {
+            Overlay::Hidden
+        };
+        self.update_overlay(layer, state)
     }
 
     fn draw_green_read(&self, out: &mut Canvas, cam: &Camera, world: &World) {
@@ -382,8 +485,13 @@ impl Scene {
 pub fn render(scene: &mut Scene, world: &World, ui: &Ui) -> Canvas {
     let (w, h) = scene.viewport();
     let mut c = Canvas::new(w, h, palette::SKY[0]);
-    scene.render(world, ui, &mut c);
-    c
+    scene.render_world(world, ui, &mut c);
+    if !ui.hud {
+        return c;
+    }
+    let display = display::Display::native(w, h);
+    scene.render_ui(world, ui, display.ui);
+    display.composite(&c, scene.ui_canvas())
 }
 
 /// Every sprite on a labelled grid, for reviewing art.

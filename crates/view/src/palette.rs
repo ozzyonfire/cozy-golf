@@ -70,8 +70,10 @@ pub fn bayer(x: i32, y: i32) -> f32 {
 
 /// Pick a ramp colour for a fractional index, dithering between neighbours.
 pub fn ramp(r: &[Rgba], idx: f32, x: i32, y: i32) -> Rgba {
-    let i = (idx + bayer(x, y) - 0.5).round();
-    r[(i.max(0.0) as usize).min(r.len() - 1)]
+    // At palette index magnitudes, rounding after subtracting half a step
+    // is equivalent to rounding down. The unsigned cast also clamps below zero.
+    let i = (idx + bayer(x, y)) as usize;
+    r[i.min(r.len() - 1)]
 }
 
 pub fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {

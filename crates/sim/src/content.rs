@@ -173,6 +173,10 @@ impl Hole {
 }
 
 impl HoleFile {
+    pub fn set_par(&mut self, par: u32) {
+        self.par = par;
+    }
+
     pub fn validate(&self, file: &str) -> Result<Hole, Vec<Diagnostic>> {
         let f = self;
         let mut d = Diags::new(file);

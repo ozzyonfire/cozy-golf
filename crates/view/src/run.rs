@@ -1,5 +1,7 @@
 //! Run cards, touch targets and the compact in-play bag status.
 
+use std::borrow::Cow;
+
 use golf_sim::content::Reward;
 use golf_sim::run::{HOLES, MAX_ACORNS, Run, RunPhase, START_ACORNS};
 
@@ -13,6 +15,86 @@ pub enum Screen {
     Start,
     Offer,
     End,
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct Menu {
+    screen: Screen,
+    index: usize,
+    acorns: u32,
+    delta: i64,
+    offers: Vec<Card>,
+    complete: bool,
+    finished: usize,
+    relics: Vec<String>,
+}
+
+#[derive(PartialEq, Eq)]
+struct Card {
+    id: String,
+    name: String,
+    description: String,
+    is_club: bool,
+}
+
+impl Menu {
+    pub(crate) fn new(run: &Run, screen: Screen) -> Self {
+        Self {
+            screen,
+            index: run.index(),
+            acorns: run.acorns(),
+            delta: i64::from(run.world().strokes) - i64::from(run.world().hole.par),
+            offers: run
+                .offers()
+                .map(|upgrade| Card {
+                    id: upgrade.id.clone(),
+                    name: upgrade.name.to_uppercase(),
+                    description: upgrade.description.to_uppercase(),
+                    is_club: matches!(upgrade.reward, Reward::Club { .. }),
+                })
+                .collect(),
+            complete: run.phase() == RunPhase::Complete,
+            finished: run.scores().iter().filter(|s| s.strokes.is_some()).count(),
+            relics: run.relics().map(|(u, _)| u.id.clone()).collect(),
+        }
+    }
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct Status<'a> {
+    index: usize,
+    acorns: u32,
+    relics: Vec<(Cow<'a, str>, bool)>,
+}
+
+impl<'a> Status<'a> {
+    pub(crate) fn new(run: &'a Run) -> Self {
+        Self {
+            index: run.index(),
+            acorns: run.acorns(),
+            relics: run
+                .relics()
+                .map(|(u, rule)| {
+                    (
+                        Cow::Borrowed(u.id.as_str()),
+                        run.world().relic_available(rule),
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    pub(crate) fn into_owned(self) -> Status<'static> {
+        Status {
+            index: self.index,
+            acorns: self.acorns,
+            relics: self
+                .relics
+                .into_iter()
+                .map(|(id, available)| (Cow::Owned(id.into_owned()), available))
+                .collect(),
+        }
+    }
 }
 
 pub struct Layout {
@@ -122,15 +204,15 @@ fn line(c: &mut Canvas, r: Rect, y: i32) {
     c.rect(r.x + 9, y, r.w - 18, 1, CREAM_DARK);
 }
 
-pub(crate) fn draw(c: &mut Canvas, run: &Run, screen: Screen) {
-    let lay = layout(c.w, c.h, screen);
+pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
+    let lay = layout(c.w, c.h, menu.screen);
     let r = lay.card;
     let short = r.h < 100;
     let row = |offset| r.y + if short { offset * 2 / 3 } else { offset };
     let badge = if short { icon } else { large_icon };
     c.rect_blend(0, 0, c.w as i32, c.h as i32, SHADOW, 0.42);
     panel(c, r.x, r.y, r.w, r.h);
-    match screen {
+    match menu.screen {
         Screen::Start => {
             badge(c, "acorn", r.x + r.w / 2, row(16));
             copy(c, r, row(29), "ACORN TRAIL", if short { 2 } else { 3 });
@@ -182,26 +264,25 @@ pub(crate) fn draw(c: &mut Canvas, run: &Run, screen: Screen) {
                 r.y + if compact { 18 } else { 29 },
                 &format!(
                     "HOLE {}   {}   /   {} ACORNS",
-                    run.index() + 1,
-                    round::par_label(
-                        i64::from(run.world().strokes) - i64::from(run.world().hole.par)
-                    ),
-                    run.acorns()
+                    menu.index + 1,
+                    round::par_label(menu.delta),
+                    menu.acorns
                 ),
                 1,
             );
-            for (i, upgrade) in run.offers().enumerate() {
+            for (i, upgrade) in menu.offers.iter().enumerate() {
                 let b = lay.offers[i];
                 let wide = b.h > 45;
                 panel(c, b.x, b.y, b.w, b.h);
                 c.rect(b.x + 2, b.y + 2, b.w - 4, b.h - 5, SAND[4]);
-                let label = match upgrade.reward {
-                    Reward::Club { .. } => "CLUB",
-                    Reward::Relic { .. } => "BALL RELIC",
+                let label = if upgrade.is_club {
+                    "CLUB"
+                } else {
+                    "BALL RELIC"
                 };
                 let category = format!("{}  {label}", i + 1);
-                let name = upgrade.name.to_uppercase();
-                let info = upgrade.description.to_uppercase();
+                let name = &upgrade.name;
+                let info = &upgrade.description;
                 if compact {
                     icon(c, &upgrade.id, b.x + 9, b.y + 11);
                     let area = Rect {
@@ -210,7 +291,7 @@ pub(crate) fn draw(c: &mut Canvas, run: &Run, screen: Screen) {
                         ..b
                     };
                     copy(c, area, b.y + 3, &format!("{}  {name} / {label}", i + 1), 1);
-                    description(c, area, b.y + 11, &info);
+                    description(c, area, b.y + 11, info);
                     continue;
                 }
                 let x = b.x + if wide { b.w / 2 } else { 17 };
@@ -232,12 +313,12 @@ pub(crate) fn draw(c: &mut Canvas, run: &Run, screen: Screen) {
                     GRASS[1],
                     1,
                 );
-                copy(c, area, b.y + if wide { 40 } else { 15 }, &name, 2);
-                description(c, area, b.y + if wide { 55 } else { 29 }, &info);
+                copy(c, area, b.y + if wide { 40 } else { 15 }, name, 2);
+                description(c, area, b.y + if wide { 55 } else { 29 }, info);
             }
         }
         Screen::End => {
-            let complete = run.phase() == RunPhase::Complete;
+            let complete = menu.complete;
             badge(c, "acorn", r.x + r.w / 2, row(15));
             copy(
                 c,
@@ -254,28 +335,25 @@ pub(crate) fn draw(c: &mut Canvas, run: &Run, screen: Screen) {
                 c,
                 r,
                 row(47),
-                &format!("HOLES REACHED   {} / {HOLES}", run.index() + 1),
+                &format!("HOLES REACHED   {} / {HOLES}", menu.index + 1),
                 1,
             );
             copy(
                 c,
                 r,
                 row(59),
-                &format!(
-                    "HOLES FINISHED  {}",
-                    run.scores().iter().filter(|s| s.strokes.is_some()).count()
-                ),
+                &format!("HOLES FINISHED  {}", menu.finished),
                 1,
             );
             copy(
                 c,
                 r,
                 row(71),
-                &format!("ACORNS LEFT     {}", run.acorns()),
+                &format!("ACORNS LEFT     {}", menu.acorns),
                 1,
             );
             line(c, r, row(85));
-            let relics: Vec<_> = run.relics().map(|(u, _)| u).collect();
+            let relics = &menu.relics;
             copy(
                 c,
                 r,
@@ -284,8 +362,8 @@ pub(crate) fn draw(c: &mut Canvas, run: &Run, screen: Screen) {
                 1,
             );
             let left = r.x + r.w / 2 - (relics.len() as i32 - 1) * 8;
-            for (i, upgrade) in relics.iter().enumerate() {
-                icon(c, &upgrade.id, left + i as i32 * 16, row(114));
+            for (i, id) in relics.iter().enumerate() {
+                icon(c, id, left + i as i32 * 16, row(114));
             }
             round::action(c, lay.action, "BACK TO TITLE");
         }
@@ -311,12 +389,12 @@ fn description(c: &mut Canvas, r: Rect, y: i32, text: &str) {
     copy(c, r, y, &line, 1);
 }
 
-pub(crate) fn status(c: &mut Canvas, run: &Run) {
-    let relics: Vec<_> = run.relics().collect();
-    let mut label = format!("{}   HOLE {}/{HOLES}", run.acorns(), run.index() + 1);
+pub(crate) fn status(c: &mut Canvas, status: &Status<'_>) {
+    let relics = &status.relics;
+    let mut label = format!("{}   HOLE {}/{HOLES}", status.acorns, status.index + 1);
     let relic_width = 13 * relics.len() as i32;
     if 24 + font::width(&label, 1) + relic_width > c.w as i32 - 4 {
-        label = run.acorns().to_string();
+        label = status.acorns.to_string();
     }
     let label_width = font::width(&label, 1);
     let width = 24 + label_width + relic_width;
@@ -328,10 +406,10 @@ pub(crate) fn status(c: &mut Canvas, run: &Run) {
     panel(c, x, y, width, 17);
     icon(c, "acorn", x + 9, y + 8);
     font::draw(c, x + 17, y + 5, &label, INK, 1);
-    for (i, (upgrade, rule)) in relics.into_iter().enumerate() {
+    for (i, (id, available)) in relics.iter().enumerate() {
         let ix = x + 24 + label_width + i as i32 * 13;
-        icon(c, &upgrade.id, ix, y + 8);
-        if !run.world().relic_available(rule) {
+        icon(c, id, ix, y + 8);
+        if !available {
             c.rect_blend(ix - 5, y + 3, 11, 10, SAND[4], 0.7);
         }
     }

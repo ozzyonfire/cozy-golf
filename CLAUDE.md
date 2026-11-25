@@ -11,9 +11,9 @@ in `docs/ENGINE.md`; read it before changing architecture.
 | crate | role | may depend on |
 |---|---|---|
 | `crates/sim` (`golf-sim`) | rules + physics: `World::step(Option<&Swing>) -> Vec<Event>` at a fixed 60 Hz | serde, libm only |
-| `crates/view` (`golf-view`) | `Scene::render(world, ui)` → pixels, all software at the native size (phone portrait 195×422 reference, adapts per device): cached terrain layer (per-pixel materials, animated water + cloud shadows), depth-sorted sprites, fx, in-canvas HUD | sim |
+| `crates/view` (`golf-view`) | `Scene` → pixels, all software at the native size (phone portrait 195×422 reference, adapts per device): cached terrain layer (per-pixel materials, animated water + cloud shadows), depth-sorted sprites, fx, in-canvas HUD | sim |
 | `crates/driver` (`golf-driver`) | headless CLI: validate / run / best / autoplay, JSON out, PNG screenshots | sim, view |
-| `crates/game` (`golf`) | macroquad host only: window, input, builds `Ui`, uploads the software frame as a texture | sim, view, macroquad |
+| `crates/game` (`golf`) | macroquad host only: window, input, builds `Ui`, uploads the world and UI canvases as textures | sim, view, macroquad |
 | `content/` | holes (`holes/*.json`), clubs, hand-drawn sprites (`art/sprites.txt`), example shot scripts | n/a |
 
 ## Hard rules
@@ -26,7 +26,7 @@ in `docs/ENGINE.md`; read it before changing architecture.
    `RoundInput::Swing` and takes an explicit `RoundInput::Advance` between
    holes. All gameplay decisions must be reproducible by the driver.
 3. **One renderer.** Everything on screen, HUD included, is drawn by
-   `golf_view::Scene` into a `Canvas`. Never draw with macroquad, or driver
+   `golf_view::Scene` into canvases. Never draw with macroquad, or driver
    screenshots stop matching what players see. Effects (`fx.rs`) are driven only
    by sim events + ticks with a seeded RNG, so they're deterministic too.
 4. **Content errors are diagnostics, not panics.** Extend `content.rs` checks
@@ -46,8 +46,11 @@ cargo drive run --hole ... --shots content/shots/03_example.json --frames out/f 
 cargo drive run --replay replays/01_willow_bend.json --png out/r.png   # replay a hole
 cargo drive round --replay replays/latest-round.json --png out/round.png
 cargo drive run --screen title --png out/title.png      # also intro, holed, scorecard, summary
+cargo drive run --screen offer --screen-size 1170x2532 --zoom max --png out/offer.png
+cargo drive runsim --seed 1 --skill casual --picks first --out out/trail.json
+cargo drive runsim --replay out/trail.json              # replay the exact swings and choices
 cargo drive best --hole ... [--shots prefix.json] [--club iron]  # search for the best next shot
-cargo drive autoplay --hole ...                        # bot plays it; verdict on par/finishability
+cargo drive autoplay --hole ... --skill casual --trials 30  # seeded scores and casual par verdict
 cargo drive run --hole ... --shot ... --contact out/s.png --every 5 --settle 40 \
   [--crop x,y,w,h]                                     # motion as one sheet; crop zooms ×3
 cargo drive run --hole ... --png out/a.png --preview '{"club":"driver","power":0.8}' \
@@ -87,16 +90,20 @@ Holes are tall (portrait): tee near the bottom, cup near the top.
   `NATIVE_SHORT` = 190 px). iPhone portrait (1170×2532) → 195×422 @6 is the
   reference (`view::W/H`, driver default); desktop 960×540 → 480×270. Lay out
   the HUD relative to the canvas size and keep thumb controls at the bottom.
-- Zoom = a different integer scale (`native_size_at`, limits `scale_range`):
-  pinch on touch, mouse wheel or +/- on desktop, anchored on the fingers/cursor
-  via `Rig::put`. The HUD is in the same canvas, so it scales with the zoom.
+- Zoom changes the course canvas's integer scale (`native_size_at`, limits
+  `scale_range`). Pinch, mouse wheel, and +/- anchor the course on the
+  fingers/cursor via `Rig::put`. The HUD and round screens use a separate
+  canvas at the device's default `native_size`, so controls retain their size
+  and position. The HUD and course each use their own coordinates for input.
 - Units gotcha (macroquad on the web): `touches()` are physical pixels, but
   `screen_width()` and `mouse_position()` are logical (CSS) pixels. The game
   converts everything to physical (`Screen`), and draws in logical
   (divides by `dpi`). Mixing them breaks taps on high-DPI phones.
 - The terrain is cached for the whole map (`camera::Bounds`); `camera::Rig`
   picks the viewport per sim tick (deterministic): frame ball+cup while aiming,
-  follow the ball in flight, manual pan until the next swing, clamp to the map.
+  follow the ball in flight, and allow manual pan until the next swing.
+  The view stays within the map bounds unless aim framing needs extra space
+  to clear the fixed HUD.
 - Input (`game`): one pointer for touch + mouse (mouse ignored once a touch is
   seen); a second finger turns it into a pinch. Drag = pan, tap course = set
   the target (aim + distance, `Scene::screen_to_ground`), drag starting on the
@@ -122,7 +129,8 @@ Holes are tall (portrait): tee near the bottom, cup near the top.
 - Check layouts headlessly: default size is portrait (`--touch true` for touch
   hints); `--size 480x270` for desktop, `422x195` for landscape phones,
   `293x633` / `146x316` for zoomed out / in.
-- Aim framing keeps the ball clear of the HUD bars (`FRAME_MARGIN_*` in camera.rs).
+- Aim framing converts the HUD margins (`FRAME_MARGIN_*` in camera.rs) to
+  world canvas pixels at the current zoom to keep the ball clear of the HUD.
 
 ## Art
 

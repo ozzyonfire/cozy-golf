@@ -68,12 +68,13 @@ impl Game {
     }
 
     pub(crate) fn update_run_screen(&mut self, screen: Screen) {
-        let layout = run::layout(self.canvas.w, self.canvas.h, screen);
+        let ui = self.display.ui;
+        let layout = run::layout(ui.w, ui.h, screen);
         let pointer = self
             .pointer_events()
             .into_iter()
             .find_map(|event| match event {
-                Ptr::Down(p) => Some(self.screen.native(p)),
+                Ptr::Down(p) => Some(ui.native(p.x, p.y)),
                 _ => None,
             });
         let hit = |r: golf_view::hud::Rect| pointer.is_some_and(|(x, y)| r.contains(x, y));

@@ -5,8 +5,9 @@
 use crate::art::Art;
 use crate::camera::Bounds;
 use crate::palette::{self as pal, DIRT, FOREST, GRASS, PUTTING, SAND, SHADOW, SKY, WATER, bayer, mix, ramp};
-use crate::raster::Canvas;
+use crate::raster::{Canvas, for_world_tri_pixel};
 use crate::{Camera, Rgba, snap};
+use golf_sim::content::{HEIGHT_STEP, SURFACE_WARP};
 use golf_sim::noise::{fbm, hash01, value};
 use golf_sim::rng::Rng;
 use golf_sim::{Hole, Surface, V3};
@@ -14,6 +15,8 @@ use golf_sim::{Hole, Surface, V3};
 const SKIRT_BOTTOM: f32 = -0.6;
 /// ~1 screen pixel in world units, for border detection.
 const EDGE: f32 = 0.085;
+const WIDE_EDGE: f32 = EDGE * 2.5;
+const _: () = assert!(SURFACE_WARP + WIDE_EDGE < 0.5);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -40,69 +43,193 @@ pub struct Layer {
     cam: Camera,
     pub base: Canvas,
     kind: Vec<Kind>,
-    wx: Vec<f32>,
-    wy: Vec<f32>,
-    depth: Vec<f32>,
+    water: Vec<WaterSample>,
     pub decor: Vec<Decor>,
 }
 
-fn light(n: V3) -> f32 {
-    // Afternoon sun from the upper left.
-    let l = V3::new(-0.5, -0.55, 0.75).normalized();
-    n.dot(l) - l.z
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct WaterSample {
+    x: f32,
+    y: f32,
+    depth: f32,
 }
 
-impl Layer {
-    pub fn build(hole: &Hole) -> Layer {
-        let b = Bounds::of(hole);
-        let (lw, lh) = (b.width(), b.height());
-        let n = lw * lh;
-        let cam = Camera { ox: -b.min_x, oy: -b.min_y };
-        let cam = &cam;
-        let mut layer = Layer {
-            fingerprint: hole.fingerprint(),
-            cam: *cam,
-            base: Canvas::new(lw, lh, SKY[0]),
-            kind: vec![Kind::None; n],
-            wx: vec![0.0; n],
-            wy: vec![0.0; n],
-            depth: vec![0.0; n],
-            decor: Vec::new(),
-        };
-        layer.background(hole, cam);
+fn surface_bit(surface: Surface) -> u8 {
+    1 << surface as u8
+}
 
-        // Back (top) rows first: with the tilt, nearer rows may overlap them.
-        let (w, h) = (hole.w, hole.h);
-        for j in 0..h {
-            for i in 0..w {
-                let c = |ci: usize, cj: usize| V3::new(ci as f32, cj as f32, hole.corner(ci, cj));
-                let (p00, p10, p01, p11) = (c(i, j), c(i + 1, j), c(i, j + 1), c(i + 1, j + 1));
-                for tri in [[p00, p10, p01], [p10, p11, p01]] {
-                    layer.tri(cam, tri, |x, y, p| top_pixel(hole, p, x, y));
+/// Materials that can contribute to this tile or any of its border probes.
+/// The half-tile interpolation reach, warp and probe offset together reach
+/// less than one tile past the rasterized tile. Outside the map is forest.
+struct TileSurfaces {
+    mask: u8,
+    centre: Surface,
+    x: f32,
+    y: f32,
+    stable: u64,
+}
+
+impl TileSurfaces {
+    fn new(hole: &Hole, i: usize, j: usize) -> Self {
+        let mut mask = 0;
+        if i == 0 || j == 0 || i + 1 == hole.w || j + 1 == hole.h {
+            mask |= surface_bit(Surface::OutOfBounds);
+        }
+        for y in j.saturating_sub(1)..=(j + 1).min(hole.h - 1) {
+            for x in i.saturating_sub(1)..=(i + 1).min(hole.w - 1) {
+                mask |= surface_bit(hole.surface(x, y));
+            }
+        }
+        let centre = hole.surface(i, j);
+        let mut tile = Self { mask, centre, x: i as f32, y: j as f32, stable: 0 };
+        if mask == surface_bit(centre) {
+            return tile;
+        }
+
+        // Mark eighths of this tile where the centre material is guaranteed
+        // to receive a majority of the bilinear weight, even after warping.
+        // A matching cardinal neighbour lets its weight count too.
+        let same = |x: usize, y: usize| hole.surface(x, y) == centre;
+        let (left, right) = (same(i.saturating_sub(1), j), same((i + 1).min(hole.w - 1), j));
+        let (up, down) = (same(i, j.saturating_sub(1)), same(i, (j + 1).min(hole.h - 1)));
+        let reach = |cell: u32, before: bool, after: bool| {
+            let start = cell as f32 * 0.125 - 0.5 - SURFACE_WARP;
+            let end = (cell + 1) as f32 * 0.125 - 0.5 + SURFACE_WARP;
+            (end.max(-start), (start >= 0.0 || before) && (end <= 0.0 || after))
+        };
+        for v in 0..8 {
+            let (dy, same_y) = reach(v, up, down);
+            for u in 0..8 {
+                let (dx, same_x) = reach(u, left, right);
+                let mut weight = (1.0 - dx) * (1.0 - dy);
+                if same_x {
+                    weight += dx * (1.0 - dy);
                 }
-                if j == h - 1 {
-                    layer.skirt(cam, hole, p01, p11);
+                if same_y {
+                    weight += (1.0 - dx) * dy;
+                }
+                if weight > 0.501 {
+                    tile.stable |= 1 << (v * 8 + u);
                 }
             }
         }
+        tile
+    }
 
-        layer.place_decor(hole);
-        layer.bake_shadows(hole, cam);
-        layer
+    #[inline]
+    fn at(&self, hole: &Hole, x: f32, y: f32) -> Surface {
+        if self.mask == surface_bit(self.centre) {
+            return self.centre;
+        }
+        let (u, v) = ((x - self.x) * 8.0, (y - self.y) * 8.0);
+        if (0.0..8.0).contains(&u) && (0.0..8.0).contains(&v)
+            && self.stable & (1 << (v as u32 * 8 + u as u32)) != 0
+        {
+            return self.centre;
+        }
+        hole.surface_at(x, y)
+    }
+
+    #[inline]
+    fn near(&self, hole: &Hole, p: V3, targets: u8, radius: f32) -> bool {
+        self.mask & targets != 0 && [
+            (p.x + radius, p.y),
+            (p.x - radius, p.y),
+            (p.x, p.y + radius),
+            (p.x, p.y - radius),
+        ].into_iter().any(|(x, y)| targets & surface_bit(self.at(hole, x, y)) != 0)
+    }
+}
+
+struct TileLight {
+    x: f32,
+    y: f32,
+    dx: [f32; 2],
+    dy: [f32; 2],
+    flat: bool,
+}
+
+impl TileLight {
+    fn new(p00: V3, p10: V3, p01: V3, p11: V3) -> Self {
+        let dx = [p10.z - p00.z, p11.z - p01.z];
+        let dy = [p01.z - p00.z, p11.z - p10.z];
+        Self {
+            x: p00.x,
+            y: p00.y,
+            dx,
+            dy,
+            flat: dx == [0.0; 2] && dy == [0.0; 2],
+        }
+    }
+
+    fn at(&self, hole: &Hole, sun: V3, p: V3) -> f32 {
+        let (x, y) = (p.x - self.x, p.y - self.y);
+        // Interpolation can put a sample on the next tile's boundary.
+        let normal = if (0.0..1.0).contains(&x) && (0.0..1.0).contains(&y) {
+            if self.flat {
+                return 0.0;
+            }
+            let gx = self.dx[0] * (1.0 - y) + self.dx[1] * y;
+            let gy = self.dy[0] * (1.0 - x) + self.dy[1] * x;
+            V3::new(-gx, -gy, 1.0).normalized()
+        } else {
+            hole.normal(p.x, p.y)
+        };
+        (normal.dot(sun) - sun.z) * 5.0
+    }
+}
+
+/// Disjoint screen rows. Each band uses the full map camera and paints tiles
+/// back to front, so splitting the raster never changes coverage or draw order.
+struct TerrainRows<'a> {
+    width: usize,
+    rows: std::ops::Range<i32>,
+    px: &'a mut [[u8; 4]],
+    kind: &'a mut [Kind],
+    water: &'a mut [WaterSample],
+}
+
+impl TerrainRows<'_> {
+    fn paint(mut self, hole: &Hole, cam: &Camera) {
+        self.background(hole, cam);
+        // Back (top) rows first: with the tilt, nearer rows may overlap them.
+        // Afternoon sun from the upper left.
+        let sun = V3::new(-0.5, -0.55, 0.75).normalized();
+        let (w, h) = (hole.w, hole.h);
+        for j in 0..h {
+            // Content heights are digits. Include the skirt in the lower
+            // bound so the last tile row can still paint below the top face.
+            let top = cam.project(V3::new(0.0, j as f32, 9.0 * HEIGHT_STEP)).1;
+            let bottom = cam.project(V3::new(0.0, (j + 1) as f32, SKIRT_BOTTOM)).1;
+            if top > self.rows.end as f32 || bottom < self.rows.start as f32 {
+                continue;
+            }
+            for i in 0..w {
+                let c = |ci: usize, cj: usize| V3::new(ci as f32, cj as f32, hole.corner(ci, cj));
+                let (p00, p10, p01, p11) = (c(i, j), c(i + 1, j), c(i, j + 1), c(i + 1, j + 1));
+                let surfaces = TileSurfaces::new(hole, i, j);
+                let light = TileLight::new(p00, p10, p01, p11);
+                for tri in [[p00, p10, p01], [p10, p11, p01]] {
+                    self.tri(cam, tri, |x, y, p| top_pixel(hole, &surfaces, &light, sun, p, x, y));
+                }
+                if j == h - 1 {
+                    self.skirt(cam, hole, p01, p11);
+                }
+            }
+        }
     }
 
     fn tri(&mut self, cam: &Camera, w: [V3; 3], shade: impl Fn(i32, i32, V3) -> (Rgba, Kind, f32)) {
         let s = w.map(|p| cam.project(p));
-        let lw = self.base.w;
-        let (kind, wx, wy, depth) = (&mut self.kind, &mut self.wx, &mut self.wy, &mut self.depth);
-        self.base.fill_world_tri(s, w, &mut |x, y, p| {
+        let start = self.rows.start;
+        for_world_tri_pixel(s, w, self.width as i32, self.rows.clone(), |x, y, p| {
             let (c, k, dep) = shade(x, y, p);
-            let i = y as usize * lw + x as usize;
-            kind[i] = k;
-            wx[i] = p.x;
-            wy[i] = p.y;
-            depth[i] = dep;
-            Some(c)
+            let i = (y - start) as usize * self.width + x as usize;
+            self.px[i] = [c.0, c.1, c.2, 255];
+            self.kind[i] = k;
+            if matches!(k, Kind::Water | Kind::Shore) {
+                self.water[i] = WaterSample { x: p.x, y: p.y, depth: dep };
+            }
         });
     }
 
@@ -125,16 +252,77 @@ impl Layer {
             V3::new(x + 5.0, y + 5.0, 0.0)
         });
         let s = corners.map(|p| (p.x, p.y));
-        let lw = self.base.w;
+        let start = self.rows.start;
         for tri in [[0, 1, 2], [0, 2, 3]] {
             let (sv, wv) = (tri.map(|k| s[k]), tri.map(|k| corners[k]));
-            let kind = &mut self.kind;
-            self.base.fill_world_tri(sv, wv, &mut |x, y, _| {
+            for_world_tri_pixel(sv, wv, self.width as i32, self.rows.clone(), |x, y, _| {
                 if bayer(x, y) < 0.75 {
-                    kind[y as usize * lw + x as usize] = Kind::BgShadow;
+                    self.kind[(y - start) as usize * self.width + x as usize] = Kind::BgShadow;
                 }
-                None
             });
+        }
+    }
+}
+
+impl Layer {
+    pub fn build(hole: &Hole) -> Layer {
+        // Share large maps across native cores. Web and small maps use the
+        // same raster path without the cost of starting worker threads.
+        #[cfg(target_family = "wasm")]
+        let workers = 1;
+        #[cfg(not(target_family = "wasm"))]
+        let workers = if hole.w * hole.h >= 1_200 {
+            std::thread::available_parallelism().map_or(1, |n| n.get().min(4))
+        } else {
+            1
+        };
+        Self::build_with_workers(hole, workers)
+    }
+
+    fn build_with_workers(hole: &Hole, workers: usize) -> Layer {
+        let b = Bounds::of(hole);
+        let (lw, lh) = (b.width(), b.height());
+        let n = lw * lh;
+        let cam = Camera { ox: -b.min_x, oy: -b.min_y };
+        let mut layer = Layer {
+            fingerprint: hole.fingerprint(),
+            cam,
+            base: Canvas::new(lw, lh, SKY[0]),
+            kind: vec![Kind::None; n],
+            water: vec![WaterSample::default(); n],
+            decor: Vec::new(),
+        };
+        layer.paint(hole, &cam, workers);
+        layer.place_decor(hole);
+        layer.bake_shadows(hole, &cam);
+        layer
+    }
+
+    fn paint(&mut self, hole: &Hole, cam: &Camera, workers: usize) {
+        let (width, height) = (self.base.w, self.base.h);
+        let band_height = height.div_ceil(workers);
+        let stride = width * band_height;
+        let bands = self.base.px.as_chunks_mut::<4>().0
+            .chunks_mut(stride)
+            .zip(self.kind.chunks_mut(stride))
+            .zip(self.water.chunks_mut(stride))
+            .enumerate()
+            .map(|(i, ((px, kind), water))| {
+                let start = i * band_height;
+                let end = (start + band_height).min(height);
+                TerrainRows { width, rows: start as i32..end as i32, px, kind, water }
+            });
+        #[cfg(not(target_family = "wasm"))]
+        if workers > 1 {
+            std::thread::scope(|scope| {
+                for band in bands {
+                    scope.spawn(move || band.paint(hole, cam));
+                }
+            });
+            return;
+        }
+        for band in bands {
+            band.paint(hole, cam);
         }
     }
 
@@ -266,61 +454,79 @@ impl Layer {
             let bot = g(gx, gy + 1) + (g(gx + 1, gy + 1) - g(gx, gy + 1)) * tx;
             top + (bot - top) * ty
         };
-        for y in 0..out.h as i32 {
+        let base = self.base.px.as_chunks::<4>().0;
+        for (y, row) in out.px.chunks_exact_mut(out.w * 4).enumerate() {
+            let y = y as i32;
             let sky_t = y as f32 / out.h as f32 * 2.0;
-            for x in 0..out.w as i32 {
-                let (mx, my) = (x + dx, y + dy);
+            // The 4×4 dither repeats across each sky row. Wide zoom exposes
+            // more of this backdrop, so evaluate its colours once per row.
+            let sky = [0, 1, 2, 3].map(|x| ramp(&SKY, sky_t, x, y));
+            let sky_shadow = sky.map(|c| mix(c, SHADOW, 0.22));
+            let my = y + dy;
+            for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let mx = x as i32 + dx;
                 let inside = mx >= 0 && my >= 0 && mx < lw && my < lh;
                 let i = if inside { (my * lw + mx) as usize } else { 0 };
                 let kind = if inside { self.kind[i] } else { Kind::None };
-                match kind {
-                    Kind::None => out.set(x, y, ramp(&SKY, sky_t, x, y)),
-                    Kind::BgShadow => out.set(x, y, mix(ramp(&SKY, sky_t, x, y), SHADOW, 0.22)),
-                    Kind::Skirt => out.set(x, y, self.base.get(mx, my).unwrap()),
+                let color = match kind {
+                    Kind::None => sky[x & 3],
+                    Kind::BgShadow => sky_shadow[x & 3],
+                    Kind::Skirt => {
+                        *pixel = base[i];
+                        continue;
+                    }
                     Kind::Land | Kind::Water | Kind::Shore => {
-                        let c = if kind == Kind::Land {
-                            self.base.get(mx, my).unwrap()
+                        let color = if kind == Kind::Land {
+                            let [r, g, b, a] = base[i];
+                            Rgba(r, g, b, a)
                         } else {
-                            water_pixel(self.wx[i], self.wy[i], self.depth[i], kind == Kind::Shore, mx, my, tick)
+                            let water = self.water[i];
+                            water_pixel(water.x, water.y, water.depth, kind == Kind::Shore, mx, my, tick)
                         };
                         let cloud = cloud_at(mx, my);
                         let shaded = cloud > 0.6 + (bayer(mx, my) - 0.5) * 0.05;
-                        out.set(x, y, if shaded { mix(c, SHADOW, 0.17) } else { c });
+                        if shaded { mix(color, SHADOW, 0.17) } else { color }
                     }
-                }
+                };
+                *pixel = [color.0, color.1, color.2, color.3];
             }
         }
     }
 }
 
-fn top_pixel(hole: &Hole, p: V3, x: i32, y: i32) -> (Rgba, Kind, f32) {
-    let s = hole.surface_at(p.x, p.y);
-    let nb = |dx: f32, dy: f32| hole.surface_at(p.x + dx, p.y + dy);
-    let near = |t: Surface, r: f32| nb(r, 0.0) == t || nb(-r, 0.0) == t || nb(0.0, r) == t || nb(0.0, -r) == t;
+#[inline]
+fn top_pixel(hole: &Hole, surfaces: &TileSurfaces, light: &TileLight, sun: V3, p: V3, x: i32, y: i32) -> (Rgba, Kind, f32) {
+    let s = surfaces.at(hole, p.x, p.y);
+    let near = |targets, radius| surfaces.near(hole, p, targets, radius);
+    let bit = surface_bit;
 
     if s == Surface::Water {
         let depth = ((hole.water_level - p.z) / 0.25).clamp(0.0, 1.0);
-        let shore = !(nb(EDGE, 0.0) == s && nb(-EDGE, 0.0) == s && nb(0.0, EDGE) == s && nb(0.0, -EDGE) == s);
+        let shore = near(!bit(s), EDGE);
         let k = if shore { Kind::Shore } else { Kind::Water };
         return (water_pixel(p.x, p.y, depth, shore, x, y, 0), k, depth);
     }
 
-    let lit = light(hole.normal(p.x, p.y)) * 5.0;
-    let hsh = hash01((p.x * 12.0).floor() as i32, (p.y * 12.0).floor() as i32, 7);
+    let lit = light.at(hole, sun, p);
+    if near(bit(Surface::Water), EDGE * 1.5) {
+        return (ramp(&DIRT, 2.4 + lit, x, y), Kind::Land, 0.0);
+    }
+    // Top face world coordinates are nonnegative, so truncation rounds down.
+    let hsh = hash01((p.x * 12.0) as i32, (p.y * 12.0) as i32, 7);
     // Mowing stripes run across the line of play (holes play up the screen).
-    let stripe = (p.y * 0.8).floor() as i32;
-    let checker = ((p.x * 1.5).floor() + (p.y * 1.5).floor()) as i32;
+    let stripe = (p.y * 0.8) as i32;
+    let checker = (p.x * 1.5) as i32 + (p.y * 1.5) as i32;
 
     // Flat ground sits on whole ramp steps (solid colour); dithering only
     // appears for slopes, mowing patterns and soft patches.
-    let patch = (value(p.x * 0.7, p.y * 0.7, 9) - 0.5) * 1.8;
+    let patch = || (value(p.x * 0.7, p.y * 0.7, 9) - 0.5) * 1.8;
     let (r, mut idx): (&[Rgba], f32) = match s {
         Surface::Fairway => (&GRASS, 3.0 + if stripe.rem_euclid(2) == 0 { 0.5 } else { 0.0 }),
         Surface::Tee => (&GRASS, 4.0 + if checker.rem_euclid(2) == 0 { 0.5 } else { 0.0 }),
-        Surface::Rough => (&GRASS, 2.0 + patch.clamp(-0.6, 0.9)),
+        Surface::Rough => (&GRASS, 2.0 + patch().clamp(-0.6, 0.9)),
         Surface::Green => (&PUTTING, 2.0 + if checker.rem_euclid(2) == 0 { 0.5 } else { 0.0 }),
         Surface::Sand => (&SAND, 3.0),
-        Surface::OutOfBounds => (&FOREST, 2.0 + patch.clamp(-0.8, 0.6)),
+        Surface::OutOfBounds => (&FOREST, 2.0 + patch().clamp(-0.8, 0.6)),
         Surface::Water => unreachable!(),
     };
     idx += lit;
@@ -336,27 +542,24 @@ fn top_pixel(hole: &Hole, p: V3, x: i32, y: i32) -> (Rgba, Kind, f32) {
     };
 
     // Borders between surfaces.
-    if near(Surface::Water, EDGE * 1.5) {
-        return (ramp(&DIRT, 2.4 + lit, x, y), Kind::Land, 0.0);
-    }
     let r: &[Rgba] = match s {
-        Surface::Sand if !(nb(EDGE, 0.0) == s && nb(-EDGE, 0.0) == s && nb(0.0, EDGE) == s && nb(0.0, -EDGE) == s) => {
+        Surface::Sand if near(!bit(s), EDGE) => {
             idx -= 1.3;
             r
         }
-        Surface::Green if near(Surface::Fairway, EDGE) || near(Surface::Rough, EDGE) => {
+        Surface::Green if near(bit(Surface::Fairway) | bit(Surface::Rough), EDGE) => {
             idx -= 0.7;
             r
         }
-        Surface::Fairway | Surface::Rough | Surface::Tee if near(Surface::Green, EDGE * 2.5) => {
+        Surface::Fairway | Surface::Rough | Surface::Tee if near(bit(Surface::Green), WIDE_EDGE) => {
             idx = 1.3 + lit;
             &PUTTING
         }
-        Surface::Rough if near(Surface::Fairway, EDGE) || near(Surface::Tee, EDGE) => {
+        Surface::Rough if near(bit(Surface::Fairway) | bit(Surface::Tee) | bit(Surface::Sand), EDGE) => {
             idx -= 1.0;
             r
         }
-        Surface::Rough | Surface::Fairway if near(Surface::Sand, EDGE) => {
+        Surface::Fairway if near(bit(Surface::Sand), EDGE) => {
             idx -= 1.0;
             r
         }
@@ -404,4 +607,36 @@ fn water_pixel(wx: f32, wy: f32, depth: f32, shore: bool, x: i32, y: i32, tick: 
         return WATER[5];
     }
     ramp(&WATER, idx, x, y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn authored_terrain_pixels_match_reference() {
+        // Captured before optimizing the material and border samples.
+        for (source, expected) in [
+            (include_str!("../../../content/holes/01_willow_bend.json"), 0xfdba_617f_de7b_dae0),
+            (include_str!("../../../content/holes/02_meadow.json"), 0x4e21_1015_65c0_60d7),
+            (include_str!("../../../content/holes/03_lily_pond.json"), 0x10ee_e647_f382_ea14),
+            (include_str!("../../../content/holes/04_fern_creek.json"), 0x35c5_2b44_61ad_3fb0),
+            (include_str!("../../../content/holes/05_foxglove_ridge.json"), 0xbc46_bfcf_3a13_8e26),
+        ] {
+            let hole = Hole::parse("reference", source).unwrap();
+            let layer = Layer::build_with_workers(&hole, 1);
+            let hash = layer.base.px.iter().fold(0xcbf2_9ce4_8422_2325u64, |acc, &byte| {
+                (acc ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+            });
+            assert_eq!(hash, expected, "{}", hole.name);
+
+            #[cfg(not(target_family = "wasm"))]
+            {
+                let parallel = Layer::build_with_workers(&hole, 4);
+                assert!(parallel.base.px == layer.base.px, "{}: base pixels", hole.name);
+                assert!(parallel.kind == layer.kind, "{}: pixel kinds", hole.name);
+                assert!(parallel.water == layer.water, "{}: water samples", hole.name);
+            }
+        }
+    }
 }

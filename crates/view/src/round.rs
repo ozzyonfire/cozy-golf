@@ -1,5 +1,7 @@
 //! Round cards and their shared pointer layout, in native canvas pixels.
 
+use std::borrow::Cow;
+
 use golf_sim::{HoleScore, RoundTotal, World};
 
 use crate::hud::{Rect, panel};
@@ -15,15 +17,53 @@ pub enum Screen {
     Summary,
 }
 
+#[derive(PartialEq)]
 pub struct Ui<'a> {
     pub screen: Screen,
     pub index: usize,
-    pub scores: &'a [HoleScore],
+    pub scores: Cow<'a, [HoleScore]>,
     pub total: RoundTotal,
     pub best_round: Option<u64>,
-    pub best_holes: &'a [Option<u32>],
+    pub best_holes: Cow<'a, [Option<u32>]>,
     pub page: usize,
     pub muted: bool,
+}
+
+impl Ui<'_> {
+    pub(crate) fn into_owned(self) -> Ui<'static> {
+        Ui {
+            screen: self.screen,
+            index: self.index,
+            scores: Cow::Owned(self.scores.into_owned()),
+            total: self.total,
+            best_round: self.best_round,
+            best_holes: Cow::Owned(self.best_holes.into_owned()),
+            page: self.page,
+            muted: self.muted,
+        }
+    }
+}
+
+#[derive(PartialEq)]
+pub(crate) struct Intro<'a> {
+    name: Cow<'a, str>,
+    par: u32,
+    distance: i32,
+}
+
+impl<'a> Intro<'a> {
+    pub fn new(world: &'a World) -> Self {
+        let hole = &world.hole;
+        Self {
+            name: Cow::Borrowed(&hole.name),
+            par: hole.par,
+            distance: yards(hole.tee.dist_xy(hole.cup)),
+        }
+    }
+
+    pub fn into_owned(self) -> Intro<'static> {
+        Intro { name: Cow::Owned(self.name.into_owned()), par: self.par, distance: self.distance }
+    }
 }
 
 pub struct Layout {
@@ -222,7 +262,7 @@ fn title(c: &mut Canvas, r: Rect, ui: &Ui<'_>) {
     );
 }
 
-fn intro(c: &mut Canvas, r: Rect, world: &World, ui: &Ui<'_>) {
+fn intro(c: &mut Canvas, r: Rect, hole: &Intro<'_>, ui: &Ui<'_>) {
     let number = format!("HOLE {} / {}", ui.index + 1, ui.scores.len());
     centered(
         c,
@@ -232,7 +272,7 @@ fn intro(c: &mut Canvas, r: Rect, world: &World, ui: &Ui<'_>) {
         GRASS[1],
         text_scale(&number, r.w - 18),
     );
-    let name = world.hole.name.to_uppercase();
+    let name = hole.name.to_uppercase();
     let scale = ((r.w - 18) / font::width(&name, 1).max(1)).clamp(1, 3);
     centered(
         c,
@@ -249,13 +289,13 @@ fn intro(c: &mut Canvas, r: Rect, world: &World, ui: &Ui<'_>) {
         x: r.x + left.w,
         ..left
     };
-    let distance = yards(world.hole.tee.dist_xy(world.hole.cup));
+    let distance = hole.distance;
     let scale = if r.w >= 148 { 2 } else { 1 };
     centered(
         c,
         left,
         r.y + 64 - (5 * scale) / 2,
-        &format!("PAR {}", world.hole.par),
+        &format!("PAR {}", hole.par),
         INK,
         scale,
     );
@@ -401,20 +441,16 @@ fn scores(c: &mut Canvas, lay: &Layout, ui: &Ui<'_>) {
     }
 }
 
-pub(crate) fn draw(c: &mut Canvas, world: &World, ui: &Ui<'_>) {
+pub(crate) fn draw(c: &mut Canvas, intro_hole: &Intro<'_>, ui: &Ui<'_>) {
     let lay = layout(c.w, c.h, ui);
     if ui.screen != Screen::Holed {
-        let tint = if ui.screen == Screen::Title {
-            0.23
-        } else {
-            0.43
-        };
-        c.rect_blend(0, 0, c.w as i32, c.h as i32, SHADOW, tint);
+        let alpha = if ui.screen == Screen::Title { 59 } else { 110 };
+        c.clear(Rgba(SHADOW.0, SHADOW.1, SHADOW.2, alpha));
         let r = lay.card;
         panel(c, r.x, r.y, r.w, r.h);
         match ui.screen {
             Screen::Title => title(c, r, ui),
-            Screen::Intro => intro(c, r, world, ui),
+            Screen::Intro => intro(c, r, intro_hole, ui),
             Screen::Scorecard | Screen::Summary => scores(c, &lay, ui),
             Screen::Holed => {}
         }

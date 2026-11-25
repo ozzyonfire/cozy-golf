@@ -6,6 +6,7 @@ use crate::palette::mix;
 use crate::{P, Rgba};
 use golf_sim::V3;
 
+#[derive(Default)]
 pub struct Canvas {
     pub w: usize,
     pub h: usize,
@@ -22,7 +23,7 @@ impl Canvas {
 
     pub fn clear(&mut self, c: Rgba) {
         for p in self.px.as_chunks_mut::<4>().0 {
-            *p = [c.0, c.1, c.2, 255];
+            *p = [c.0, c.1, c.2, c.3];
         }
     }
 
@@ -31,19 +32,30 @@ impl Canvas {
     }
 
     pub fn get(&self, x: i32, y: i32) -> Option<Rgba> {
-        self.idx(x, y).map(|i| Rgba(self.px[i], self.px[i + 1], self.px[i + 2], 255))
+        self.idx(x, y).map(|i| Rgba(self.px[i], self.px[i + 1], self.px[i + 2], self.px[i + 3]))
     }
 
     pub fn set(&mut self, x: i32, y: i32, c: Rgba) {
         if let Some(i) = self.idx(x, y) {
-            self.px[i..i + 4].copy_from_slice(&[c.0, c.1, c.2, 255]);
+            self.px[i..i + 4].copy_from_slice(&[c.0, c.1, c.2, c.3]);
         }
     }
 
     /// Mix toward `c` by `t` (0..1).
     pub fn blend(&mut self, x: i32, y: i32, c: Rgba, t: f32) {
         if let Some(dst) = self.get(x, y) {
-            self.set(x, y, mix(dst, c, t));
+            if dst.3 == 255 {
+                self.set(x, y, mix(dst, c, t));
+            } else {
+                // Source-over into the straight-alpha UI canvas. The host and
+                // driver blend it over the opaque course when presenting it.
+                let retained = f32::from(dst.3) / 255.0 * (1.0 - t);
+                let alpha = t + retained;
+                if alpha > 0.0 {
+                    let rgb = mix(dst, c, t / alpha);
+                    self.set(x, y, Rgba(rgb.0, rgb.1, rgb.2, (alpha * 255.0).round() as u8));
+                }
+            }
         }
     }
 
@@ -103,28 +115,11 @@ impl Canvas {
     /// Fill a screen triangle whose vertices carry world positions; `shade` gets
     /// the pixel and the interpolated world point (exact: the projection is affine).
     pub fn fill_world_tri(&mut self, s: [P; 3], w: [V3; 3], shade: &mut impl FnMut(i32, i32, V3) -> Option<Rgba>) {
-        let edge = |p: P, q: P, r: P| (q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0);
-        let [a, b, c] = s;
-        let area = edge(a, b, c);
-        if area.abs() < 1e-6 {
-            return;
-        }
-        let x0 = (a.0.min(b.0).min(c.0).floor() as i32).max(0);
-        let x1 = (a.0.max(b.0).max(c.0).ceil() as i32).min(self.w as i32 - 1);
-        let y0 = (a.1.min(b.1).min(c.1).floor() as i32).max(0);
-        let y1 = (a.1.max(b.1).max(c.1).ceil() as i32).min(self.h as i32 - 1);
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                let p = (x as f32 + 0.5, y as f32 + 0.5);
-                let (l0, l1, l2) = (edge(b, c, p) / area, edge(c, a, p) / area, edge(a, b, p) / area);
-                if l0 >= 0.0 && l1 >= 0.0 && l2 >= 0.0 {
-                    let wp = w[0] * l0 + w[1] * l1 + w[2] * l2;
-                    if let Some(col) = shade(x, y, wp) {
-                        self.set(x, y, col);
-                    }
-                }
+        for_world_tri_pixel(s, w, self.w as i32, 0..self.h as i32, |x, y, p| {
+            if let Some(col) = shade(x, y, p) {
+                self.set(x, y, col);
             }
-        }
+        });
     }
 
     /// Draw a sprite with its anchor at (x, y). `flip` mirrors around the anchor.
@@ -152,5 +147,37 @@ impl Canvas {
             }
         }
         Canvas { w, h, px }
+    }
+}
+
+/// Visit pixels in a triangle using full-canvas coordinates, clipped to a row band.
+pub(crate) fn for_world_tri_pixel(
+    s: [P; 3],
+    w: [V3; 3],
+    width: i32,
+    rows: std::ops::Range<i32>,
+    mut visit: impl FnMut(i32, i32, V3),
+) {
+    let edge = |p: P, q: P, r: P| (q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0);
+    let [a, b, c] = s;
+    let area = edge(a, b, c);
+    if area.abs() < 1e-6 {
+        return;
+    }
+    let orientation = area.signum();
+    let inside = |d: f32| d * orientation >= 0.0;
+    let x0 = (a.0.min(b.0).min(c.0).floor() as i32).max(0);
+    let x1 = (a.0.max(b.0).max(c.0).ceil() as i32).min(width - 1);
+    let y0 = (a.1.min(b.1).min(c.1).floor() as i32).max(rows.start);
+    let y1 = (a.1.max(b.1).max(c.1).ceil() as i32).min(rows.end - 1);
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            let p = (x as f32 + 0.5, y as f32 + 0.5);
+            let (d0, d1, d2) = (edge(b, c, p), edge(c, a, p), edge(a, b, p));
+            if inside(d0) && inside(d1) && inside(d2) {
+                let wp = w[0] * (d0 / area) + w[1] * (d1 / area) + w[2] * (d2 / area);
+                visit(x, y, wp);
+            }
+        }
     }
 }

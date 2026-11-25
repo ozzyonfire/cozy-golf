@@ -9,7 +9,7 @@
 //! frame) so driver frames match the game: it frames ball + cup while aiming,
 //! follows the ball in flight, and yields to manual panning until the next swing.
 
-use crate::{TILE, Z_PX};
+use crate::{P, TILE, Z_PX};
 use golf_sim::{Event, Hole, Phase, V3, World};
 
 /// World → screen: screen = top(p) + (ox, oy). Offsets are whole pixels.
@@ -87,16 +87,17 @@ pub struct Rig {
     pub manual: bool,
     snapped: bool,
     view: (f32, f32),
+    ui_to_world: f32,
 }
 
 impl Default for Rig {
     fn default() -> Self {
-        Rig { centre: (0.0, 0.0), manual: false, snapped: false, view: (crate::W as f32, crate::H as f32) }
+        Rig { centre: (0.0, 0.0), manual: false, snapped: false, view: (crate::W as f32, crate::H as f32), ui_to_world: 1.0 }
     }
 }
 
 const FOLLOW: f32 = 0.08;
-/// While aiming, keep the ball at least this far (px) from the viewport edges
+/// While aiming, keep the ball at least this far (native UI pixels) from the viewport edges
 /// (left/right, top, bottom). Top and bottom clear the HUD bars and leave the
 /// golfer room; the bottom bar (club card + SWING button) is the taller one.
 const FRAME_MARGIN_X: f32 = 36.0;
@@ -104,38 +105,44 @@ const FRAME_MARGIN_TOP: f32 = 64.0;
 const FRAME_MARGIN_BOTTOM: f32 = 84.0;
 
 impl Rig {
-    pub fn set_viewport(&mut self, w: usize, h: usize) {
+    pub fn set_viewport(&mut self, w: usize, h: usize, ui_to_world: f32) {
         self.view = (w as f32, h as f32);
+        self.ui_to_world = ui_to_world;
     }
 
     pub fn viewport(&self) -> (usize, usize) {
         (self.view.0 as usize, self.view.1 as usize)
     }
 
-    fn target(&self, world: &World) -> (f32, f32) {
+    fn clamp(&self, c: (f32, f32), b: &Bounds) -> (f32, f32) {
+        (clamp_axis(c.0, self.view.0, b.min_x, b.max_x), clamp_axis(c.1, self.view.1, b.min_y, b.max_y))
+    }
+
+    fn target(&self, world: &World, bounds: &Bounds) -> (f32, f32) {
         let ball = top(world.ball.pos);
         let cup = top(world.hole.cup);
         match world.phase {
-            Phase::Moving => ball,
-            Phase::Holed => cup,
+            Phase::Moving => self.clamp(ball, bounds),
+            Phase::Holed => self.clamp(cup, bounds),
             Phase::Aiming => {
-                // Lean from the ball toward the cup, but keep the ball inside
-                // the margins: centre c puts the ball at b - c + view/2.
-                let lean = |b: f32, c: f32, view: f32, lo_margin: f32, hi_margin: f32| {
-                    let (lo, hi) = (b - view / 2.0 + hi_margin, b + view / 2.0 - lo_margin);
-                    let want = (b + c) / 2.0;
-                    if lo <= hi { want.clamp(lo, hi) } else { (lo + hi) / 2.0 }
-                };
-                (
-                    lean(ball.0, cup.0, self.view.0, FRAME_MARGIN_X, FRAME_MARGIN_X),
-                    lean(ball.1, cup.1, self.view.1, FRAME_MARGIN_TOP, FRAME_MARGIN_BOTTOM),
-                )
+                let c = self.clamp(((ball.0 + cup.0) / 2.0, (ball.1 + cup.1) / 2.0), bounds);
+                self.keep_ball_clear(c, ball)
             }
         }
     }
 
-    fn clamp(&self, c: (f32, f32), b: &Bounds) -> (f32, f32) {
-        (clamp_axis(c.0, self.view.0, b.min_x, b.max_x), clamp_axis(c.1, self.view.1, b.min_y, b.max_y))
+    fn keep_ball_clear(&self, centre: P, ball: P) -> P {
+        // A short viewport at wide zoom can need sky beyond the map edge to
+        // fit the fixed HUD margins. Only automatic aim framing does this.
+        let frame = |centre: f32, ball: f32, view: f32, lo_margin: f32, hi_margin: f32| {
+            let lo = ball - view / 2.0 + hi_margin * self.ui_to_world;
+            let hi = ball + view / 2.0 - lo_margin * self.ui_to_world;
+            if lo <= hi { centre.clamp(lo, hi) } else { (lo + hi) / 2.0 }
+        };
+        (
+            frame(centre.0, ball.0, self.view.0, FRAME_MARGIN_X, FRAME_MARGIN_X),
+            frame(centre.1, ball.1, self.view.1, FRAME_MARGIN_TOP, FRAME_MARGIN_BOTTOM),
+        )
     }
 
     /// Advance one sim tick.
@@ -145,14 +152,17 @@ impl Rig {
         }
         let b = Bounds::of(&world.hole);
         if !self.snapped {
-            self.centre = self.clamp(self.target(world), &b);
+            self.centre = self.target(world, &b);
             self.snapped = true;
         } else if !self.manual {
-            let t = self.clamp(self.target(world), &b);
+            let t = self.target(world, &b);
             self.centre.0 += (t.0 - self.centre.0) * FOLLOW;
             self.centre.1 += (t.1 - self.centre.1) * FOLLOW;
         }
         self.centre = self.clamp(self.centre, &b);
+        if !self.manual && world.phase == Phase::Aiming {
+            self.centre = self.keep_ball_clear(self.centre, top(world.ball.pos));
+        }
     }
 
     /// Jump straight to the framing target (new hole, first frame).
@@ -160,7 +170,7 @@ impl Rig {
         self.snapped = true;
         self.manual = false;
         let b = Bounds::of(&world.hole);
-        self.centre = self.clamp(self.target(world), &b);
+        self.centre = self.target(world, &b);
     }
 
     pub fn is_snapped(&self) -> bool {
