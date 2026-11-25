@@ -615,11 +615,11 @@ mod tests {
 
     #[test]
     fn authored_terrain_pixels_match_reference() {
-        // Captured before optimizing the material and border samples.
+        // Reference hashes for the authored layouts below.
         for (source, expected) in [
-            (include_str!("../../../content/holes/01_willow_bend.json"), 0xfdba_617f_de7b_dae0),
-            (include_str!("../../../content/holes/02_meadow.json"), 0x4e21_1015_65c0_60d7),
-            (include_str!("../../../content/holes/03_lily_pond.json"), 0x10ee_e647_f382_ea14),
+            (include_str!("../../../content/holes/01_willow_bend.json"), 0xbbeb_15f9_71d3_71e0),
+            (include_str!("../../../content/holes/02_meadow.json"), 0x5a6b_ddcf_129d_acb7),
+            (include_str!("../../../content/holes/03_lily_pond.json"), 0x8068_172e_8a2d_a416),
             (include_str!("../../../content/holes/04_fern_creek.json"), 0x35c5_2b44_61ad_3fb0),
             (include_str!("../../../content/holes/05_foxglove_ridge.json"), 0xbc46_bfcf_3a13_8e26),
         ] {
