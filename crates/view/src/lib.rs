@@ -14,12 +14,13 @@ pub mod fx;
 pub mod hud;
 pub mod palette;
 pub mod raster;
+pub mod round;
 pub mod sfx;
 mod terrain;
 
 use art::Art;
 use golf_sim::meter::Meter;
-use golf_sim::{Event, PathPoint, Phase, V3, World, math};
+use golf_sim::{Event, PathPoint, Phase, Surface, V3, World, math};
 use palette::{INK, SHADOW, WHITE};
 pub use raster::Canvas;
 
@@ -181,7 +182,7 @@ impl Scene {
         if !self.rig.is_snapped() {
             self.rig.snap(world);
         }
-        let cam = self.rig.camera();
+        let cam = self.fx.camera(self.rig.camera(), world.tick);
         if self.terrain.as_ref().is_none_or(|t| t.fingerprint != hole.fingerprint()) {
             self.terrain = Some(terrain::Layer::build(hole));
         }
@@ -206,6 +207,12 @@ impl Scene {
         let golfer_screen = (gp.0 + if facing_right { -5.0 } else { 5.0 }, gp.1 - 1.0);
 
         // Ground decals.
+        if world.phase == Phase::Aiming
+            && hole.surface_at(ball.x, ball.y) == Surface::Green
+            && world.clubs.iter().any(|club| club.name == ui.club && club.launch_deg == 0.0)
+        {
+            self.draw_green_read(out, &cam, world);
+        }
         out.ellipse((golfer_screen.0 + 1.0, golfer_screen.1 + 0.5), 5.0, 2.5, SHADOW, 0.35);
         if world.phase != Phase::Holed {
             let h = (ball.z - hole.ground(ball.x, ball.y)).max(0.0);
@@ -213,6 +220,7 @@ impl Scene {
             out.ellipse(snap(cam.project(ground_at(ball))), r, r * 0.75, SHADOW, 0.45);
         }
 
+        self.fx.draw_trail(out, &cam, BALL_LIFT, world.tick);
         // Depth-sorted sprites (back to front by world y: further up the screen is further away).
         let mut items: Vec<(f32, Item)> = layer
             .decor
@@ -230,6 +238,8 @@ impl Scene {
             let lift = if on_tee { BALL_LIFT + 1.0 / Z_PX } else { BALL_LIFT };
             let height = (ball.z - hole.ground(ball.x, ball.y)).max(0.0);
             items.push((ball.y, Item::Ball(snap(cam.project(ball + V3::new(0.0, 0.0, lift))), height)));
+        } else if let Some(lift) = self.fx.cup_hop(world.tick) {
+            items.push((ball.y, Item::Ball(snap(cam.project(ball + V3::new(0.0, 0.0, lift))), lift)));
         }
         items.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (_, item) in &items {
@@ -242,19 +252,69 @@ impl Scene {
                 Item::Flag((x, y), right, tick) => {
                     let (x, y) = (x as i32, y as i32);
                     let top = y - 26;
-                    out.rect(x, top, 1, y - top, WHITE);
-                    out.rect(x + 1, top + 1, 1, y - top - 1, palette::CREAM_DARK);
+                    let lean = self.fx.cup_age(tick).map_or(0.0, |age| {
+                        2.5 * math::sin(age as f32 * 0.55) * (1.0 - age as f32 / 20.0).max(0.0)
+                    });
+                    let tip = x + lean.round() as i32;
+                    out.line((tip as f32 + 1.0, top as f32 + 1.0), (x as f32 + 1.0, y as f32 - 1.0), palette::CREAM_DARK);
+                    out.line((tip as f32, top as f32), (x as f32, y as f32 - 1.0), WHITE);
                     let frame = if (tick / 20) % 2 == 0 { "flag_a" } else { "flag_b" };
-                    out.blit(art.sprite(frame), if right { x + 1 } else { x }, top, !right);
-                    out.set(x, top - 1, INK);
+                    out.blit(art.sprite(frame), if right { tip + 1 } else { tip }, top, !right);
+                    out.set(tip, top - 1, INK);
                 }
             }
         }
 
         self.draw_preview(out, &cam, ui, world);
-        self.fx.draw(out, &cam, BALL_LIFT);
+        self.fx.draw(out, &cam, world.tick);
         if ui.hud {
-            hud::draw(out, world, ui);
+            hud::draw(out, world, ui, true);
+        }
+    }
+
+    pub fn render_round(&mut self, world: &World, ui: &round::Ui<'_>, out: &mut Canvas) {
+        let mut course = Ui::idle(world);
+        course.hud = false;
+        course.help = false;
+        self.render(world, &course, out);
+        if ui.screen == round::Screen::Holed {
+            course.toast = Some(golf_sim::score_name(world.strokes, world.hole.par));
+            hud::draw(out, world, &course, false);
+        }
+        round::draw(out, world, ui);
+    }
+
+    fn draw_green_read(&self, out: &mut Canvas, cam: &Camera, world: &World) {
+        let hole = &world.hole;
+        for j in 0..hole.h {
+            for i in 0..hole.w {
+                if hole.surface(i, j) != Surface::Green {
+                    continue;
+                }
+                for (ox, oy, offset) in [(0.28, 0.27, 0), (0.74, 0.70, 19)] {
+                    let (x, y) = (i as f32 + ox, j as f32 + oy);
+                    let (_, gx, gy) = hole.ground_grad(x, y);
+                    let grade = math::sqrt(gx * gx + gy * gy);
+                    if grade < 0.025 {
+                        continue;
+                    }
+                    let t = ((world.tick + (i * 11 + j * 17 + offset) as u64) % 52) as f32 / 52.0;
+                    let downhill = V3::new(-gx, -gy, 0.0) * (1.0 / grade);
+                    let speed = (grade * 2.0).clamp(0.15, 0.40);
+                    let head = V3::new(x, y, 0.0) + downhill * ((t - 0.5) * speed);
+                    let tail = head - downhill * 0.09;
+                    if hole.surface_at(head.x, head.y) != Surface::Green
+                        || hole.surface_at(tail.x, tail.y) != Surface::Green
+                    {
+                        continue;
+                    }
+                    let alpha = math::sin(t * std::f32::consts::PI) * 0.80;
+                    for (p, color, opacity) in [(tail, palette::PUTTING[0], 0.58), (head, palette::PUTTING[4], 1.0)] {
+                        let (px, py) = snap(cam.project(hole.on_ground(p.x, p.y)));
+                        out.blend(px as i32, py as i32, color, alpha * opacity);
+                    }
+                }
+            }
         }
     }
 
@@ -263,17 +323,25 @@ impl Scene {
             return;
         }
         let putt = !ui.preview.iter().any(|p| p.airborne);
-        let pts: Vec<&PathPoint> = if putt {
-            ui.preview.iter().take(50).collect()
-        } else {
-            ui.preview.iter().skip(1).take_while(|p| p.airborne).collect()
+        let mark = |out: &mut Canvas, p: V3| {
+            let (x, y) = snap(cam.project(p + V3::new(0.0, 0.0, BALL_LIFT)));
+            let (x, y) = (x as i32, y as i32);
+            out.rect_blend(x, y + 1, 2, 1, INK, if putt { 0.5 } else { 0.4 });
+            out.rect(x, y, 2, 1, WHITE);
         };
-        for (k, p) in pts.iter().enumerate() {
-            if k % 3 == 2 {
-                let (x, y) = snap(cam.project(p.pos + V3::new(0.0, 0.0, BALL_LIFT)));
-                let (x, y) = (x as i32, y as i32);
-                out.rect_blend(x, y + 1, 2, 1, INK, if putt { 0.7 } else { 0.4 });
-                out.rect(x, y, 2, 1, WHITE);
+        if putt {
+            let start = ui.preview[0].pos;
+            let mut last = start;
+            let limit = ui.landing.map_or(2.25, |p| (p.dist_xy(start) - 0.23).min(2.25));
+            for p in ui.preview.iter().skip(1).take_while(|p| p.pos.dist_xy(start) < limit) {
+                if p.pos.dist_xy(last) >= 0.20 {
+                    mark(out, p.pos);
+                    last = p.pos;
+                }
+            }
+        } else {
+            for p in ui.preview.iter().skip(3).take_while(|p| p.airborne).step_by(3) {
+                mark(out, p.pos);
             }
         }
         if let Some(land) = ui.landing {

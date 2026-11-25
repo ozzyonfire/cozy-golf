@@ -21,6 +21,9 @@ pub enum Cue {
     MeterTick,
     MeterLock,
     ClubSwitch,
+    ButtonTap,
+    PageTurn,
+    RoundChime,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -28,6 +31,9 @@ pub enum UiTransition {
     MeterStarted,
     PowerLocked,
     ClubChanged,
+    RoundAction,
+    ScorecardPage,
+    SummaryShown,
 }
 
 /// UI transitions precede physics events when both occur together.
@@ -36,6 +42,9 @@ pub fn cues<'a>(events: &'a [Event], ui: &'a [UiTransition]) -> impl Iterator<It
         UiTransition::MeterStarted => Cue::MeterTick,
         UiTransition::PowerLocked => Cue::MeterLock,
         UiTransition::ClubChanged => Cue::ClubSwitch,
+        UiTransition::RoundAction => Cue::ButtonTap,
+        UiTransition::ScorecardPage => Cue::PageTurn,
+        UiTransition::SummaryShown => Cue::RoundChime,
     });
     let shot = events.iter().flat_map(|event| match *event {
         Event::Swing { speed, .. } => [
@@ -96,6 +105,9 @@ mod tests {
             UiTransition::ClubChanged,
             UiTransition::MeterStarted,
             UiTransition::PowerLocked,
+            UiTransition::RoundAction,
+            UiTransition::ScorecardPage,
+            UiTransition::SummaryShown,
         ];
         assert_eq!(
             cues(&events, &ui).collect::<Vec<_>>(),
@@ -103,6 +115,9 @@ mod tests {
                 Cue::ClubSwitch,
                 Cue::MeterTick,
                 Cue::MeterLock,
+                Cue::ButtonTap,
+                Cue::PageTurn,
+                Cue::RoundChime,
                 Cue::SwingWhoosh { strength: 0.5 },
                 Cue::Bounce {
                     surface: Surface::Fairway

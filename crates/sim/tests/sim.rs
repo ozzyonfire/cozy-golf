@@ -141,3 +141,30 @@ fn old_shot_json_without_accuracy_still_parses() {
     let s: Swing = serde_json::from_str(r#"{"club":"iron","aim_deg":10,"power":0.5}"#).unwrap();
     assert_eq!(s.accuracy, 0.0);
 }
+
+#[test]
+fn putter_rolls_on_the_green_while_a_driver_pops_up() {
+    let mut w = meadow();
+    w.ball.pos = w.hole.on_ground(8.4, 2.6);
+    assert_eq!(w.snapshot().surface, Surface::Green);
+    let putt = Swing { club: "putter".into(), aim_deg: 0.0, power: 0.3, accuracy: 0.0 };
+    let roll = w.simulate(&putt);
+    assert!(roll.path.iter().all(|p| !p.airborne));
+    assert!(matches!(roll.events.last(), Some(Event::Rest { surface: Surface::Green, .. })));
+    assert!((roll.end.ball.pos.y - w.ball.pos.y).abs() > 0.015, "the cross-slope should bend the putt");
+
+    let chip = w.simulate(&Swing { club: "driver".into(), ..putt });
+    assert!(chip.path.iter().any(|p| p.pos.z - w.hole.ground(p.pos.x, p.pos.y) > 0.1));
+    assert!(chip.events.iter().any(|e| matches!(e, Event::Bounce { .. })));
+}
+
+#[test]
+fn a_fast_vertical_landing_at_the_cup_bounces() {
+    let mut w = meadow();
+    w.phase = Phase::Moving;
+    w.ball.pos = w.hole.cup + V3::new(0.0, 0.0, 0.02);
+    w.ball.vel = V3::new(0.0, 0.0, -5.0);
+    w.ball.airborne = true;
+    assert!(matches!(w.step(None).as_slice(), [Event::Bounce { surface: Surface::Green, .. }]));
+    assert_eq!(w.phase, Phase::Moving);
+}

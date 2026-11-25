@@ -15,8 +15,18 @@ notch for power, tap on the white line for accuracy (early hooks, late slices).
 Drag to pan, pinch to zoom, double-tap to recenter.
 
 Keyboard: Left/Right aim, W/S distance (Shift for fine), Up/Down club, Space for
-each meter tap, Esc cancels, C recenters, +/- or the wheel zoom, R restarts the
-hole, Tab skips to the next hole.
+each meter tap, Esc cancels, C recenters, +/- or the wheel zoom, and R
+restarts the round during play. Tap the on-screen buttons or press Enter or
+Space to continue through the title, hole intros and scorecards.
+
+On native builds, personal bests save to `cozy-golf/records.json` under your
+platform's user data directory. Web builds keep bests for the current session.
+A finished native round also writes `replays/latest-round.json`.
+
+```sh
+cargo drive round --replay replays/latest-round.json --png out/round.png
+cargo drive run --screen scorecard --png out/scorecard.png --size 195x422
+```
 
 Toggle sound with M or the speaker button. The game remembers the setting.
 Use `cargo drive run --hole content/holes/01_willow_bend.json --shot '{"club":"driver","power":0.9}' --sfx`

@@ -19,10 +19,13 @@ pub enum Clip {
     Tick,
     Lock,
     Club,
+    Button,
+    Page,
+    Round,
 }
 
 impl Clip {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 16] = [
         Self::Swing,
         Self::Bounce,
         Self::SoftBounce,
@@ -36,6 +39,9 @@ impl Clip {
         Self::Tick,
         Self::Lock,
         Self::Club,
+        Self::Button,
+        Self::Page,
+        Self::Round,
     ];
 
     pub fn wav(self) -> Vec<u8> {
@@ -90,6 +96,22 @@ impl Clip {
             Club => {
                 s.noise(0.0, 0.086, 0.25, 0.14, 0.010);
                 s.tone(0.016, 0.072, 330.0, -59.0, 0.25);
+            }
+            Button => {
+                s.tone(0.0, 0.075, 410.0, -44.0, 0.30);
+                s.noise(0.0, 0.048, 0.16, 0.19, 0.005);
+            }
+            Page => {
+                s.noise(0.0, 0.22, 0.48, 0.27, 0.030);
+                s.noise(0.079, 0.16, 0.30, 0.14, 0.044);
+            }
+            Round => {
+                s.chime(&[60, 64, 67, 71, 74, 76, 79, 84]);
+                // Low notes under the two phrases and a soft final harmony.
+                s.tone(0.145, 0.50, 130.81, 0.0, 0.18);
+                s.tone(0.565, 0.44, 196.00, 0.0, 0.14);
+                s.tone(0.880, 0.67, 261.63, 0.0, 0.17);
+                s.tone(0.900, 0.54, 659.25, 0.0, 0.10);
             }
         }
         s.wav()

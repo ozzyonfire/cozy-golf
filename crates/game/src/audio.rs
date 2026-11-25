@@ -62,6 +62,9 @@ impl Audio {
                 Cue::MeterTick => (Clip::Tick, 0.30),
                 Cue::MeterLock => (Clip::Lock, 0.36),
                 Cue::ClubSwitch => (Clip::Club, 0.34),
+                Cue::ButtonTap => (Clip::Button, 0.34),
+                Cue::PageTurn => (Clip::Page, 0.43),
+                Cue::RoundChime => (Clip::Round, 0.52),
             };
             if let Some((_, sound)) = self.sounds.iter().find(|(sample, _)| *sample == clip) {
                 play_sound(

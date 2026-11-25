@@ -3,13 +3,15 @@
 //! all drawing in golf-view, so what the driver screenshots is what you see.
 
 use golf_sim::meter::{Meter, Outcome};
-use golf_sim::{Club, DT, Event, Hole, PathPoint, Phase, Swing, V3, World, parse_clubs, score_name};
-use golf_view::{self as view, Scene, Ui, hud, raster::Canvas};
+use golf_sim::{Club, DT, Event, Hole, PathPoint, Phase, Round, RoundInput, Swing, V3, parse_clubs};
+use golf_view::{self as view, Scene, Ui, hud, raster::Canvas, round::Screen as RoundScreen};
 use golf_view::sfx::UiTransition;
 use macroquad::prelude::*;
 use std::collections::HashMap;
 
 mod audio;
+mod records;
+mod round_flow;
 
 mod embedded {
     include!(concat!(env!("OUT_DIR"), "/content.rs"));
@@ -90,17 +92,6 @@ mod disk {
         let clubs = std::fs::read_to_string(root().join("content/clubs.json")).map_err(|e| e.to_string())?;
         super::parse_content(&holes, &clubs)
     }
-
-    /// Write the round as a replay the driver can run: `cargo drive run --replay <file>`.
-    pub fn save_replay(hole_file: &str, seed: u64, shots: &[golf_sim::Swing]) {
-        let stem = hole_file.trim_end_matches(".json");
-        let path = root().join("replays").join(format!("{stem}.json"));
-        let json = serde_json::json!({ "hole": format!("content/holes/{hole_file}"), "seed": seed, "shots": shots });
-        let _ = std::fs::create_dir_all(path.parent().unwrap());
-        if let Err(e) = std::fs::write(&path, serde_json::to_string_pretty(&json).unwrap()) {
-            eprintln!("replay not saved: {e}");
-        }
-    }
 }
 
 /// The cached shot preview: the pure strike that reaches the target.
@@ -157,8 +148,11 @@ impl Screen {
 struct Game {
     audio: audio::Audio,
     content: Content,
-    hole_idx: usize,
-    world: World,
+    round: Round,
+    round_screen: Option<RoundScreen>,
+    score_page: usize,
+    holed_left: f32,
+    records: records::Records,
     scene: Scene,
     club_idx: usize,
     aim_deg: f32,
@@ -178,7 +172,6 @@ struct Game {
     last_tap: f64,
     screen: Screen,
     pending: Option<Swing>,
-    shots: Vec<Swing>,
     acc: f32,
     toast: Option<(String, f32)>,
     canvas: Canvas,
@@ -192,13 +185,17 @@ impl Game {
         let canvas = Canvas::new(view::W, view::H, view::palette::SKY[0]);
         let texture = Texture2D::from_rgba8(view::W as u16, view::H as u16, &canvas.px);
         texture.set_filter(FilterMode::Nearest);
-        let world = World::new(content.holes[0].1.clone(), content.clubs.clone(), SEED);
+        let round = content.round();
+        let records = records::Records::load(&content.holes);
         let mut g = Game {
             audio,
             scene: Scene::new(),
             content,
-            hole_idx: 0,
-            world,
+            round,
+            round_screen: Some(RoundScreen::Title),
+            score_page: 0,
+            holed_left: 0.0,
+            records,
             club_idx: 0,
             aim_deg: 0.0,
             want_dist: 0.0,
@@ -212,21 +209,17 @@ impl Game {
             last_tap: -1.0,
             screen: Screen { scale: 2.0, ox: 0.0, oy: 0.0, dpi: 1.0 },
             pending: None,
-            shots: Vec::new(),
             acc: 0.0,
             toast: None,
             canvas,
             texture,
             preview: None,
         };
-        g.load_hole(0);
+        g.reset_hole();
         g
     }
 
-    fn load_hole(&mut self, idx: usize) {
-        self.hole_idx = idx % self.content.holes.len();
-        let hole = self.content.holes[self.hole_idx].1.clone();
-        self.world = World::new(hole, self.content.clubs.clone(), SEED);
+    fn reset_hole(&mut self) {
         self.scene.reset();
         self.toast = None;
         self.reset_target();
@@ -234,14 +227,17 @@ impl Game {
         self.meter = None;
         self.gesture = Gesture::Idle;
         self.pending = None;
-        self.shots.clear();
+        self.preview = None;
+        self.zoom_anchor = None;
+        self.last_tap = -1.0;
         self.acc = 0.0;
     }
 
     /// Aim at the cup, as far as the cup (the club's reach caps it).
     fn reset_target(&mut self) {
-        self.aim_deg = self.world.aim_to_cup_deg();
-        self.want_dist = self.world.ball.pos.dist_xy(self.world.hole.cup);
+        let world = self.round.world();
+        self.aim_deg = world.aim_to_cup_deg();
+        self.want_dist = world.ball.pos.dist_xy(world.hole.cup);
     }
 
     fn club(&self) -> &Club {
@@ -254,12 +250,36 @@ impl Game {
 
     fn update(&mut self) {
         let dt = get_frame_time().min(0.1);
-        let n_clubs = self.content.clubs.len();
-
         if is_key_pressed(KeyCode::M) {
             self.audio.toggle_mute();
         }
-        if self.world.phase == Phase::Aiming && self.meter.is_none() {
+        #[cfg(not(target_arch = "wasm32"))]
+        if is_key_pressed(KeyCode::F5) {
+            match disk::load() {
+                Ok(c) => {
+                    self.content = c;
+                    self.records = records::Records::load(&self.content.holes);
+                    self.reset_round(RoundScreen::Title);
+                    return;
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    self.toast("Reload failed: see terminal");
+                }
+            }
+        }
+        if let Some(screen) = self.round_screen {
+            self.update_round_screen(screen, dt);
+            return;
+        }
+        if is_key_pressed(KeyCode::R) {
+            self.reset_round(RoundScreen::Intro);
+            return;
+        }
+
+        let n_clubs = self.content.clubs.len();
+
+        if self.round.world().phase == Phase::Aiming && self.meter.is_none() {
             let fine = if is_key_down(KeyCode::LeftShift) { 0.2 } else { 1.0 };
             if is_key_down(KeyCode::Left) || is_key_down(KeyCode::A) {
                 self.aim_deg -= AIM_DEG_PER_SEC * dt * fine;
@@ -308,38 +328,16 @@ impl Game {
             self.zoom_by(if wheel > 0.0 { 1 } else { -1 }, m * self.screen.dpi);
         }
 
-        if is_key_pressed(KeyCode::R) {
-            self.load_hole(self.hole_idx);
-        }
-        if is_key_pressed(KeyCode::Tab) || (self.world.phase == Phase::Holed && is_key_pressed(KeyCode::Enter)) {
-            self.load_hole(self.hole_idx + 1);
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if is_key_pressed(KeyCode::F5) {
-            match disk::load() {
-                Ok(c) => {
-                    self.content = c;
-                    self.club_idx = self.club_idx.min(self.content.clubs.len() - 1);
-                    self.load_hole(self.hole_idx);
-                    self.toast("Content reloaded");
-                }
-                Err(e) => {
-                    eprintln!("{e}");
-                    self.toast("Reload failed: see terminal");
-                }
-            }
-        }
-
         // Fixed-timestep sim.
         self.acc += dt;
         let mut steps = 0;
         while self.acc >= DT && steps < MAX_STEPS_PER_FRAME {
-            let input = self.pending.take();
-            let events = self.world.step(input.as_ref());
-            self.scene.on_step(&self.world, &events);
+            let input = self.pending.take().map(RoundInput::Swing);
+            let events = self.round.step(input);
+            self.scene.on_step(self.round.world(), &events);
             self.audio.emit(&events, &[]);
             for e in events {
-                self.on_event(e, input.as_ref());
+                self.on_event(e);
             }
             self.acc -= DT;
             steps += 1;
@@ -366,7 +364,7 @@ impl Game {
     /// SWING button / Space / any tap while the meter runs: start the meter,
     /// set power, then set accuracy (three taps).
     fn meter_press(&mut self) {
-        if self.world.phase != Phase::Aiming || self.pending.is_some() {
+        if self.round.world().phase != Phase::Aiming || self.pending.is_some() {
             return;
         }
         match &mut self.meter {
@@ -433,7 +431,9 @@ impl Game {
                 _ => {}
             }
         }
-        self.pinch(&mut out);
+        if self.round_screen.is_none() {
+            self.pinch(&mut out);
+        }
         if !self.touch_mode {
             let m = Vec2::from(mouse_position()) * self.screen.dpi;
             if is_mouse_button_pressed(MouseButton::Left) {
@@ -484,14 +484,14 @@ impl Game {
     }
 
     fn layout(&self) -> hud::Layout {
-        let mut ui = Ui::idle(&self.world);
+        let mut ui = Ui::idle(self.round.world());
         ui.club = self.club().name.clone();
         hud::layout(self.canvas.w, self.canvas.h, &ui)
     }
 
     fn on_pointer(&mut self, ev: Ptr) {
         let lay = self.layout();
-        let aiming = self.world.phase == Phase::Aiming;
+        let aiming = self.round.world().phase == Phase::Aiming;
         match ev {
             Ptr::Down(p) => {
                 let (x, y) = self.screen.native(p);
@@ -544,28 +544,24 @@ impl Game {
 
     fn pan(&mut self, delta: Vec2) {
         let s = self.screen.scale;
-        self.scene.rig.pan(&self.world, delta.x / s, delta.y / s);
+        self.scene.rig.pan(self.round.world(), delta.x / s, delta.y / s);
     }
 
     fn tap(&mut self, x: f32, y: f32) {
-        if self.world.phase == Phase::Holed {
-            self.load_hole(self.hole_idx + 1);
-            return;
-        }
         let now = get_time();
         if now - self.last_tap < DOUBLE_TAP_SECS {
             self.scene.rig.recenter();
         }
         self.last_tap = now;
-        if self.world.phase == Phase::Aiming {
+        if self.round.world().phase == Phase::Aiming {
             self.target_at(x, y);
         }
     }
 
     /// Target the ground under a native screen pixel: sets aim and distance.
     fn target_at(&mut self, x: f32, y: f32) {
-        let target = self.scene.screen_to_ground(&self.world, x, y);
-        let d = target - self.world.ball.pos;
+        let target = self.scene.screen_to_ground(self.round.world(), x, y);
+        let d = target - self.round.world().ball.pos;
         if d.len_xy() > 0.3 {
             self.aim_deg = golf_sim::math::deg(golf_sim::math::atan2(d.y, d.x));
             self.want_dist = d.len_xy();
@@ -580,9 +576,9 @@ impl Game {
         })
     }
 
-    fn on_event(&mut self, e: Event, input: Option<&Swing>) {
+    fn on_event(&mut self, e: Event) {
         match e {
-            Event::Swing { .. } => self.shots.extend(input.cloned()),
+            Event::Swing { .. } => {}
             Event::Rejected { reason } => self.toast(reason),
             Event::Penalty { surface, .. } => {
                 self.toast(match surface {
@@ -599,21 +595,17 @@ impl Game {
                     self.club_idx = i;
                 }
             }
-            Event::Holed { strokes, par } => {
-                self.toast = Some((score_name(strokes, par), f32::INFINITY));
-                #[cfg(not(target_arch = "wasm32"))]
-                disk::save_replay(&self.content.holes[self.hole_idx].0, self.world.seed, &self.shots);
-            }
+            Event::Holed { strokes, .. } => self.finish_hole(strokes),
             Event::Bounce { .. } => {}
         }
     }
 
     fn update_preview(&mut self) {
-        if self.world.phase != Phase::Aiming {
+        if self.round.world().phase != Phase::Aiming {
             self.preview = None;
             return;
         }
-        let w = &self.world;
+        let w = self.round.world();
         let club = self.club().id.clone();
         let key = (club.clone(), self.aim_deg, self.want_dist, w.ball.pos, w.hole.fingerprint(), w.wind);
         if self.preview.as_ref().is_some_and(|p| p.key == key) {
@@ -625,13 +617,13 @@ impl Game {
     }
 
     fn ui(&self) -> Ui {
-        let p = self.preview.as_ref().filter(|_| self.world.phase == Phase::Aiming);
+        let p = self.preview.as_ref().filter(|_| self.round.world().phase == Phase::Aiming);
         Ui {
             hud: true,
             muted: self.audio.muted(),
-            help: self.world.strokes == 0,
+            help: self.round.world().strokes == 0,
             touch: self.touch_mode,
-            hole_no: self.hole_idx + 1,
+            hole_no: self.round.index() + 1,
             club: self.club().name.clone(),
             aim_deg: self.aim_deg,
             target_power: p.map_or(0.0, |p| p.power),
@@ -662,17 +654,22 @@ impl Game {
         self.screen = Screen { scale: s, ox: ((pw - nw as f32 * s) / 2.0).floor(), oy: ((ph - nh as f32 * s) / 2.0).floor(), dpi };
         if let Some((map, at)) = self.zoom_anchor.take() {
             if !self.scene.rig.is_snapped() {
-                self.scene.rig.snap(&self.world);
+                self.scene.rig.snap(self.round.world());
             }
             let (x, y) = self.screen.native(at);
-            self.scene.rig.put(&self.world, map, (x, y));
+            self.scene.rig.put(self.round.world(), map, (x, y));
         }
     }
 
     fn draw(&mut self) {
-        self.update_preview();
-        let ui = self.ui();
-        self.scene.render(&self.world, &ui, &mut self.canvas);
+        if let Some(screen) = self.round_screen {
+            let ui = Self::round_ui(&self.round, &self.records, screen, self.score_page, self.audio.muted());
+            self.scene.render_round(self.round.world(), &ui, &mut self.canvas);
+        } else {
+            self.update_preview();
+            let ui = self.ui();
+            self.scene.render(self.round.world(), &ui, &mut self.canvas);
+        }
         let (nw, nh) = (self.canvas.w, self.canvas.h);
         self.texture.update_from_bytes(nw as u32, nh as u32, &self.canvas.px);
         clear_background(BLACK);
@@ -687,7 +684,10 @@ impl Game {
 async fn main() {
     let content = match embedded_content() {
         Ok(c) => c,
-        Err(e) => panic!("content failed validation:\n{e}"),
+        Err(e) => {
+            eprintln!("content failed validation:\n{e}");
+            return;
+        }
     };
     // Touches are handled directly; don't also replay them as mouse clicks.
     simulate_mouse_with_touch(false);

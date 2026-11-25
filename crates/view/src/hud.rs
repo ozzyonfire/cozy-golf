@@ -95,7 +95,7 @@ fn power_color(t: f32) -> crate::Rgba {
     if t < 0.5 { mix(GRASS[4], YELLOW, t * 2.0) } else { mix(YELLOW, RED, (t - 0.5) * 2.0) }
 }
 
-fn sound_button(c: &mut Canvas, r: Rect, muted: bool) {
+pub(crate) fn sound_button(c: &mut Canvas, r: Rect, muted: bool) {
     panel(c, r.x, r.y, r.w, r.h);
     let (x, y) = (r.x + 5, r.y + 12);
     c.rect(x, y - 2, 4, 5, INK);
@@ -174,11 +174,13 @@ fn meter(c: &mut Canvas, r: Rect, ui: &Ui) {
     }
 }
 
-pub fn draw(c: &mut Canvas, world: &World, ui: &Ui) {
+pub(crate) fn draw(c: &mut Canvas, world: &World, ui: &Ui, show_sound: bool) {
     let hole = &world.hole;
     let w = c.w as i32;
     let lay = layout(c.w, c.h, ui);
-    sound_button(c, lay.sound, ui.muted);
+    if show_sound {
+        sound_button(c, lay.sound, ui.muted);
+    }
 
     // Hole card (top-left) and wind (top-right). Narrow screens (zoomed in)
     // get compact cards so the two never overlap.
@@ -216,24 +218,27 @@ pub fn draw(c: &mut Canvas, world: &World, ui: &Ui) {
         arrow(c, (x0 + wind_w - 16) as f32, (y0 + 16) as f32, wx / l, wy / l, len);
     }
 
-    // Club card (bottom-left): tap to change club.
-    let club = ui.club.to_uppercase();
-    let r = lay.club;
-    panel(c, r.x, r.y, r.w, r.h);
-    font::draw(c, r.x + 7, r.y + 6, "CLUB", GRASS[2], 1);
-    font::draw(c, r.x + 7, r.y + 15, &club, INK, 2);
-    let ax = r.x + r.w - 10;
-    for k in 0..3 {
-        c.rect(ax + 1 - k, r.y + 8 + k, 1 + 2 * k, 1, INK);
-        c.rect(ax + 1 - k, r.y + 22 - k, 1 + 2 * k, 1, INK);
-    }
+    if world.phase != Phase::Holed {
+        // Club card (bottom-left): tap to change club.
+        let club = ui.club.to_uppercase();
+        let r = lay.club;
+        panel(c, r.x, r.y, r.w, r.h);
+        font::draw(c, r.x + 7, r.y + 6, "CLUB", GRASS[2], 1);
+        font::draw(c, r.x + 7, r.y + 15, &club, INK, 2);
+        let ax = r.x + r.w - 10;
+        for k in 0..3 {
+            c.rect(ax + 1 - k, r.y + 8 + k, 1 + 2 * k, 1, INK);
+            c.rect(ax + 1 - k, r.y + 22 - k, 1 + 2 * k, 1, INK);
+        }
 
-    // Swing button (bottom-right).
-    swing_button(c, lay.swing, ui, world.phase == Phase::Aiming);
+        // Swing button (bottom-right).
+        swing_button(c, lay.swing, ui, world.phase == Phase::Aiming);
 
-    // Swing meter (while aiming).
-    if world.phase == Phase::Aiming {
-        meter(c, lay.meter, ui);
+        // Swing meter (while aiming).
+        if world.phase == Phase::Aiming {
+            meter(c, lay.meter, ui);
+        }
+
     }
 
     // Toast.
@@ -249,8 +254,7 @@ pub fn draw(c: &mut Canvas, world: &World, ui: &Ui) {
     // Hint under the top cards: the meter's next step while swinging,
     // otherwise first-shot help.
     let hint = match (world.phase, ui.meter.map(|m| m.stage), ui.touch) {
-        (Phase::Holed, _, true) => Some("TAP FOR NEXT HOLE"),
-        (Phase::Holed, _, false) => Some("ENTER NEXT HOLE   R PLAY AGAIN"),
+        (Phase::Holed, _, _) => None,
         (_, Some(Stage::Rising | Stage::Falling), true) => Some("TAP AT THE NOTCH FOR POWER"),
         (_, Some(Stage::Rising | Stage::Falling), false) => Some("SPACE AT THE NOTCH FOR POWER"),
         (_, Some(Stage::Locked { .. }), true) => Some("TAP ON THE WHITE LINE"),

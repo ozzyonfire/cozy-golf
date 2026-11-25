@@ -7,5 +7,6 @@ description = "The playable game: macroquad window/input host around golf-sim + 
 [dependencies]
 golf-sim.workspace = true
 golf-view.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 macroquad = { workspace = true, features = ["audio"] }
