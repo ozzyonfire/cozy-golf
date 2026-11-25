@@ -20,6 +20,8 @@ impl Content {
 
 impl Game {
     pub(crate) fn reset_round(&mut self, screen: Screen) {
+        self.run = None;
+        self.run_screen = None;
         self.round = self.content.round();
         self.reset_hole();
         self.show(screen);
@@ -78,6 +80,10 @@ impl Game {
         let hit = |r: golf_view::hud::Rect| pointer.is_some_and(|(x, y)| r.contains(x, y));
         if hit(layout.sound) && !is_key_pressed(KeyCode::M) {
             self.audio.toggle_mute();
+        }
+        if layout.play_run.is_some_and(hit) || (screen == Screen::Title && is_key_pressed(KeyCode::G)) {
+            self.start_run();
+            return;
         }
         if screen == Screen::Holed {
             self.holed_left -= dt;

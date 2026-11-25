@@ -16,6 +16,7 @@ pub mod hud;
 pub mod palette;
 pub mod raster;
 pub mod round;
+pub mod run;
 pub mod sfx;
 mod terrain;
 
@@ -140,6 +141,8 @@ pub struct Scene {
 enum Overlay<'a> {
     Hidden,
     Hud(hud::State<'a>),
+    RunHud { hud: hud::State<'a>, status: run::Status<'a> },
+    RunMenu(run::Menu),
     Round {
         ui: round::Ui<'a>,
         intro: round::Intro<'a>,
@@ -152,6 +155,11 @@ impl Overlay<'_> {
         match self {
             Self::Hidden => Overlay::Hidden,
             Self::Hud(hud) => Overlay::Hud(hud.into_owned()),
+            Self::RunHud { hud, status } => Overlay::RunHud {
+                hud: hud.into_owned(),
+                status: status.into_owned(),
+            },
+            Self::RunMenu(menu) => Overlay::RunMenu(menu),
             Self::Round { ui, intro, holed } => Overlay::Round {
                 ui: ui.into_owned(),
                 intro: intro.into_owned(),
@@ -164,6 +172,11 @@ impl Overlay<'_> {
         match self {
             Self::Hidden => {}
             Self::Hud(state) => hud::draw(out, state, true),
+            Self::RunHud { hud, status } => {
+                hud::draw(out, hud, true);
+                run::status(out, status);
+            }
+            Self::RunMenu(menu) => run::draw(out, menu),
             Self::Round { ui, intro, holed } => {
                 if let Some(state) = holed {
                     hud::draw(out, state, false);
@@ -365,6 +378,33 @@ impl Scene {
             None
         };
         self.update_overlay(layer, Overlay::Round { ui, intro: round::Intro::new(world), holed })
+    }
+
+    pub fn render_run(
+        &mut self,
+        run: &golf_sim::run::Run,
+        screen: run::Screen,
+        out: &mut Canvas,
+        layer: display::Layer,
+    ) -> bool {
+        self.render_world(run.world(), &Ui::idle(run.world()), out);
+        self.update_overlay(layer, Overlay::RunMenu(run::Menu::new(run, screen)))
+    }
+
+    pub fn render_run_play(
+        &mut self,
+        run: &golf_sim::run::Run,
+        ui: &Ui,
+        out: &mut Canvas,
+        layer: display::Layer,
+    ) -> bool {
+        self.render_world(run.world(), ui, out);
+        let state = if ui.hud {
+            Overlay::RunHud { hud: hud::State::new(run.world(), ui), status: run::Status::new(run) }
+        } else {
+            Overlay::Hidden
+        };
+        self.update_overlay(layer, state)
     }
 
     fn draw_green_read(&self, out: &mut Canvas, cam: &Camera, world: &World) {

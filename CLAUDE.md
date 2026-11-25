@@ -46,6 +46,9 @@ cargo drive run --hole ... --shots content/shots/03_example.json --frames out/f 
 cargo drive run --replay replays/01_willow_bend.json --png out/r.png   # replay a hole
 cargo drive round --replay replays/latest-round.json --png out/round.png
 cargo drive run --screen title --png out/title.png      # also intro, holed, scorecard, summary
+cargo drive run --screen offer --screen-size 1170x2532 --zoom max --png out/offer.png
+cargo drive runsim --seed 1 --skill casual --picks first --out out/trail.json
+cargo drive runsim --replay out/trail.json              # replay the exact swings and choices
 cargo drive best --hole ... [--shots prefix.json] [--club iron]  # search for the best next shot
 cargo drive autoplay --hole ... --skill casual --trials 30  # seeded scores and casual par verdict
 cargo drive run --hole ... --shot ... --contact out/s.png --every 5 --settle 40 \

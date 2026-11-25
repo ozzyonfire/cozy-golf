@@ -103,3 +103,43 @@ fn zoom_keeps_the_hud_in_place_and_reuses_its_pixels() {
         assert_ne!(scene.ui_canvas().px, pixels);
     }
 }
+
+#[test]
+fn zoom_keeps_run_overlay_pixels_and_hit_targets_fixed() {
+    use golf_sim::{content::parse_run_content, run::Run};
+    use golf_view::{Canvas, Rgba, Ui, display::Display, run::{Screen, layout}};
+
+    let clubs = world().clubs;
+    let content = parse_run_content("run.json", include_str!("../../../content/run.json"), &clubs).unwrap();
+    let run = Run::new(1, &clubs, content).unwrap();
+    let ui = Ui::idle(run.world());
+    let mut scene = Scene::new();
+
+    for (w, h) in [(1170, 2532), (960, 540)] {
+        let min = Display::new(w, h, i32::MIN);
+        let max = Display::new(w, h, i32::MAX);
+        assert_ne!(min.world.scale, max.world.scale);
+        assert_eq!(min.ui, max.ui);
+
+        for screen in [Some(Screen::Start), None] {
+            let mut render = |display: Display| {
+                scene.set_display(&display);
+                let mut course = Canvas::new(display.world.w, display.world.h, Rgba(0, 0, 0, 255));
+                let changed = match screen {
+                    Some(screen) => scene.render_run(&run, screen, &mut course, display.ui),
+                    None => scene.render_run_play(&run, &ui, &mut course, display.ui),
+                };
+                (changed, scene.ui_canvas().px.clone())
+            };
+            let (changed, pixels) = render(min);
+            assert!(changed);
+            assert_eq!(render(max), (false, pixels));
+        }
+
+        let start = layout(min.ui.w, min.ui.h, Screen::Start).action;
+        let physical_x = min.ui.x + (start.x + start.w / 2) * min.ui.scale as i32;
+        let physical_y = min.ui.y + (start.y + start.h / 2) * min.ui.scale as i32;
+        let (x, y) = max.ui.native(physical_x as f32, physical_y as f32);
+        assert!(start.contains(x, y));
+    }
+}

@@ -66,6 +66,13 @@ pub struct Round {
 
 impl Round {
     pub fn new(holes: Vec<Hole>, clubs: Vec<Club>, seed: u64) -> Result<Self, &'static str> {
+        Self::new_with(holes, |hole| World::new(hole, clubs, seed))
+    }
+
+    pub(crate) fn new_with(
+        holes: Vec<Hole>,
+        world: impl FnOnce(Hole) -> World,
+    ) -> Result<Self, &'static str> {
         let first = holes.first().ok_or("round needs at least one hole")?;
         let scores = holes
             .iter()
@@ -75,7 +82,7 @@ impl Round {
                 strokes: None,
             })
             .collect();
-        let world = World::new(first.clone(), clubs, seed);
+        let world = world(first.clone());
         Ok(Self {
             holes,
             scores,
@@ -113,24 +120,26 @@ impl Round {
         self.is_last_hole() && self.world.phase == Phase::Holed
     }
 
+    pub(crate) fn advance_with(&mut self, world: impl FnOnce(Hole) -> World) -> Vec<Event> {
+        if self.world.phase != Phase::Holed || self.is_last_hole() {
+            return vec![Event::Rejected {
+                reason: "no next hole available".into(),
+            }];
+        }
+        self.index += 1;
+        self.world = world(self.holes[self.index].clone());
+        self.inputs.push(RoundInput::Advance);
+        Vec::new()
+    }
+
     /// A swing or an empty input runs a physics tick. Advance starts the next
     /// hole at tick zero and is only valid once the current hole is scored.
     pub fn step(&mut self, input: Option<RoundInput>) -> Vec<Event> {
         let swing = match input {
             Some(RoundInput::Advance) => {
-                if self.world.phase != Phase::Holed || self.is_last_hole() {
-                    return vec![Event::Rejected {
-                        reason: "no next hole available".into(),
-                    }];
-                }
-                self.index += 1;
-                self.world = World::new(
-                    self.holes[self.index].clone(),
-                    self.world.clubs.clone(),
-                    self.world.seed,
-                );
-                self.inputs.push(RoundInput::Advance);
-                return Vec::new();
+                let clubs = self.world.clubs.clone();
+                let seed = self.world.seed;
+                return self.advance_with(|hole| World::new(hole, clubs, seed));
             }
             Some(RoundInput::Swing(swing)) => {
                 if self.world.phase != Phase::Aiming {

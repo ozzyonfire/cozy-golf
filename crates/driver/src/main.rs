@@ -13,6 +13,7 @@ use std::process::ExitCode;
 mod autoplay;
 mod r#gen;
 mod round;
+mod run;
 
 const USAGE: &str = "\
 golf-driver <command> [options]     (alias: cargo drive <command> ...)
@@ -42,6 +43,14 @@ commands:
 
   run --screen title|intro|holed|scorecard|summary [--png FILE] [--size WxH | --screen-size WxH] [--zoom min|max|OFFSET] [--muted true]
       Stage a round screen with sample scores. --hole-no N sets the backdrop.
+
+  run --screen runstart|offer|runstatus|runend [--seed N] [--replay FILE] [--png FILE]
+      [--size WxH | --screen-size WxH] [--zoom min|max|OFFSET]
+      Stage a run screen, optionally using a saved replay.
+
+  runsim [--seed N] [--skill novice|casual|good|perfect] [--picks first|relic|club] [--out FILE]
+  runsim --replay FILE
+      Autoplay or replay an Acorn Trail run and report scores, offers and picks.
 
   round --replay FILE [--png FILE] [--size WxH | --screen-size WxH] [--zoom min|max|OFFSET]
       Play a round replay and report per-hole scores and the total.
@@ -328,7 +337,16 @@ fn cmd_validate(args: &Args) -> Result<(), String> {
     let mut errors = 0;
     let mut ok = Vec::new();
     match load_clubs(args) {
-        Ok(c) => ok.push(format!("clubs.json ({} clubs)", c.len())),
+        Ok(c) => {
+            ok.push(format!("clubs.json ({} clubs)", c.len()));
+            match run::load_content(args, &c) {
+                Ok(data) => ok.push(format!("run.json ({} upgrades)", data.upgrades().len())),
+                Err(e) => {
+                    eprintln!("{e}");
+                    errors += 1;
+                }
+            }
+        }
         Err(_) => errors += 1,
     }
     let dir = root.join("holes");
@@ -453,7 +471,10 @@ fn record_cues(timeline: &mut Option<Vec<serde_json::Value>>, tick: u64, events:
 
 fn cmd_run(args: &Args) -> Result<(), String> {
     if let Some(screen) = args.get("screen") {
-        return round::stage(args, screen);
+        return match screen {
+            "runstart" | "offer" | "runstatus" | "runend" => run::stage(args, screen),
+            _ => round::stage(args, screen),
+        };
     }
     let (mut world, shots) = setup(args)?;
     let (mut scene, display) = new_scene(args)?;
@@ -648,6 +669,7 @@ fn main() -> ExitCode {
         "validate" => cmd_validate(&args),
         "run" => cmd_run(&args),
         "round" => round::replay(&args),
+        "runsim" => run::simulate(&args),
         "best" => cmd_best(&args),
         "autoplay" => autoplay::run(&args),
         "gen" => r#gen::cmd_gen(&args),

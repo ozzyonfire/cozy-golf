@@ -158,19 +158,39 @@ pub fn evaluate_casual(world: &World) -> Distribution {
     evaluate(world, Skill::Casual, DEFAULT_TRIALS, DEFAULT_MAX_STROKES).distribution
 }
 
-fn play(mut world: World, skill: Skill, cap: u32, record_shots: bool) -> Trial {
-    let mut timing = Rng::new(world.seed ^ 0xC02E_601F);
-    let clubs: Vec<_> = world.clubs.iter().map(|club| club.id.clone()).collect();
-    let mut shots = Vec::new();
-    while world.phase == Phase::Aiming && world.strokes < cap {
-        let shot = if skill == Skill::Perfect {
-            search(&world, &clubs)
+/// A seeded player for one hole. Callers apply each chosen swing to their
+/// own simulation so progression and upgrades stay in the sim.
+pub struct Bot {
+    skill: Skill,
+    timing: Rng,
+}
+
+impl Bot {
+    pub fn new(skill: Skill, seed: u64) -> Self {
+        Self {
+            skill,
+            timing: Rng::new(seed ^ 0xC02E_601F),
+        }
+    }
+
+    pub fn next_swing(&mut self, world: &World) -> Option<Swing> {
+        if self.skill == Skill::Perfect {
+            let clubs: Vec<_> = world.clubs.iter().map(|club| club.id.clone()).collect();
+            search(world, &clubs)
                 .into_iter()
                 .next()
                 .map(|best| best.swing)
         } else {
-            plan(&world).map(|swing| strike(swing, skill, &mut timing))
-        };
+            plan(world).map(|swing| strike(swing, self.skill, &mut self.timing))
+        }
+    }
+}
+
+fn play(mut world: World, skill: Skill, cap: u32, record_shots: bool) -> Trial {
+    let mut bot = Bot::new(skill, world.seed);
+    let mut shots = Vec::new();
+    while world.phase == Phase::Aiming && world.strokes < cap {
+        let shot = bot.next_swing(&world);
         let Some(swing) = shot else { break };
         world.step(Some(&swing));
         while world.phase == Phase::Moving {
