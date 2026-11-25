@@ -103,28 +103,11 @@ impl Canvas {
     /// Fill a screen triangle whose vertices carry world positions; `shade` gets
     /// the pixel and the interpolated world point (exact: the projection is affine).
     pub fn fill_world_tri(&mut self, s: [P; 3], w: [V3; 3], shade: &mut impl FnMut(i32, i32, V3) -> Option<Rgba>) {
-        let edge = |p: P, q: P, r: P| (q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0);
-        let [a, b, c] = s;
-        let area = edge(a, b, c);
-        if area.abs() < 1e-6 {
-            return;
-        }
-        let x0 = (a.0.min(b.0).min(c.0).floor() as i32).max(0);
-        let x1 = (a.0.max(b.0).max(c.0).ceil() as i32).min(self.w as i32 - 1);
-        let y0 = (a.1.min(b.1).min(c.1).floor() as i32).max(0);
-        let y1 = (a.1.max(b.1).max(c.1).ceil() as i32).min(self.h as i32 - 1);
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                let p = (x as f32 + 0.5, y as f32 + 0.5);
-                let (l0, l1, l2) = (edge(b, c, p) / area, edge(c, a, p) / area, edge(a, b, p) / area);
-                if l0 >= 0.0 && l1 >= 0.0 && l2 >= 0.0 {
-                    let wp = w[0] * l0 + w[1] * l1 + w[2] * l2;
-                    if let Some(col) = shade(x, y, wp) {
-                        self.set(x, y, col);
-                    }
-                }
+        for_world_tri_pixel(s, w, self.w as i32, 0..self.h as i32, |x, y, p| {
+            if let Some(col) = shade(x, y, p) {
+                self.set(x, y, col);
             }
-        }
+        });
     }
 
     /// Draw a sprite with its anchor at (x, y). `flip` mirrors around the anchor.
@@ -152,5 +135,37 @@ impl Canvas {
             }
         }
         Canvas { w, h, px }
+    }
+}
+
+/// Visit pixels in a triangle using full-canvas coordinates, clipped to a row band.
+pub(crate) fn for_world_tri_pixel(
+    s: [P; 3],
+    w: [V3; 3],
+    width: i32,
+    rows: std::ops::Range<i32>,
+    mut visit: impl FnMut(i32, i32, V3),
+) {
+    let edge = |p: P, q: P, r: P| (q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0);
+    let [a, b, c] = s;
+    let area = edge(a, b, c);
+    if area.abs() < 1e-6 {
+        return;
+    }
+    let orientation = area.signum();
+    let inside = |d: f32| d * orientation >= 0.0;
+    let x0 = (a.0.min(b.0).min(c.0).floor() as i32).max(0);
+    let x1 = (a.0.max(b.0).max(c.0).ceil() as i32).min(width - 1);
+    let y0 = (a.1.min(b.1).min(c.1).floor() as i32).max(rows.start);
+    let y1 = (a.1.max(b.1).max(c.1).ceil() as i32).min(rows.end - 1);
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            let p = (x as f32 + 0.5, y as f32 + 0.5);
+            let (d0, d1, d2) = (edge(b, c, p), edge(c, a, p), edge(a, b, p));
+            if inside(d0) && inside(d1) && inside(d2) {
+                let wp = w[0] * (d0 / area) + w[1] * (d1 / area) + w[2] * (d2 / area);
+                visit(x, y, wp);
+            }
+        }
     }
 }

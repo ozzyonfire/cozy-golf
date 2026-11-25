@@ -697,7 +697,9 @@ fn cmd_bench(args: &Args) -> Result<(), String> {
     let (vw, vh) = scene.viewport();
     let mut canvas = Canvas::new(vw, vh, golf_view::palette::INK);
     let t0 = std::time::Instant::now();
-    scene.render(&world, &ui, &mut canvas); // includes building the terrain cache
+    scene.prepare_terrain(&world.hole);
+    let terrain = t0.elapsed();
+    scene.render(&world, &ui, &mut canvas);
     let first = t0.elapsed();
     let mut w = world.clone();
     // The game caches the preview until aim/club/power change, so an idle
@@ -714,6 +716,7 @@ fn cmd_bench(args: &Args) -> Result<(), String> {
     let per = t1.elapsed().as_secs_f64() * 1000.0 / n as f64;
     print_json(&serde_json::json!({
         "first_frame_ms": first.as_secs_f64() * 1000.0,
+        "terrain_build_ms": terrain.as_secs_f64() * 1000.0,
         "preview_sim_ms": sim_ms,
         "frame_ms": per,
         "budget_ms": 16.7,
