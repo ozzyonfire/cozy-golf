@@ -145,7 +145,7 @@ fn old_shot_json_without_accuracy_still_parses() {
 #[test]
 fn putter_rolls_on_the_green_while_a_driver_pops_up() {
     let mut w = meadow();
-    w.ball.pos = w.hole.on_ground(8.4, 2.6);
+    w.ball.pos = w.hole.on_ground(8.4, 2.9);
     assert_eq!(w.snapshot().surface, Surface::Green);
     let putt = Swing { club: "putter".into(), aim_deg: 0.0, power: 0.3, accuracy: 0.0 };
     let roll = w.simulate(&putt);

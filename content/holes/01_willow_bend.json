@@ -1,8 +1,8 @@
 {
   "name": "Willow Bend",
   "par": 3,
-  "tee": [2, 18],
-  "cup": [10, 4],
+  "tee": [3, 20],
+  "cup": [10, 3],
   "surface": [
     "#########RRR##",
     "#####RRRRRGRR#",
@@ -10,8 +10,8 @@
     "###RRRRRSGGGR#",
     "###RRRRFFGGGR#",
     "###RRRFFFFGSR#",
-    "##RRRRFFFFSRR#",
-    "##RRRFFFFRRRR#",
+    "##RRRRFFFSSRR#",
+    "##RRRFFFFSRRR#",
     "##RRRFFFFRRRR#",
     "##RRFFFFRRRRR#",
     "#RRRFFFFRRRRR#",
@@ -19,10 +19,12 @@
     "#RRFFFFRRRRRR#",
     "#RRFFFRRWWRRR#",
     "#RRFFFRWWWWRR#",
-    "#RTTFRWWWWWR##",
-    "#RTTRRWWWWR###",
-    "#RTTRRRWWR####",
-    "##TRR##RR#####",
+    "#RFFFRWWWWWR##",
+    "#RFFFRWWWWR###",
+    "#RRFFRRWWR####",
+    "#RRTTRRRR#####",
+    "##RTTRRR######",
+    "##RTTR########",
     "##############"
   ],
   "height": [
@@ -31,7 +33,7 @@
     "43222222333323",
     "43222222233323",
     "43222222233323",
-    "43322222233223",
+    "43322222222223",
     "43322222222223",
     "44322222222223",
     "44322222222223",
@@ -44,7 +46,9 @@
     "54443200000233",
     "53333300001333",
     "53333310013333",
-    "53333331133333",
+    "54333332233333",
+    "54333333333333",
+    "54433333333333",
     "55544433333333"
   ],
   "wind": [0.25, -0.3]
