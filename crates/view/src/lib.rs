@@ -14,6 +14,7 @@ pub mod fx;
 pub mod hud;
 pub mod palette;
 pub mod raster;
+pub mod sfx;
 mod terrain;
 
 use art::Art;
@@ -79,6 +80,7 @@ pub fn scale_range(screen_w: f32, screen_h: f32) -> (u32, u32) {
 #[derive(Clone, Debug)]
 pub struct Ui {
     pub hud: bool,
+    pub muted: bool,
     pub help: bool,
     /// Show touch hints and controls wording.
     pub touch: bool,
@@ -108,6 +110,7 @@ impl Ui {
     pub fn idle(world: &World) -> Ui {
         Ui {
             hud: true,
+            muted: false,
             help: true,
             touch: false,
             hole_no: 1,

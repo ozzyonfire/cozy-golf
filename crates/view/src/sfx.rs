@@ -1,0 +1,117 @@
+//! Pure cue mapping shared by the game and headless driver.
+
+use golf_sim::{Event, Surface};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Cue {
+    SwingWhoosh {
+        strength: f32,
+    },
+    Bounce {
+        surface: Surface,
+    },
+    Splash,
+    SandThud,
+    Brush,
+    CupRattle,
+    /// Strokes relative to par.
+    Holed {
+        score: i64,
+    },
+    MeterTick,
+    MeterLock,
+    ClubSwitch,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum UiTransition {
+    MeterStarted,
+    PowerLocked,
+    ClubChanged,
+}
+
+/// UI transitions precede physics events when both occur together.
+pub fn cues<'a>(events: &'a [Event], ui: &'a [UiTransition]) -> impl Iterator<Item = Cue> + 'a {
+    let ui = ui.iter().map(|transition| match transition {
+        UiTransition::MeterStarted => Cue::MeterTick,
+        UiTransition::PowerLocked => Cue::MeterLock,
+        UiTransition::ClubChanged => Cue::ClubSwitch,
+    });
+    let shot = events.iter().flat_map(|event| match *event {
+        Event::Swing { speed, .. } => [
+            Some(Cue::SwingWhoosh {
+                strength: (speed / 16.0).clamp(0.0, 1.0),
+            }),
+            None,
+        ],
+        Event::Bounce {
+            surface: Surface::Sand,
+            ..
+        } => [Some(Cue::SandThud), None],
+        Event::Bounce { surface, .. } => [Some(Cue::Bounce { surface }), None],
+        Event::Penalty {
+            surface: Surface::Water,
+            ..
+        } => [Some(Cue::Splash), None],
+        Event::Penalty { .. } => [Some(Cue::Brush), None],
+        Event::Holed { strokes, par } => [
+            Some(Cue::CupRattle),
+            Some(Cue::Holed {
+                score: i64::from(strokes) - i64::from(par),
+            }),
+        ],
+        Event::Rest { .. } | Event::Rejected { .. } => [None, None],
+    });
+    ui.chain(shot.flatten())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use golf_sim::V3;
+
+    #[test]
+    fn maps_ui_and_shot_cues_in_order() {
+        let events = [
+            Event::Swing {
+                club: "driver".into(),
+                speed: 8.0,
+            },
+            Event::Bounce {
+                surface: Surface::Fairway,
+                at: V3::ZERO,
+            },
+            Event::Bounce {
+                surface: Surface::Sand,
+                at: V3::ZERO,
+            },
+            Event::Penalty {
+                surface: Surface::Water,
+                at: V3::ZERO,
+                strokes: 2,
+            },
+            Event::Holed { strokes: 3, par: 4 },
+        ];
+        let ui = [
+            UiTransition::ClubChanged,
+            UiTransition::MeterStarted,
+            UiTransition::PowerLocked,
+        ];
+        assert_eq!(
+            cues(&events, &ui).collect::<Vec<_>>(),
+            [
+                Cue::ClubSwitch,
+                Cue::MeterTick,
+                Cue::MeterLock,
+                Cue::SwingWhoosh { strength: 0.5 },
+                Cue::Bounce {
+                    surface: Surface::Fairway
+                },
+                Cue::SandThud,
+                Cue::Splash,
+                Cue::CupRattle,
+                Cue::Holed { score: -1 },
+            ]
+        );
+    }
+}

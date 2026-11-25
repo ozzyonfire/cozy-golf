@@ -18,5 +18,10 @@ Keyboard: Left/Right aim, W/S distance (Shift for fine), Up/Down club, Space for
 each meter tap, Esc cancels, C recenters, +/- or the wheel zoom, R restarts the
 hole, Tab skips to the next hole.
 
+Toggle sound with M or the speaker button. The game remembers the setting.
+On Linux, native audio links against ALSA (`libasound2-dev` on Debian and Ubuntu).
+Use `cargo drive run --hole content/holes/01_willow_bend.json --shot '{"club":"driver","power":0.9}' --sfx`
+to see the shot's audio cue timeline with sim ticks.
+
 See `docs/ENGINE.md` for the engine philosophy and `CLAUDE.md` for the rules
 and the dev loop.

@@ -1,0 +1,6 @@
+audio_init
+audio_add_buffer
+audio_source_is_loaded
+audio_play_buffer
+audio_source_stop
+audio_source_delete

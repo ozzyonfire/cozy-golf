@@ -30,7 +30,34 @@
 <body>
   <canvas id="glcanvas" tabindex="1"></canvas>
   <script src="gl.js"></script>
+  <script src="audio.js"></script>
   <script>
+    const muteKey = "cozy-golf.muted";
+    miniquad_add_plugin({
+      name: "cozy_golf_preferences", version: 1,
+      register_plugin(imports) {
+        imports.env.cozy_golf_load_mute = () => {
+          try { return Number(localStorage.getItem(muteKey) === "1"); }
+          catch { return 0; }
+        };
+        imports.env.cozy_golf_save_mute = muted => {
+          try { localStorage.setItem(muteKey, muted ? "1" : "0"); }
+          catch { /* The in-game setting still applies when storage is blocked. */ }
+        };
+      }
+    });
+
+    // Touch activation can arrive on release, after quad-snd's touchstart
+    // handler has removed itself. Retry on trusted gestures when suspended.
+    const resumeAudio = () => {
+      if (audio_context && audio_context.state !== "running") {
+        audio_context.resume().catch(() => {});
+      }
+    };
+    for (const event of ["pointerup", "touchend", "keydown"]) {
+      window.addEventListener(event, resumeAudio, { capture: true, passive: true });
+    }
+
     load("golf.wasm");
     const c = document.getElementById("glcanvas");
     c.focus();

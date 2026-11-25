@@ -3,6 +3,7 @@
 
 use golf_sim::{Club, Event, Hole, Phase, Surface, Swing, V3, World, parse_clubs, score_name};
 use golf_view::{Scene, Ui, raster::Canvas};
+use golf_view::sfx::{self, Cue};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -16,7 +17,7 @@ commands:
       Parse and check all content. Compiler-style diagnostics on stderr.
 
   run --hole FILE [--seed N] [--shots FILE] [--shot JSON]... [--replay FILE]
-      [--png FILE] [--frames DIR] [--contact FILE] [--every N] [--scale N] [--trace FILE]
+      [--png FILE] [--frames DIR] [--contact FILE] [--every N] [--scale N] [--trace FILE] [--sfx]
       Play shots headlessly as fast as possible. Prints a JSON report.
       A shot is {\"club\": \"iron\", \"power\": 0.8} plus optional
       \"aim_deg\" (absolute, world space) or \"aim_offset_deg\" (relative to the cup),
@@ -24,9 +25,10 @@ commands:
       --png writes the final frame, --frames writes one PNG every N ticks
       while the ball moves, --contact tiles those frames into one sheet
       (--crop x,y,w,h zooms ×3 on a native-pixel region; also applies to --png), --trace writes one JSON snapshot per tick.
+      --sfx includes a timeline of shot audio cues at their sim ticks.
       Final-frame staging: --preview SHOT (aim arc, ring, meter notch), --toast TEXT,
       --meter '{\"cursor\":0.6}' or '{\"cursor\":0.05,\"power\":0.7}' (swing meter),
-      --hud false, --touch true (touch hints). --size WxH sets the native
+      --hud false, --muted true, --touch true (touch hints). --size WxH sets the native
       viewport (default phone portrait 293x633; desktop 480x270). --settle TICKS keeps time running after the last
       shot (frames included) so effects play out.
 
@@ -56,13 +58,14 @@ struct Args {
 impl Args {
     fn parse(raw: &[String]) -> Result<Args, String> {
         let mut flags: HashMap<String, Vec<String>> = HashMap::new();
-        let mut it = raw.iter();
+        let mut it = raw.iter().peekable();
         while let Some(a) = it.next() {
             let Some(key) = a.strip_prefix("--") else {
                 return Err(format!("unexpected argument '{a}'"));
             };
             let (key, val) = match key.split_once('=') {
                 Some((k, v)) => (k.to_string(), v.to_string()),
+                None if key == "sfx" && it.peek().is_none_or(|v| v.starts_with("--")) => (key.into(), "true".into()),
                 None => (key.to_string(), it.next().ok_or(format!("--{key} needs a value"))?.clone()),
             };
             flags.entry(key).or_default().push(val);
@@ -243,6 +246,7 @@ fn new_scene(args: &Args) -> Result<Scene, String> {
 fn ui_for(world: &World, args: &Args, club: Option<&str>) -> Ui {
     let mut ui = Ui::idle(world);
     ui.hud = args.get("hud") != Some("false");
+    ui.muted = args.get("muted") == Some("true");
     ui.help = ui.hud;
     ui.touch = args.get("touch").is_some_and(|v| v != "false");
     if let Some(c) = club.and_then(|id| world.club(id)) {
@@ -361,6 +365,24 @@ fn contact_sheet(frames: &[Canvas], crop: Option<Crop>) -> Canvas {
     sheet
 }
 
+fn record_cues(timeline: &mut Option<Vec<serde_json::Value>>, tick: u64, events: &[Event]) {
+    use serde_json::json;
+    if let Some(timeline) = timeline {
+        timeline.extend(sfx::cues(events, &[]).map(|cue| match cue {
+            Cue::SwingWhoosh { strength } => json!({ "tick": tick, "cue": "swing_whoosh", "strength": strength }),
+            Cue::Bounce { surface } => json!({ "tick": tick, "cue": "bounce", "surface": surface }),
+            Cue::Splash => json!({ "tick": tick, "cue": "splash" }),
+            Cue::SandThud => json!({ "tick": tick, "cue": "sand_thud" }),
+            Cue::Brush => json!({ "tick": tick, "cue": "brush" }),
+            Cue::CupRattle => json!({ "tick": tick, "cue": "cup_rattle" }),
+            Cue::Holed { score } => json!({ "tick": tick, "cue": "holed", "score": score }),
+            Cue::MeterTick => json!({ "tick": tick, "cue": "meter_tick" }),
+            Cue::MeterLock => json!({ "tick": tick, "cue": "meter_lock" }),
+            Cue::ClubSwitch => json!({ "tick": tick, "cue": "club_switch" }),
+        }));
+    }
+}
+
 fn cmd_run(args: &Args) -> Result<(), String> {
     let (mut world, shots) = setup(args)?;
     let scale: usize = args.num("scale", 2)?;
@@ -374,6 +396,7 @@ fn cmd_run(args: &Args) -> Result<(), String> {
     };
     let mut trace = String::new();
     let tracing = args.get("trace").is_some();
+    let mut sfx = (args.get("sfx") == Some("true")).then(Vec::new);
     let mut scene = new_scene(args)?;
     let mut club: Option<String> = None;
 
@@ -390,6 +413,7 @@ fn cmd_run(args: &Args) -> Result<(), String> {
         club = Some(spec.club.clone());
         let mut on_tick = |w: &World, ev: &[Event]| {
             scene.on_step(w, ev);
+            record_cues(&mut sfx, w.tick, ev);
             if tracing {
                 trace.push_str(&serde_json::to_string(&w.snapshot()).expect("serializable"));
                 trace.push('\n');
@@ -407,6 +431,7 @@ fn cmd_run(args: &Args) -> Result<(), String> {
     for _ in 0..settle {
         let ev = world.step(None);
         scene.on_step(&world, &ev);
+        record_cues(&mut sfx, world.tick, &ev);
         if rec.active() && world.tick % rec.every == 0 {
             let ui = ui_for(&world, args, club.as_deref());
             rec.capture(&mut scene, &world, &ui);
@@ -454,6 +479,8 @@ fn cmd_run(args: &Args) -> Result<(), String> {
         skipped_after_holed: usize,
         result: Option<String>,
         last: golf_sim::Snapshot,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        sfx: Option<Vec<serde_json::Value>>,
     }
     print_json(&Out {
         hole: &world.hole.name,
@@ -463,6 +490,7 @@ fn cmd_run(args: &Args) -> Result<(), String> {
         skipped_after_holed: skipped,
         result: (world.phase == Phase::Holed).then(|| score_name(world.strokes, world.hole.par)),
         last: world.snapshot(),
+        sfx,
     });
     Ok(())
 }

@@ -45,6 +45,7 @@ impl Circle {
 pub struct Layout {
     pub swing: Circle,
     pub club: Rect,
+    pub sound: Rect,
     /// The swing meter track (above the bottom row, full width).
     pub meter: Rect,
 }
@@ -58,7 +59,17 @@ pub fn layout(w: usize, h: usize, ui: &Ui) -> Layout {
     let swing = Circle { cx: (w - 30) as f32 + 0.5, cy: (h - 30) as f32 + 0.5, r: 22.0 };
     // Meter sits just above the SWING button (the bottom row's tallest part).
     let meter_y = (swing.cy - swing.r) as i32 - 16;
-    Layout { swing, club: Rect { x: 6, y: h - CARD_H - 6, w: cw, h: CARD_H }, meter: Rect { x: 12, y: meter_y, w: (w - 24).min(260), h: 10 } }
+    let sound = if w - 84 >= 6 + cw + 6 {
+        Rect { x: w - 84, y: h - 35, w: 26, h: 26 }
+    } else {
+        Rect { x: 6, y: meter_y - 34, w: 26, h: 26 }
+    };
+    Layout {
+        swing,
+        club: Rect { x: 6, y: h - CARD_H - 6, w: cw, h: CARD_H },
+        sound,
+        meter: Rect { x: 12, y: meter_y, w: (w - 24).min(260), h: 10 },
+    }
 }
 
 /// Rounded cream panel with a soft drop shadow.
@@ -82,6 +93,25 @@ fn arrow(c: &mut Canvas, cx: f32, cy: f32, dx: f32, dy: f32, len: f32) {
 
 fn power_color(t: f32) -> crate::Rgba {
     if t < 0.5 { mix(GRASS[4], YELLOW, t * 2.0) } else { mix(YELLOW, RED, (t - 0.5) * 2.0) }
+}
+
+fn sound_button(c: &mut Canvas, r: Rect, muted: bool) {
+    panel(c, r.x, r.y, r.w, r.h);
+    let (x, y) = (r.x + 5, r.y + 12);
+    c.rect(x, y - 2, 4, 5, INK);
+    c.rect(x + 3, y - 3, 2, 7, INK);
+    c.rect(x + 5, y - 5, 2, 11, INK);
+    if muted {
+        c.line(((x + 10) as f32, (y - 2) as f32), ((x + 14) as f32, (y + 2) as f32), RED);
+        c.line(((x + 10) as f32, (y + 2) as f32), ((x + 14) as f32, (y - 2) as f32), RED);
+    } else {
+        c.rect(x + 9, y - 1, 1, 3, INK);
+        c.rect(x + 10, y - 3, 1, 2, INK);
+        c.rect(x + 10, y + 2, 1, 2, INK);
+        c.rect(x + 12, y - 3, 1, 7, INK);
+        c.rect(x + 11, y - 4, 1, 1, INK);
+        c.rect(x + 11, y + 4, 1, 1, INK);
+    }
 }
 
 /// Round SWING button; its label follows the meter stage.
@@ -148,6 +178,7 @@ pub fn draw(c: &mut Canvas, world: &World, ui: &Ui) {
     let hole = &world.hole;
     let w = c.w as i32;
     let lay = layout(c.w, c.h, ui);
+    sound_button(c, lay.sound, ui.muted);
 
     // Hole card (top-left) and wind (top-right). Narrow screens (zoomed in)
     // get compact cards so the two never overlap.
