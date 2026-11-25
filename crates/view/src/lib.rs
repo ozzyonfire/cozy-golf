@@ -223,6 +223,13 @@ impl Scene {
         self.rig.camera().unproject(&world.hole, x, y)
     }
 
+    /// Build the terrain cache ahead of rendering, if necessary.
+    pub fn prepare_terrain(&mut self, hole: &golf_sim::Hole) {
+        if self.terrain.as_ref().is_none_or(|t| t.fingerprint != hole.fingerprint()) {
+            self.terrain = Some(terrain::Layer::build(hole));
+        }
+    }
+
     pub fn render_world(&mut self, world: &World, ui: &Ui, out: &mut Canvas) {
         let hole = &world.hole;
         debug_assert_eq!(self.viewport(), (out.w, out.h));
@@ -230,9 +237,7 @@ impl Scene {
             self.rig.snap(world);
         }
         let cam = self.fx.camera(self.rig.camera(), world.tick);
-        if self.terrain.as_ref().is_none_or(|t| t.fingerprint != hole.fingerprint()) {
-            self.terrain = Some(terrain::Layer::build(hole));
-        }
+        self.prepare_terrain(hole);
         let layer = self.terrain.as_ref().unwrap();
         layer.composite(out, &cam, world.tick);
 

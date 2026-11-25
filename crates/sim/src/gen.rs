@@ -2,6 +2,7 @@
 
 use crate::content::{Diagnostic, Hole, HoleFile};
 use crate::math::{cos, sin};
+use crate::noise::value;
 use crate::rng::Rng;
 
 #[derive(Clone, Copy, Debug)]
@@ -111,7 +112,7 @@ pub fn generate_file(seed: u64, params: Params) -> Result<HoleFile, Vec<Diagnost
             } else {
                 0.0
             };
-        1.95 + 0.9 * landing - 0.55 * approach - difficulty * 0.65
+        2.15 + 0.9 * landing - 0.55 * approach - difficulty * 0.65
             + if params.par > 3 { 0.30 } else { 0.0 }
     };
     let green_style = rng.next_u64() % 3;
@@ -195,19 +196,26 @@ pub fn generate_file(seed: u64, params: Params) -> Result<HoleFile, Vec<Diagnost
         });
 
     let phase = rng.range(0.0, std::f32::consts::TAU);
-    let grove_t = rng.range(0.23, 0.8);
-    let grove_side = if route_x(grove_t) < span * 0.5 {
-        1.0
-    } else {
-        -1.0
+    let grove_position = rng.range(0.23, 0.8);
+    let grove_offset = rng.range(0.0, 1.0);
+    let grove_rx = rng.range(1.15, 1.85);
+    let grove_ry = rng.range(2.0, 4.5);
+    let grove = |t: f32, length: f32| {
+        let center = route_x(t);
+        // The inside shoulder is wider where the fairway bends toward an edge.
+        let side = if center < span * 0.5 { 1.0 } else { -1.0 };
+        Oval {
+            x: center + side * (width(t) + grove_rx + 1.45 + grove_offset),
+            y: route_y(t),
+            rx: grove_rx,
+            ry: length,
+            skew: side * 0.15,
+        }
     };
-    let grove = Oval {
-        x: route_x(grove_t) + grove_side * rng.range(4.8, 6.1),
-        y: route_y(grove_t),
-        rx: rng.range(1.0, 2.1),
-        ry: rng.range(2.0, 4.5),
-        skew: grove_side * 0.18,
-    };
+    let first_grove_t = if long { mix(0.25, 0.45, grove_position) } else { grove_position };
+    let first_grove = grove(first_grove_t, grove_ry);
+    let second_grove = (long && h >= 38)
+        .then(|| grove(mix(0.65, 0.79, grove_position), grove_ry + 0.85));
     let tee = Oval {
         x: tee_x + mirror * rng.range(-0.25, 0.45),
         y: tee_y + rng.range(-0.15, 0.35),
@@ -245,8 +253,18 @@ pub fn generate_file(seed: u64, params: Params) -> Result<HoleFile, Vec<Diagnost
         };
         let center = mix(center, span * 0.5, fork * 0.55);
         let half_width = width(t) + 0.3 * sin(t * 16.0 + phase) + fork * 2.45;
-        let left_belt = 0.45 + 1.2 * swell(t, 0.37, 0.24);
-        let right_belt = 0.45 + 1.2 * swell(t, 0.68, 0.22);
+        // Vary each belt independently over a few rows at a time. A shallow
+        // stretch opens into meadow, while deep stretches form scalloped woods.
+        let belt = |side| {
+            let canopy = value(y * 0.13, phase, side);
+            let shoulder = value(y * 0.31, phase + 7.0, side);
+            if canopy < 0.35 && shoulder < 0.65 {
+                0.0
+            } else {
+                (0.70 * canopy + 0.30 * shoulder - 0.20) * (3.6 + span * 0.27)
+            }
+        };
+        let (left_belt, right_belt) = (belt(31), belt(32));
         let mut surfaces = String::with_capacity(w);
         let mut levels = String::with_capacity(w);
         for col in 0..w {
@@ -261,16 +279,18 @@ pub fn generate_file(seed: u64, params: Params) -> Result<HoleFile, Vec<Diagnost
             }
             let tee_dist = tee.distance(x, y);
             let pond_dist = pond.as_ref().map_or(f32::INFINITY, |p| p.distance(x, y));
-            let in_woods = col == 0
-                || col == w - 1
-                || row == 0
+            let forest_edge = x < left_belt || span - x < right_belt;
+            let copse = first_grove.distance(x, y) <= 1.0
+                || second_grove.as_ref().is_some_and(|grove| grove.distance(x, y) <= 1.0);
+            let in_woods = row == 0
                 || row == h - 1
-                || ((x <= left_belt || span - x <= right_belt || grove.distance(x, y) <= 1.0)
-                    && lateral.abs() > half_width + 0.5
+                || ((forest_edge || copse)
+                    && lateral.abs() > half_width + 1.0
                     && green_dist > 2.65
                     && tee_dist > 3.4
                     && pond_dist > 1.95
-                    && guard.distance(x, y) > 1.9);
+                    && guard.distance(x, y) > 1.9
+                    && (!long || split || landing_bunker.distance(x, y) > 1.35));
             let carry_line = t + mirror * lateral * 0.25 / (tee_y - cup_y);
             let rough_break = carries
                 .iter()
