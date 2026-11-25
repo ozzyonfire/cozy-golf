@@ -1,0 +1,121 @@
+use golf_sim::run::{Run, RunInput, RunPhase};
+use golf_sim::{Event, Round, RoundInput, Swing, World};
+use golf_view::{
+    round,
+    run::{self, Screen},
+    sfx::UiTransition,
+};
+use macroquad::prelude::*;
+
+use crate::{Game, Gesture, Ptr};
+
+impl Game {
+    pub(crate) fn active_world<'a>(round: &'a Round, run: Option<&'a Run>) -> &'a World {
+        run.map_or_else(|| round.world(), Run::world)
+    }
+
+    pub(crate) fn world(&self) -> &World {
+        Self::active_world(&self.round, self.run.as_ref())
+    }
+
+    pub(crate) fn step_play(&mut self, swing: Option<Swing>) -> Vec<Event> {
+        let events = if let Some(run) = &mut self.run {
+            run.step(swing.map(RunInput::Swing))
+        } else {
+            self.round.step(swing.map(RoundInput::Swing))
+        };
+        let world = Self::active_world(&self.round, self.run.as_ref());
+        self.scene.on_step(world, &events);
+        events
+    }
+
+    pub(crate) fn start_run(&mut self) {
+        let seed = (macroquad::miniquad::date::now() * 1_000_000.0) as u64;
+        match Run::new(seed, &self.content.clubs, self.content.run.clone()) {
+            Ok(run) => {
+                self.run = Some(run);
+                self.round_screen = None;
+                self.run_screen = Some(Screen::Start);
+                self.reset_hole();
+                self.audio.emit(&[], &[UiTransition::RoundAction]);
+            }
+            Err(diags) => {
+                for diag in diags {
+                    eprintln!("{diag}");
+                }
+            }
+        }
+    }
+
+    /// Enter the next menu once the sim has posted the score or spent the budget.
+    pub(crate) fn follow_run_phase(&mut self) -> bool {
+        let Some(run) = &self.run else { return false };
+        let screen = match run.phase() {
+            RunPhase::Offer => Screen::Offer,
+            RunPhase::AcornsSpent | RunPhase::Complete => {
+                self.audio.emit(&[], &[UiTransition::SummaryShown]);
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Err(e) = save_run_replay(run) {
+                    eprintln!("run replay could not be saved: {e}");
+                }
+                Screen::End
+            }
+            _ => return false,
+        };
+        self.gesture = Gesture::Idle;
+        self.run_screen = Some(screen);
+        true
+    }
+
+    pub(crate) fn update_run_screen(&mut self, screen: Screen) {
+        let layout = run::layout(self.canvas.w, self.canvas.h, screen);
+        let pointer = self
+            .pointer_events()
+            .into_iter()
+            .find_map(|event| match event {
+                Ptr::Down(p) => Some(self.screen.native(p)),
+                _ => None,
+            });
+        let hit = |r: golf_view::hud::Rect| pointer.is_some_and(|(x, y)| r.contains(x, y));
+        let action = || {
+            is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space) || hit(layout.action)
+        };
+        match screen {
+            Screen::Start if action() => self.run_screen = None,
+            Screen::End if action() => self.reset_round(round::Screen::Title),
+            Screen::Offer => {
+                let keys = [KeyCode::Key1, KeyCode::Key2, KeyCode::Key3];
+                let Some(index) = layout
+                    .offers
+                    .into_iter()
+                    .zip(keys)
+                    .position(|(r, key)| hit(r) || is_key_pressed(key))
+                else {
+                    return;
+                };
+                if let Some(run) = &mut self.run {
+                    let advance = run
+                        .apply(RunInput::Choose { index })
+                        .and_then(|()| run.apply(RunInput::Advance));
+                    if let Err(e) = advance {
+                        eprintln!("run could not advance: {e}");
+                        return;
+                    }
+                    self.reset_hole();
+                    self.run_screen = None;
+                }
+            }
+            _ => return,
+        }
+        self.audio.emit(&[], &[UiTransition::RoundAction]);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn save_run_replay(run: &Run) -> std::io::Result<()> {
+    let dir = crate::disk::root().join("replays");
+    std::fs::create_dir_all(&dir)?;
+    let temp = dir.join(format!(".latest-run-{}.tmp", std::process::id()));
+    std::fs::write(&temp, serde_json::to_vec_pretty(&run.replay())?)?;
+    std::fs::rename(temp, dir.join("latest-run.json"))
+}

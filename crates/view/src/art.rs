@@ -59,6 +59,10 @@ impl Art {
         self.sprites.get(name).unwrap_or_else(|| panic!("no sprite named '{name}'"))
     }
 
+    pub fn get_sprite(&self, name: &str) -> Option<&Sprite> {
+        self.sprites.get(name)
+    }
+
     pub fn names(&self) -> Vec<&str> {
         let mut n: Vec<&str> = self.sprites.keys().map(String::as_str).collect();
         n.sort();

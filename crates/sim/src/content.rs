@@ -408,6 +408,18 @@ pub struct Club {
     pub launch_deg: f32,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ClubTuning {
+    pub(crate) miss: f32,
+    pub(crate) roll: f32,
+}
+
+impl Default for ClubTuning {
+    fn default() -> Self {
+        Self { miss: 1.0, roll: 1.0 }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ClubsFile {
@@ -439,4 +451,118 @@ pub fn parse_clubs(file: &str, src: &str) -> Result<Vec<Club>, Vec<Diagnostic>> 
         }
     }
     d.finish(|| f.clubs)
+}
+
+/// An upgrade's id also identifies its icon in the sprite sheet.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Upgrade {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub reward: Reward,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Reward {
+    Club {
+        base: String,
+        speed_scale: f32,
+        miss_scale: f32,
+        roll_scale: f32,
+    },
+    Relic {
+        rule: Relic,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Relic {
+    WaterSkip,
+    SandGlide,
+    CalmWind,
+    Mulligan,
+    SoftBounce,
+    GreenGrip,
+}
+
+#[derive(Clone, Debug)]
+pub struct RunContent {
+    pub(crate) upgrades: Vec<Upgrade>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RunFile {
+    upgrades: Vec<Upgrade>,
+}
+
+impl RunContent {
+    pub fn upgrades(&self) -> &[Upgrade] {
+        &self.upgrades
+    }
+}
+
+pub const STARTER_CLUBS: [&str; 4] = ["driver", "iron", "wedge", "putter"];
+
+pub fn parse_run_content(
+    file: &str,
+    src: &str,
+    clubs: &[Club],
+) -> Result<RunContent, Vec<Diagnostic>> {
+    let mut d = Diags::new(file);
+    let data: RunFile = match serde_json::from_str(src) {
+        Ok(data) => data,
+        Err(e) => {
+            d.json(&e);
+            return Err(d.list);
+        }
+    };
+    for id in STARTER_CLUBS {
+        if !clubs.iter().any(|c| c.id == id) {
+            d.push("upgrades", format!("starter club '{id}' is missing"), Some("define it in clubs.json"));
+        }
+    }
+    if data.upgrades.len() < crate::run::HOLES + 1 {
+        d.push("upgrades", "too few upgrades to deal three new offers between every hole", Some("define at least ten upgrades"));
+    }
+    for (i, upgrade) in data.upgrades.iter().enumerate() {
+        let at = format!("upgrades[{i}]");
+        if upgrade.id.is_empty()
+            || !upgrade.id.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+            || data.upgrades[..i].iter().any(|u| u.id == upgrade.id)
+            || clubs.iter().any(|c| c.id == upgrade.id)
+        {
+            d.push(&at, format!("invalid or duplicate upgrade id '{}'", upgrade.id), Some("use a unique lowercase sprite id with digits or underscores"));
+        }
+        if upgrade.name.trim().is_empty() || upgrade.name.chars().count() > 16
+            || upgrade.description.trim().is_empty() || upgrade.description.chars().count() > 34
+        {
+            d.push(&at, "invalid card copy", Some("use a name of 1–16 characters and a description of 1–34 characters"));
+        }
+        match &upgrade.reward {
+            Reward::Club { base, speed_scale, miss_scale, roll_scale } => {
+                if !STARTER_CLUBS.contains(&base.as_str()) {
+                    d.push(&at, format!("unknown starter club '{base}'"), Some("choose driver, iron, wedge or putter"));
+                }
+                for (label, scale, min, max) in [
+                    ("speed_scale", speed_scale, 0.5, 1.5),
+                    ("miss_scale", miss_scale, 0.1, 2.0),
+                    ("roll_scale", roll_scale, 0.5, 2.0),
+                ] {
+                    if !(min..=max).contains(scale) {
+                        d.push(&at, format!("{label} out of range"), Some(&format!("use {min}..={max}")));
+                    }
+                }
+            }
+            Reward::Relic { rule } => {
+                if data.upgrades[..i].iter().any(|u| matches!(u.reward, Reward::Relic { rule: other } if other == *rule)) {
+                    d.push(&at, "duplicate relic rule", Some("use each passive rule only once"));
+                }
+            }
+        }
+    }
+    d.finish(|| RunContent { upgrades: data.upgrades })
 }

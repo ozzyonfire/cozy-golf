@@ -1,0 +1,14 @@
+{
+  "upgrades": [
+    {"id":"long_driver","name":"Long Driver","description":"More carry, wider misses","reward":{"type":"club","base":"driver","speed_scale":1.15,"miss_scale":1.35,"roll_scale":1.0}},
+    {"id":"steady_iron","name":"Steady Iron","description":"Tighter aim and less curve","reward":{"type":"club","base":"iron","speed_scale":1.0,"miss_scale":0.45,"roll_scale":1.0}},
+    {"id":"spin_wedge","name":"Spin Wedge","description":"Grips the turf on landing","reward":{"type":"club","base":"wedge","speed_scale":1.0,"miss_scale":1.0,"roll_scale":1.7}},
+    {"id":"bank_putter","name":"Bank Putter","description":"Extra reach for long putts","reward":{"type":"club","base":"putter","speed_scale":1.2,"miss_scale":1.0,"roll_scale":1.0}},
+    {"id":"skipping_stone","name":"Skipping Stone","description":"Skip one water landing per hole","reward":{"type":"relic","rule":"water_skip"}},
+    {"id":"sand_dollar","name":"Sand Dollar","description":"Glide farther through sand","reward":{"type":"relic","rule":"sand_glide"}},
+    {"id":"wind_ribbon","name":"Wind Ribbon","description":"Halves the effect of wind","reward":{"type":"relic","rule":"calm_wind"}},
+    {"id":"four_leaf","name":"Four Leaf","description":"One free hazard retry per hole","reward":{"type":"relic","rule":"mulligan"}},
+    {"id":"dewdrop","name":"Dewdrop","description":"A softer first bounce on turf","reward":{"type":"relic","rule":"soft_bounce"}},
+    {"id":"moss_marble","name":"Moss Marble","description":"Putts roll slower on the green","reward":{"type":"relic","rule":"green_grip"}}
+  ]
+}

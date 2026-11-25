@@ -1,7 +1,7 @@
 //! The deterministic world: `step(input) -> events`, one fixed 60 Hz tick at a time.
 //! Same hole + clubs + seed + inputs ⇒ same result, on every platform.
 
-use crate::content::{Club, Hole, Surface};
+use crate::content::{Club, ClubTuning, Hole, Relic, Surface};
 use crate::math::{self, V3};
 use crate::rng::{Rng, hash_str};
 use serde::{Deserialize, Serialize};
@@ -66,6 +66,7 @@ pub struct Ball {
 pub enum Event {
     Swing { club: String, speed: f32 },
     Rejected { reason: String },
+    Relic { rule: Relic, at: V3 },
     Bounce { surface: Surface, at: V3 },
     Penalty { surface: Surface, at: V3, strokes: u32 },
     Rest { at: V3, surface: Surface },
@@ -86,6 +87,12 @@ pub struct World {
     pub last_rest: V3,
     /// Sideways acceleration of the current shot (from a mis-hit).
     pub curve: f32,
+    tuning: Vec<(String, ClubTuning)>,
+    relics: Vec<Relic>,
+    water_skip_used: bool,
+    mulligan_used: bool,
+    soft_bounce_used: bool,
+    roll_scale: f32,
 }
 
 /// Machine-readable view of the state, for the driver / tests / agents.
@@ -120,7 +127,7 @@ impl ShotSim {
     /// stopping point for putts, the splash point for hazards, the cup if holed.
     pub fn contact(&self) -> Option<V3> {
         self.events.iter().find_map(|e| match e {
-            Event::Bounce { at, .. } | Event::Penalty { at, .. } | Event::Rest { at, .. } => Some(*at),
+            Event::Bounce { at, .. } | Event::Penalty { at, .. } | Event::Rest { at, .. } | Event::Relic { at, .. } => Some(*at),
             Event::Holed { .. } => Some(self.end.hole.cup),
             _ => None,
         })
@@ -148,7 +155,35 @@ impl World {
             shot_ticks: 0,
             last_rest: tee,
             curve: 0.0,
+            tuning: Vec::new(),
+            relics: Vec::new(),
+            water_skip_used: false,
+            mulligan_used: false,
+            soft_bounce_used: false,
+            roll_scale: 1.0,
         }
+    }
+
+    pub(crate) fn with_upgrades(
+        mut self,
+        tuning: Vec<(String, ClubTuning)>,
+        relics: Vec<Relic>,
+    ) -> Self {
+        if relics.contains(&Relic::CalmWind) {
+            self.wind = self.wind * 0.5;
+        }
+        self.tuning = tuning;
+        self.relics = relics;
+        self
+    }
+
+    pub fn relic_available(&self, rule: Relic) -> bool {
+        self.relics.contains(&rule)
+            && match rule {
+                Relic::WaterSkip => !self.water_skip_used,
+                Relic::Mulligan => !self.mulligan_used,
+                _ => true,
+            }
     }
 
     pub fn club(&self, id: &str) -> Option<&Club> {
@@ -243,6 +278,10 @@ impl World {
             ev.push(Event::Rejected { reason: "power, aim_deg and accuracy must be finite".into() });
             return;
         }
+        let tuning = self.tuning.iter().find(|(id, _)| *id == club.id)
+            .map_or_else(ClubTuning::default, |(_, tuning)| *tuning);
+        self.roll_scale = tuning.roll;
+        self.soft_bounce_used = false;
         let miss = s.accuracy.clamp(-1.0, 1.0);
         let is_putter = club.launch_deg == 0.0;
         let tight_lie = !is_putter
@@ -253,8 +292,8 @@ impl World {
         let speed = club.speed * lie_speed * s.power.clamp(0.0, 1.0) * (1.0 - MISS_SPEED_LOSS * miss.abs());
         // Positive angles turn clockwise on screen (+x toward +y), i.e. right of the line.
         let aim_error = if is_putter { MISS_AIM_DEG * 0.5 } else { MISS_AIM_DEG };
-        let (a, th) = (math::rad(s.aim_deg + miss * aim_error), math::rad(loft));
-        self.curve = miss * MISS_CURVE;
+        let (a, th) = (math::rad(s.aim_deg + miss * aim_error * tuning.miss), math::rad(loft));
+        self.curve = miss * MISS_CURVE * tuning.miss;
         let horiz = speed * math::cos(th);
         self.ball.vel = V3::new(math::cos(a) * horiz, math::sin(a) * horiz, speed * math::sin(th));
         self.ball.airborne = self.ball.vel.z > 0.0;
@@ -289,6 +328,12 @@ impl World {
         p.z = ground;
         self.ball.pos = p;
         let surface = self.hole.surface_at(p.x, p.y);
+        if surface == Surface::Water && self.relic_available(Relic::WaterSkip) {
+            self.water_skip_used = true;
+            self.ball.vel = V3::new(v.x * 0.84, v.y * 0.84, (v.z.abs() * 0.45).max(3.2));
+            ev.push(Event::Relic { rule: Relic::WaterSkip, at: p });
+            return;
+        }
         if surface.params().hazard {
             return self.penalty(surface, p, ev);
         }
@@ -300,7 +345,17 @@ impl World {
         if vn < 0.0 {
             let sp = surface.params();
             let normal_part = n * vn;
-            v = (v - normal_part) * sp.bounce_keep - normal_part * sp.restitution;
+            let mut keep = sp.bounce_keep / self.roll_scale.max(1.0);
+            let mut restitution = sp.restitution;
+            if !self.soft_bounce_used
+                && surface != Surface::Sand
+                && self.relic_available(Relic::SoftBounce)
+            {
+                keep *= 0.55;
+                restitution *= 0.55;
+                self.soft_bounce_used = true;
+            }
+            v = (v - normal_part) * keep - normal_part * restitution;
         }
         ev.push(Event::Bounce { surface, at: p });
         if v.dot(n) < MIN_BOUNCE {
@@ -313,7 +368,7 @@ impl World {
     fn roll(&mut self, ev: &mut Vec<Event>) {
         let p = self.ball.pos;
         let (_, gx, gy) = self.hole.ground_grad(p.x, p.y);
-        let friction = self.hole.surface_at(p.x, p.y).params().roll_friction;
+        let friction = self.friction(self.hole.surface_at(p.x, p.y));
 
         let mut vx = self.ball.vel.x - GRAVITY * ROLL_SLOPE * gx * DT;
         let mut vy = self.ball.vel.y - GRAVITY * ROLL_SLOPE * gy * DT;
@@ -341,9 +396,18 @@ impl World {
         }
         let (_, gx, gy) = self.hole.ground_grad(np.x, np.y);
         let slope_pull = GRAVITY * ROLL_SLOPE * math::sqrt(gx * gx + gy * gy);
-        if speed < REST_SPEED && slope_pull < surface.params().roll_friction {
+        if speed < REST_SPEED && slope_pull < self.friction(surface) {
             self.rest(ev);
         }
+    }
+
+    fn friction(&self, surface: Surface) -> f32 {
+        let scale = match surface {
+            Surface::Sand if self.relic_available(Relic::SandGlide) => 0.55,
+            Surface::Green if self.relic_available(Relic::GreenGrip) => 1.45,
+            _ => 1.0,
+        };
+        surface.params().roll_friction * self.roll_scale * scale
     }
 
     fn rest(&mut self, ev: &mut Vec<Event>) {
@@ -356,10 +420,16 @@ impl World {
     }
 
     fn penalty(&mut self, surface: Surface, at: V3, ev: &mut Vec<Event>) {
-        self.strokes += 1;
         self.ball = Ball { pos: self.last_rest, vel: V3::ZERO, airborne: false };
         self.phase = Phase::Aiming;
-        ev.push(Event::Penalty { surface, at, strokes: self.strokes });
+        if self.relic_available(Relic::Mulligan) {
+            self.mulligan_used = true;
+            self.strokes -= 1;
+            ev.push(Event::Relic { rule: Relic::Mulligan, at });
+        } else {
+            self.strokes += 1;
+            ev.push(Event::Penalty { surface, at, strokes: self.strokes });
+        }
     }
 
     fn holed(&mut self, ev: &mut Vec<Event>) {
@@ -381,5 +451,102 @@ pub fn score_name(strokes: u32, par: u32) -> String {
         1 => "Bogey".into(),
         2 => "Double bogey".into(),
         n => format!("+{n}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(row: &str, wind: [f32; 2], relics: Vec<Relic>) -> World {
+        let tee = row.find('T').unwrap();
+        let cup = row.find('G').unwrap();
+        let zeroes = "0".repeat(row.len());
+        let data = serde_json::json!({
+            "name": "Relic practice", "par": 3, "tee": [tee, 1], "cup": [cup, 1],
+            "surface": [row, row, row], "height": [&zeroes, &zeroes, &zeroes], "wind": wind,
+        });
+        let hole = Hole::parse("practice.json", &data.to_string()).unwrap();
+        let clubs = crate::parse_clubs("clubs.json", include_str!("../../../content/clubs.json")).unwrap();
+        World::new(hole, clubs, 1).with_upgrades(Vec::new(), relics)
+    }
+
+    fn shot(club: &str, power: f32) -> Swing {
+        Swing { club: club.into(), aim_deg: 0.0, power, accuracy: 0.0 }
+    }
+
+    #[test]
+    fn skipping_stone_carries_over_water_once() {
+        let ordinary = fixture("FTFWFFFFFFFFG", [0.0, 0.0], vec![]);
+        let upgraded = fixture("FTFWFFFFFFFFG", [0.0, 0.0], vec![Relic::WaterSkip]);
+        let swing = shot("driver", 0.44);
+        let baseline = ordinary.simulate(&swing);
+        assert!(matches!(baseline.events.last(), Some(Event::Penalty { surface: Surface::Water, .. })));
+        let skipped = upgraded.simulate(&swing);
+        assert!(skipped.events.iter().any(|e| matches!(e, Event::Relic { rule: Relic::WaterSkip, .. })));
+        assert_eq!(skipped.end.strokes, 1);
+        assert!(skipped.end.ball.pos.x > 4.0);
+        assert!(!skipped.end.relic_available(Relic::WaterSkip));
+        let mut used = skipped.end;
+        used.ball.pos = used.hole.tee;
+        assert!(matches!(used.simulate(&swing).events.last(), Some(Event::Penalty { surface: Surface::Water, .. })));
+    }
+
+    #[test]
+    fn sand_dollar_increases_sand_roll() {
+        let row = "FTSSSSSSSSSSG";
+        let swing = shot("putter", 0.85);
+        let baseline = fixture(row, [0.0, 0.0], vec![]).simulate(&swing);
+        let gliding = fixture(row, [0.0, 0.0], vec![Relic::SandGlide]).simulate(&swing);
+        assert_eq!(baseline.end.snapshot().surface, Surface::Sand);
+        assert!(gliding.end.ball.pos.x > baseline.end.ball.pos.x + 0.1);
+    }
+
+    #[test]
+    fn wind_ribbon_reduces_lateral_drift() {
+        let row = "FTFFFFFFFFFFFFFFFFFFFFG";
+        let swing = shot("driver", 0.68);
+        let baseline = fixture(row, [0.0, 1.4], vec![]).simulate(&swing);
+        let calm = fixture(row, [0.0, 1.4], vec![Relic::CalmWind]).simulate(&swing);
+        assert_eq!(calm.end.wind.y, baseline.end.wind.y * 0.5);
+        assert!(calm.contact().unwrap().y < baseline.contact().unwrap().y);
+    }
+
+    #[test]
+    fn four_leaf_refunds_the_first_hazard_shot() {
+        let row = "FT#FFFFFFFFFG";
+        let swing = shot("putter", 1.0);
+        let baseline = fixture(row, [0.0, 0.0], vec![]).simulate(&swing);
+        let retried = fixture(row, [0.0, 0.0], vec![Relic::Mulligan]).simulate(&swing);
+        assert_eq!(baseline.end.strokes, 2);
+        assert_eq!(retried.end.strokes, 0);
+        assert_eq!(retried.end.ball.pos, retried.end.hole.tee);
+        assert!(matches!(retried.events.last(), Some(Event::Relic { rule: Relic::Mulligan, .. })));
+        assert_eq!(retried.end.simulate(&swing).end.strokes, 2);
+    }
+
+    #[test]
+    fn dewdrop_stops_a_lofted_ball_sooner() {
+        let row = "FTFFFFFFFFFFFFFFFFFFFFG";
+        let swing = shot("iron", 0.75);
+        let baseline = fixture(row, [0.0, 0.0], vec![]).simulate(&swing);
+        let soft = fixture(row, [0.0, 0.0], vec![Relic::SoftBounce]).simulate(&swing);
+        assert_eq!(soft.contact(), baseline.contact());
+        assert!(soft.end.ball.pos.x < baseline.end.ball.pos.x - 0.1, "baseline {:?} soft {:?}", baseline.events, soft.events);
+    }
+
+    #[test]
+    fn moss_marble_grips_the_green() {
+        let row = "FTFGGGGGGGGGG";
+        let make_world = |relics| {
+            let mut world = fixture(row, [0.0, 0.0], relics);
+            world.ball.pos = world.hole.on_ground(5.5, 1.5);
+            world
+        };
+        let swing = shot("putter", 0.85);
+        let baseline = make_world(vec![]).simulate(&swing);
+        let grip = make_world(vec![Relic::GreenGrip]).simulate(&swing);
+        assert_eq!(baseline.end.snapshot().surface, Surface::Green);
+        assert!(grip.end.ball.pos.x < baseline.end.ball.pos.x - 0.1);
     }
 }

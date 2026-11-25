@@ -28,6 +28,7 @@ pub struct Ui<'a> {
 
 pub struct Layout {
     pub action: Rect,
+    pub play_run: Option<Rect>,
     pub previous: Option<Rect>,
     pub next: Option<Rect>,
     pub sound: Rect,
@@ -49,7 +50,9 @@ pub fn layout(w: usize, h: usize, ui: &Ui<'_>) -> Layout {
     let first = page * capacity;
     let end = (first + capacity).min(ui.scores.len());
     let paged = table && ui.scores.len() > capacity;
+    let compact_title = ui.screen == Screen::Title && h < 155;
     let card_h = match ui.screen {
+        Screen::Title if compact_title => 76,
         Screen::Title => 98,
         Screen::Intro => 89,
         Screen::Holed => 0,
@@ -57,26 +60,37 @@ pub fn layout(w: usize, h: usize, ui: &Ui<'_>) -> Layout {
             45 + (end - first) as i32 * row_h + footer + if paged { 23 } else { 0 }
         }
     };
+    let buttons_side_by_side = compact_title || (ui.screen == Screen::Title && h < 225 && w >= 330);
     let card = Rect {
         x: (w - card_w) / 2,
         y: if ui.screen == Screen::Title {
-            h * 2 / 5 - card_h / 2
+            let bottom = if buttons_side_by_side { 45 } else { 80 };
+            (h * 2 / 5 - card_h / 2).min(h - bottom - card_h).max(2)
         } else {
             (h - card_h - 49) / 2
         },
         w: card_w,
         h: card_h,
     };
-    let action_w = (card.w - 12).min(154);
+    let action_w = if buttons_side_by_side {
+        ((w - 24) / 2).min(154)
+    } else {
+        (card.w - 12).min(154)
+    };
     let action = Rect {
-        x: (w - action_w) / 2,
+        x: if buttons_side_by_side {
+            w / 2 - action_w - 4
+        } else {
+            (w - action_w) / 2
+        },
         y: match ui.screen {
-            Screen::Title => (h * 4 / 5 - 16).max(card.y + card.h + 8),
+            Screen::Title if buttons_side_by_side => card.y + card.h + 7,
+            Screen::Title => (h * 3 / 4 - 34).max(card.y + card.h + 6).min(h - 74),
             Screen::Holed => h - 52,
             _ => card.y + card.h + 10,
         },
         w: action_w,
-        h: 33,
+        h: if compact_title { 27 } else { 33 },
     };
     let page_y = card.y + 43 + (end - first) as i32 * row_h;
     let previous = (paged && first > 0).then_some(Rect {
@@ -93,6 +107,17 @@ pub fn layout(w: usize, h: usize, ui: &Ui<'_>) -> Layout {
     });
     Layout {
         action,
+        play_run: (ui.screen == Screen::Title).then_some(if buttons_side_by_side {
+            Rect {
+                x: w / 2 + 4,
+                ..action
+            }
+        } else {
+            Rect {
+                y: action.y + 39,
+                ..action
+            }
+        }),
         previous,
         next,
         sound: Rect {
@@ -112,7 +137,7 @@ pub fn layout(w: usize, h: usize, ui: &Ui<'_>) -> Layout {
     }
 }
 
-fn centered(c: &mut Canvas, r: Rect, y: i32, label: &str, color: Rgba, scale: i32) {
+pub(crate) fn centered(c: &mut Canvas, r: Rect, y: i32, label: &str, color: Rgba, scale: i32) {
     let x = r.x + (r.w - font::width(label, scale)) / 2;
     font::draw(c, x, y, label, color, scale);
 }
@@ -121,7 +146,7 @@ fn text_scale(label: &str, w: i32) -> i32 {
     if font::width(label, 2) <= w { 2 } else { 1 }
 }
 
-fn action(c: &mut Canvas, r: Rect, label: &str) {
+pub(crate) fn action(c: &mut Canvas, r: Rect, label: &str) {
     c.rect(r.x + 2, r.y + 3, r.w, r.h, SHADOW);
     c.rect(r.x, r.y, r.w, r.h, INK);
     c.rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, GRASS[1]);
@@ -168,10 +193,18 @@ fn title(c: &mut Canvas, r: Rect, ui: &Ui<'_>) {
     c.rect(x, r.y + 10, 9, 5, RED);
     c.rect(x + 9, r.y + 11, 2, 3, RED);
     c.set(x - 4, r.y + 26, WHITE);
-    let scale = ((r.w - 12) / font::width("COZY GOLF", 1)).clamp(1, 4);
-    centered(c, r, r.y + 38 + scale, "COZY GOLF", CREAM_DARK, scale);
-    centered(c, r, r.y + 38, "COZY GOLF", GRASS[0], scale);
-    c.rect(r.x + 11, r.y + 68, r.w - 22, 1, CREAM_DARK);
+    let compact = r.h < 90;
+    let scale = ((r.w - 12) / font::width("COZY GOLF", 1)).clamp(1, if compact { 3 } else { 4 });
+    let heading_y = r.y + if compact { 33 } else { 38 };
+    centered(c, r, heading_y + scale, "COZY GOLF", CREAM_DARK, scale);
+    centered(c, r, heading_y, "COZY GOLF", GRASS[0], scale);
+    c.rect(
+        r.x + 11,
+        r.y + if compact { 53 } else { 68 },
+        r.w - 22,
+        1,
+        CREAM_DARK,
+    );
     let par: u64 = ui.scores.iter().map(|s| u64::from(s.par)).sum();
     let holes = if ui.scores.len() == 1 {
         "HOLE"
@@ -182,7 +215,7 @@ fn title(c: &mut Canvas, r: Rect, ui: &Ui<'_>) {
     centered(
         c,
         r,
-        r.y + 77,
+        r.y + if compact { 61 } else { 77 },
         &details,
         GRASS[1],
         text_scale(&details, r.w - 22),
@@ -387,12 +420,15 @@ pub(crate) fn draw(c: &mut Canvas, world: &World, ui: &Ui<'_>) {
         }
     }
     let label = match ui.screen {
-        Screen::Title => "PLAY",
+        Screen::Title => "PLAY COURSE",
         Screen::Intro => "TEE OFF",
         Screen::Holed => "CONTINUE",
         Screen::Scorecard => "NEXT HOLE",
         Screen::Summary => "BACK TO TITLE",
     };
     action(c, lay.action, label);
+    if let Some(button) = lay.play_run {
+        action(c, button, "PLAY RUN");
+    }
     crate::hud::sound_button(c, lay.sound, ui.muted);
 }

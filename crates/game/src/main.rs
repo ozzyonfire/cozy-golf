@@ -3,7 +3,7 @@
 //! all drawing in golf-view, so what the driver screenshots is what you see.
 
 use golf_sim::meter::{Meter, Outcome};
-use golf_sim::{Club, DT, Event, Hole, PathPoint, Phase, Round, RoundInput, Swing, V3, parse_clubs};
+use golf_sim::{Club, DT, Event, Hole, PathPoint, Phase, Round, Swing, V3, parse_clubs};
 use golf_view::{self as view, Scene, Ui, hud, raster::Canvas, round::Screen as RoundScreen};
 use golf_view::sfx::UiTransition;
 use macroquad::prelude::*;
@@ -12,6 +12,7 @@ use std::collections::HashMap;
 mod audio;
 mod records;
 mod round_flow;
+mod run_flow;
 
 mod embedded {
     include!(concat!(env!("OUT_DIR"), "/content.rs"));
@@ -47,11 +48,13 @@ fn window_conf() -> Conf {
 struct Content {
     holes: Vec<(String, Hole)>,
     clubs: Vec<Club>,
+    run: golf_sim::content::RunContent,
 }
 
-fn parse_content(holes: &[(String, String)], clubs: &str) -> Result<Content, String> {
+fn parse_content(holes: &[(String, String)], clubs: &str, run: &str) -> Result<Content, String> {
     let join = |d: Vec<golf_sim::Diagnostic>| d.iter().map(|d| d.to_string()).collect::<Vec<_>>().join("\n");
     let clubs = parse_clubs("clubs.json", clubs).map_err(join)?;
+    let run = golf_sim::content::parse_run_content("run.json", run, &clubs).map_err(join)?;
     let holes = holes
         .iter()
         .map(|(name, src)| Hole::parse(name, src).map(|h| (name.clone(), h)).map_err(join))
@@ -59,12 +62,12 @@ fn parse_content(holes: &[(String, String)], clubs: &str) -> Result<Content, Str
     if holes.is_empty() {
         return Err("no holes in content/holes".into());
     }
-    Ok(Content { holes, clubs })
+    Ok(Content { holes, clubs, run })
 }
 
 fn embedded_content() -> Result<Content, String> {
     let holes: Vec<_> = embedded::HOLES.iter().map(|(n, s)| (n.to_string(), s.to_string())).collect();
-    parse_content(&holes, embedded::CLUBS)
+    parse_content(&holes, embedded::CLUBS, include_str!("../../../content/run.json"))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -90,7 +93,8 @@ mod disk {
             holes.push((p.file_name().unwrap().to_string_lossy().into_owned(), src));
         }
         let clubs = std::fs::read_to_string(root().join("content/clubs.json")).map_err(|e| e.to_string())?;
-        super::parse_content(&holes, &clubs)
+        let run = std::fs::read_to_string(root().join("content/run.json")).map_err(|e| e.to_string())?;
+        super::parse_content(&holes, &clubs, &run)
     }
 }
 
@@ -149,6 +153,8 @@ struct Game {
     audio: audio::Audio,
     content: Content,
     round: Round,
+    run: Option<golf_sim::run::Run>,
+    run_screen: Option<view::run::Screen>,
     round_screen: Option<RoundScreen>,
     score_page: usize,
     holed_left: f32,
@@ -192,6 +198,8 @@ impl Game {
             scene: Scene::new(),
             content,
             round,
+            run: None,
+            run_screen: None,
             round_screen: Some(RoundScreen::Title),
             score_page: 0,
             holed_left: 0.0,
@@ -235,13 +243,13 @@ impl Game {
 
     /// Aim at the cup, as far as the cup (the club's reach caps it).
     fn reset_target(&mut self) {
-        let world = self.round.world();
+        let world = Self::active_world(&self.round, self.run.as_ref());
         self.aim_deg = world.aim_to_cup_deg();
         self.want_dist = world.ball.pos.dist_xy(world.hole.cup);
     }
 
     fn club(&self) -> &Club {
-        &self.content.clubs[self.club_idx]
+        &self.world().clubs[self.club_idx]
     }
 
     fn toast(&mut self, msg: impl Into<String>) {
@@ -268,18 +276,22 @@ impl Game {
                 }
             }
         }
+        if let Some(screen) = self.run_screen {
+            self.update_run_screen(screen);
+            return;
+        }
         if let Some(screen) = self.round_screen {
             self.update_round_screen(screen, dt);
             return;
         }
-        if is_key_pressed(KeyCode::R) {
+        if self.run.is_none() && is_key_pressed(KeyCode::R) {
             self.reset_round(RoundScreen::Intro);
             return;
         }
 
-        let n_clubs = self.content.clubs.len();
+        let n_clubs = self.world().clubs.len();
 
-        if self.round.world().phase == Phase::Aiming && self.meter.is_none() {
+        if self.world().phase == Phase::Aiming && self.meter.is_none() {
             let fine = if is_key_down(KeyCode::LeftShift) { 0.2 } else { 1.0 };
             if is_key_down(KeyCode::Left) || is_key_down(KeyCode::A) {
                 self.aim_deg -= AIM_DEG_PER_SEC * dt * fine;
@@ -332,15 +344,18 @@ impl Game {
         self.acc += dt;
         let mut steps = 0;
         while self.acc >= DT && steps < MAX_STEPS_PER_FRAME {
-            let input = self.pending.take().map(RoundInput::Swing);
-            let events = self.round.step(input);
-            self.scene.on_step(self.round.world(), &events);
+            let input = self.pending.take();
+            let events = self.step_play(input);
             self.audio.emit(&events, &[]);
             for e in events {
                 self.on_event(e);
             }
             self.acc -= DT;
             steps += 1;
+            if self.follow_run_phase() {
+                self.acc = 0.0;
+                break;
+            }
         }
         if steps == MAX_STEPS_PER_FRAME {
             self.acc = 0.0;
@@ -364,7 +379,7 @@ impl Game {
     /// SWING button / Space / any tap while the meter runs: start the meter,
     /// set power, then set accuracy (three taps).
     fn meter_press(&mut self) {
-        if self.round.world().phase != Phase::Aiming || self.pending.is_some() {
+        if self.world().phase != Phase::Aiming || self.pending.is_some() {
             return;
         }
         match &mut self.meter {
@@ -431,7 +446,7 @@ impl Game {
                 _ => {}
             }
         }
-        if self.round_screen.is_none() {
+        if self.round_screen.is_none() && self.run_screen.is_none() {
             self.pinch(&mut out);
         }
         if !self.touch_mode {
@@ -484,14 +499,14 @@ impl Game {
     }
 
     fn layout(&self) -> hud::Layout {
-        let mut ui = Ui::idle(self.round.world());
+        let mut ui = Ui::idle(self.world());
         ui.club = self.club().name.clone();
         hud::layout(self.canvas.w, self.canvas.h, &ui)
     }
 
     fn on_pointer(&mut self, ev: Ptr) {
         let lay = self.layout();
-        let aiming = self.round.world().phase == Phase::Aiming;
+        let aiming = self.world().phase == Phase::Aiming;
         match ev {
             Ptr::Down(p) => {
                 let (x, y) = self.screen.native(p);
@@ -504,7 +519,7 @@ impl Game {
                     Gesture::Button
                 } else if lay.club.contains(x, y) {
                     if aiming {
-                        self.select_club((self.club_idx + 1) % self.content.clubs.len());
+                        self.select_club((self.club_idx + 1) % self.world().clubs.len());
                     }
                     Gesture::Button
                 } else if aiming && self.near_landing(x, y) {
@@ -544,7 +559,8 @@ impl Game {
 
     fn pan(&mut self, delta: Vec2) {
         let s = self.screen.scale;
-        self.scene.rig.pan(self.round.world(), delta.x / s, delta.y / s);
+        let world = Self::active_world(&self.round, self.run.as_ref());
+        self.scene.rig.pan(world, delta.x / s, delta.y / s);
     }
 
     fn tap(&mut self, x: f32, y: f32) {
@@ -553,15 +569,15 @@ impl Game {
             self.scene.rig.recenter();
         }
         self.last_tap = now;
-        if self.round.world().phase == Phase::Aiming {
+        if self.world().phase == Phase::Aiming {
             self.target_at(x, y);
         }
     }
 
     /// Target the ground under a native screen pixel: sets aim and distance.
     fn target_at(&mut self, x: f32, y: f32) {
-        let target = self.scene.screen_to_ground(self.round.world(), x, y);
-        let d = target - self.round.world().ball.pos;
+        let target = self.scene.screen_to_ground(self.world(), x, y);
+        let d = target - self.world().ball.pos;
         if d.len_xy() > 0.3 {
             self.aim_deg = golf_sim::math::deg(golf_sim::math::atan2(d.y, d.x));
             self.want_dist = d.len_xy();
@@ -578,7 +594,7 @@ impl Game {
 
     fn on_event(&mut self, e: Event) {
         match e {
-            Event::Swing { .. } => {}
+            Event::Swing { .. } => self.preview = None,
             Event::Rejected { reason } => self.toast(reason),
             Event::Penalty { surface, .. } => {
                 self.toast(match surface {
@@ -590,22 +606,37 @@ impl Game {
             Event::Rest { surface, .. } => {
                 self.reset_target();
                 if surface == golf_sim::Surface::Green
-                    && let Some(i) = self.content.clubs.iter().position(|c| c.launch_deg == 0.0)
+                    && let Some(i) = self.world().clubs.iter().position(|c| c.launch_deg == 0.0)
                 {
                     self.club_idx = i;
                 }
             }
-            Event::Holed { strokes, .. } => self.finish_hole(strokes),
+            Event::Holed { strokes, .. } => {
+                if self.run.is_none() {
+                    self.finish_hole(strokes);
+                }
+            }
+            Event::Relic { rule, .. } => {
+                use golf_sim::content::Relic;
+                match rule {
+                    Relic::WaterSkip => self.toast("Water skip!"),
+                    Relic::Mulligan => {
+                        self.reset_target();
+                        self.toast("Free retry!");
+                    }
+                    _ => {}
+                }
+            }
             Event::Bounce { .. } => {}
         }
     }
 
     fn update_preview(&mut self) {
-        if self.round.world().phase != Phase::Aiming {
+        if self.world().phase != Phase::Aiming {
             self.preview = None;
             return;
         }
-        let w = self.round.world();
+        let w = self.world();
         let club = self.club().id.clone();
         let key = (club.clone(), self.aim_deg, self.want_dist, w.ball.pos, w.hole.fingerprint(), w.wind);
         if self.preview.as_ref().is_some_and(|p| p.key == key) {
@@ -617,13 +648,13 @@ impl Game {
     }
 
     fn ui(&self) -> Ui {
-        let p = self.preview.as_ref().filter(|_| self.round.world().phase == Phase::Aiming);
+        let p = self.preview.as_ref().filter(|_| self.world().phase == Phase::Aiming);
         Ui {
             hud: true,
             muted: self.audio.muted(),
-            help: self.round.world().strokes == 0,
+            help: self.world().strokes == 0,
             touch: self.touch_mode,
-            hole_no: self.round.index() + 1,
+            hole_no: self.run.as_ref().map_or(self.round.index(), golf_sim::run::Run::index) + 1,
             club: self.club().name.clone(),
             aim_deg: self.aim_deg,
             target_power: p.map_or(0.0, |p| p.power),
@@ -653,22 +684,29 @@ impl Game {
         let s = scale as f32;
         self.screen = Screen { scale: s, ox: ((pw - nw as f32 * s) / 2.0).floor(), oy: ((ph - nh as f32 * s) / 2.0).floor(), dpi };
         if let Some((map, at)) = self.zoom_anchor.take() {
+            let world = Self::active_world(&self.round, self.run.as_ref());
             if !self.scene.rig.is_snapped() {
-                self.scene.rig.snap(self.round.world());
+                self.scene.rig.snap(world);
             }
             let (x, y) = self.screen.native(at);
-            self.scene.rig.put(self.round.world(), map, (x, y));
+            self.scene.rig.put(world, map, (x, y));
         }
     }
 
     fn draw(&mut self) {
-        if let Some(screen) = self.round_screen {
+        if let (Some(run), Some(screen)) = (&self.run, self.run_screen) {
+            self.scene.render_run(run, screen, &mut self.canvas);
+        } else if let Some(screen) = self.round_screen {
             let ui = Self::round_ui(&self.round, &self.records, screen, self.score_page, self.audio.muted());
             self.scene.render_round(self.round.world(), &ui, &mut self.canvas);
         } else {
             self.update_preview();
             let ui = self.ui();
-            self.scene.render(self.round.world(), &ui, &mut self.canvas);
+            if let Some(run) = &self.run {
+                self.scene.render_run_play(run, &ui, &mut self.canvas);
+            } else {
+                self.scene.render(self.round.world(), &ui, &mut self.canvas);
+            }
         }
         let (nw, nh) = (self.canvas.w, self.canvas.h);
         self.texture.update_from_bytes(nw as u32, nh as u32, &self.canvas.px);
