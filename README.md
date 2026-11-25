@@ -19,9 +19,21 @@ each meter tap, Esc cancels, C recenters, +/- or the wheel zoom, R restarts the
 hole, Tab skips to the next hole.
 
 Toggle sound with M or the speaker button. The game remembers the setting.
-On Linux, native audio links against ALSA (`libasound2-dev` on Debian and Ubuntu).
 Use `cargo drive run --hole content/holes/01_willow_bend.json --shot '{"club":"driver","power":0.9}' --sfx`
 to see the shot's audio cue timeline with sim ticks.
+
+## Builds
+
+Native Linux builds and workspace-wide tests link the game's audio backend
+against ALSA. Install `libasound2-dev` on Debian or Ubuntu, or
+`alsa-lib-devel` on Fedora. These packages provide the `libasound.so` linker
+symlink needed even when the `libasound.so.2` runtime is already installed.
+
+Run the headless tests without the ALSA development package:
+
+```sh
+cargo test -p golf-sim -p golf-view -p golf-driver
+```
 
 See `docs/ENGINE.md` for the engine philosophy and `CLAUDE.md` for the rules
 and the dev loop.
