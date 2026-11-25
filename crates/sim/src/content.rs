@@ -115,7 +115,7 @@ impl Surface {
         match self {
             Surface::Tee | Surface::Fairway => p(0.30, 0.55, 2.2),
             Surface::Rough => p(0.15, 0.35, 4.5),
-            Surface::Green => p(0.25, 0.60, 1.0),
+            Surface::Green => p(0.22, 0.46, 1.25),
             Surface::Sand => p(0.05, 0.10, 9.0),
             Surface::Water | Surface::OutOfBounds => SurfaceParams { hazard: true, ..p(0.0, 0.0, 99.0) },
         }
