@@ -37,9 +37,9 @@ pub struct Layout {
 
 pub fn layout(w: usize, h: usize, ui: &Ui<'_>) -> Layout {
     let (w, h) = (w as i32, h as i32);
-    let card_w = (w - 24).min(222);
-    let row_h = if h >= 340 { 23 } else { 19 };
     let table = matches!(ui.screen, Screen::Scorecard | Screen::Summary);
+    let card_w = (w - 24).min(if table { 242 } else { 222 });
+    let row_h = if h >= 340 { 23 } else { 19 };
     let footer = if ui.screen == Screen::Summary { 43 } else { 28 };
     let capacity = ((h - 124 - footer) / row_h).max(1) as usize;
     let pages = ui.scores.len().div_ceil(capacity);
