@@ -743,8 +743,8 @@ impl Game {
         self.dpi = screen_dpi_scale();
         let pw = (screen_width() * self.dpi).round().max(1.0) as usize;
         let ph = (screen_height() * self.dpi).round().max(1.0) as usize;
-        let display = Display::new(pw, ph, self.zoom);
-        self.zoom = display.world.scale as i32 - display.ui.scale as i32;
+        let display = Display::for_screen(pw, ph, self.zoom, Some(self.dpi));
+        self.zoom = display.zoom();
         if (display.world.w, display.world.h) != (self.world_canvas.w, self.world_canvas.h) {
             self.world_canvas = Canvas::new(display.world.w, display.world.h, view::palette::SKY[0]);
             self.world_texture = layer_texture(&self.world_canvas);

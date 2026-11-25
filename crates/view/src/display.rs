@@ -33,18 +33,43 @@ pub struct Display {
     pub ui: Layer,
 }
 
+/// The HUD never draws bigger than this many CSS (logical) pixels per native
+/// pixel. Phones sit well under it (iPhone: 6 physical px at dpi 3 = 2 CSS px);
+/// it only kicks in on big desktop / browser windows, where the default scale
+/// would otherwise blow the HUD up to 5-7× and fill the screen.
+pub const UI_MAX_CSS_SCALE: f32 = 3.0;
+
 impl Display {
+    /// Placement without a DPI cap (`dpi` = None) — what the driver's phone
+    /// presets use. `zoom` is relative to the default course scale.
     pub fn new(w: usize, h: usize, zoom: i32) -> Self {
+        Self::for_screen(w, h, zoom, None)
+    }
+
+    /// Placement for a real screen of `w`×`h` physical pixels at `dpi`
+    /// physical pixels per CSS pixel. The course keeps the default scale (plus
+    /// zoom); the HUD scale is capped at `UI_MAX_CSS_SCALE` CSS px.
+    pub fn for_screen(w: usize, h: usize, zoom: i32, dpi: Option<f32>) -> Self {
         let (pw, ph) = (w as f32, h as f32);
-        let ui_size = native_size(pw, ph);
+        let base = native_size(pw, ph).2;
+        let ui_scale = match dpi {
+            Some(dpi) => base.min(((UI_MAX_CSS_SCALE * dpi).floor() as u32).max(1)),
+            None => base,
+        };
         let (lo, hi) = scale_range(pw, ph);
-        let scale = (ui_size.2 as i32).saturating_add(zoom).clamp(lo as i32, hi as i32);
+        let scale = (base as i32).saturating_add(zoom).clamp(lo as i32, hi as i32);
         Self {
             w,
             h,
             world: Layer::centred(w, h, native_size_at(pw, ph, scale as u32)),
-            ui: Layer::centred(w, h, ui_size),
+            ui: Layer::centred(w, h, native_size_at(pw, ph, ui_scale)),
         }
+    }
+
+    /// Course zoom relative to the default scale (what `new`'s `zoom` means).
+    pub fn zoom(&self) -> i32 {
+        let base = native_size(self.w as f32, self.h as f32).2;
+        self.world.scale as i32 - base as i32
     }
 
     /// Native-sized output for existing driver screenshots and crops.
