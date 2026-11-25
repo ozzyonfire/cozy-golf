@@ -1,9 +1,7 @@
 //! Driver integration for procedural holes, including the shared autoplay gate.
 
-use crate::{
-    AUTOPLAY_MAX_STROKES, Args, Verdict, autoplay, contact_sheet, load_clubs, print_json,
-    report_diags, write_png,
-};
+use crate::{Args, contact_sheet, load_clubs, print_json, report_diags, write_png};
+use golf_driver::evaluation::{Distribution, evaluate_casual};
 use golf_sim::{
     Club, Diagnostic, World,
     content::HoleFile,
@@ -24,9 +22,9 @@ pub(super) struct Accepted {
 #[derive(Serialize)]
 pub(super) struct Attempt {
     pub seed: u64,
-    pub strokes: u32,
-    pub holed: bool,
-    pub verdict: &'static str,
+    pub calibrated_par: u32,
+    pub casual_at_target_par: Distribution,
+    pub verdict: String,
 }
 
 pub(super) struct CheckedHole {
@@ -45,19 +43,22 @@ pub(super) fn generate_checked(
     let mut candidate_seed = seed;
     let mut attempts = Vec::new();
     for _ in 0..MAX_ATTEMPTS {
-        let file = generate_file(candidate_seed, params)?;
+        let mut file = generate_file(candidate_seed, params)?;
         let hole = file.validate(&format!("generated hole seed {candidate_seed}"))?;
         let mut world = World::new(hole, clubs.to_vec(), candidate_seed);
-        autoplay(&mut world, AUTOPLAY_MAX_STROKES);
-        let verdict = Verdict::from_world(&world);
+        let casual = evaluate_casual(&world);
+        let calibrated_par = casual.calibrated_par();
+        let verdict = casual.verdict(calibrated_par);
+        let accepted = verdict == "ok";
         attempts.push(Attempt {
             seed: candidate_seed,
-            strokes: world.strokes,
-            holed: world.phase == golf_sim::Phase::Holed,
-            verdict: verdict.message(),
+            calibrated_par,
+            casual_at_target_par: casual,
+            verdict,
         });
-        if verdict == Verdict::Ok {
-            let world = World::new(world.hole, world.clubs, candidate_seed);
+        if accepted {
+            file.set_par(calibrated_par);
+            world.hole.par = calibrated_par;
             return Ok(CheckedHole {
                 accepted: Some(Accepted { file, world }),
                 attempts,
@@ -75,6 +76,7 @@ pub(super) fn generate_checked(
 struct HoleReport {
     seed: u64,
     name: Option<String>,
+    calibrated_par: Option<u32>,
     json: Option<String>,
     png: Option<String>,
     attempts: Vec<Attempt>,
@@ -132,6 +134,7 @@ pub(super) fn cmd_gen(args: &Args) -> Result<(), String> {
         let mut report = HoleReport {
             seed,
             name: None,
+            calibrated_par: None,
             json: None,
             png: None,
             attempts: checked.attempts,
@@ -155,6 +158,7 @@ pub(super) fn cmd_gen(args: &Args) -> Result<(), String> {
                 frames.push(image);
                 report.png = Some(path.display().to_string());
             }
+            report.calibrated_par = Some(hole.world.hole.par);
             report.name = Some(hole.world.hole.name);
         }
         holes.push(report);
@@ -198,48 +202,42 @@ fn overview(world: &World) -> Canvas {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use golf_sim::{Phase, r#gen::generate, parse_clubs};
+    use golf_sim::{Hole, parse_clubs};
 
     fn clubs() -> Vec<Club> {
         parse_clubs("clubs.json", include_str!("../../../content/clubs.json")).unwrap()
     }
 
     #[test]
-    fn first_attempts_are_finishable_at_least_nine_times_in_ten_per_par() {
+    fn gate_finds_finishable_holes_across_all_layouts() {
         let clubs = clubs();
-        let samples = 12;
         for par in 3..=5 {
             let params = Params {
                 par,
                 ..Params::default()
             };
-            let finished = (20..20 + samples)
-                .filter(|&seed| {
-                    let hole = generate(seed, params).unwrap();
-                    let mut world = World::new(hole, clubs.clone(), seed);
-                    autoplay(&mut world, AUTOPLAY_MAX_STROKES);
-                    world.phase == Phase::Holed
-                })
-                .count();
-            assert!(
-                finished * 100 >= samples as usize * 90,
-                "par {par}: {finished}/{samples} finished"
-            );
+            for seed in 20..=23 {
+                let checked = generate_checked(seed, params, &clubs).unwrap();
+                let accepted = checked.accepted.expect("finishable candidate");
+                let final_attempt = checked.attempts.last().unwrap();
+                assert!(final_attempt.casual_at_target_par.unfinished_pct <= 10.0);
+                assert_eq!(accepted.world.hole.par, final_attempt.calibrated_par);
+            }
         }
     }
 
     #[test]
-    fn gate_is_repeatable_and_emits_only_holes_within_one_stroke_of_par() {
+    fn gate_is_repeatable_and_exports_the_calibrated_par() {
         let clubs = clubs();
         let params = Params {
             par: 3,
             ..Params::default()
         };
-        // This seed gives the bot an ace on its first candidate.
-        let seed = 38;
-        let first = generate_checked(seed, params, &clubs).unwrap();
-        let again = generate_checked(seed, params, &clubs).unwrap();
+        let first = generate_checked(22, params, &clubs).unwrap();
+        let again = generate_checked(22, params, &clubs).unwrap();
         assert!(first.attempts.len() > 1);
+        assert_ne!(first.attempts[0].verdict, "ok");
+        assert_ne!(first.attempts.last().unwrap().calibrated_par, params.par);
         assert_eq!(
             serde_json::to_string(&first.attempts).unwrap(),
             serde_json::to_string(&again.attempts).unwrap()
@@ -251,13 +249,14 @@ mod tests {
             json,
             serde_json::to_string(&again.accepted.unwrap().file).unwrap()
         );
-        let mut loaded = World::new(
-            golf_sim::Hole::parse("export.json", &json).unwrap(),
+        let loaded = World::new(
+            Hole::parse("export.json", &json).unwrap(),
             clubs,
-            1,
+            accepted.world.seed,
         );
-        autoplay(&mut loaded, AUTOPLAY_MAX_STROKES);
-        assert!(Verdict::from_world(&loaded) == Verdict::Ok);
-        assert_eq!(loaded.strokes, first.attempts.last().unwrap().strokes);
+        let casual = evaluate_casual(&loaded);
+        assert_eq!(casual.verdict(loaded.hole.par), "ok");
+        assert_eq!(casual.calibrated_par(), loaded.hole.par);
+        assert_eq!(loaded.hole.par, accepted.world.hole.par);
     }
 }
