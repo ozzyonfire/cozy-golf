@@ -6,6 +6,7 @@ use crate::palette::mix;
 use crate::{P, Rgba};
 use golf_sim::V3;
 
+#[derive(Default)]
 pub struct Canvas {
     pub w: usize,
     pub h: usize,
@@ -22,7 +23,7 @@ impl Canvas {
 
     pub fn clear(&mut self, c: Rgba) {
         for p in self.px.as_chunks_mut::<4>().0 {
-            *p = [c.0, c.1, c.2, 255];
+            *p = [c.0, c.1, c.2, c.3];
         }
     }
 
@@ -31,19 +32,30 @@ impl Canvas {
     }
 
     pub fn get(&self, x: i32, y: i32) -> Option<Rgba> {
-        self.idx(x, y).map(|i| Rgba(self.px[i], self.px[i + 1], self.px[i + 2], 255))
+        self.idx(x, y).map(|i| Rgba(self.px[i], self.px[i + 1], self.px[i + 2], self.px[i + 3]))
     }
 
     pub fn set(&mut self, x: i32, y: i32, c: Rgba) {
         if let Some(i) = self.idx(x, y) {
-            self.px[i..i + 4].copy_from_slice(&[c.0, c.1, c.2, 255]);
+            self.px[i..i + 4].copy_from_slice(&[c.0, c.1, c.2, c.3]);
         }
     }
 
     /// Mix toward `c` by `t` (0..1).
     pub fn blend(&mut self, x: i32, y: i32, c: Rgba, t: f32) {
         if let Some(dst) = self.get(x, y) {
-            self.set(x, y, mix(dst, c, t));
+            if dst.3 == 255 {
+                self.set(x, y, mix(dst, c, t));
+            } else {
+                // Source-over into the straight-alpha UI canvas. The host and
+                // driver blend it over the opaque course when presenting it.
+                let retained = f32::from(dst.3) / 255.0 * (1.0 - t);
+                let alpha = t + retained;
+                if alpha > 0.0 {
+                    let rgb = mix(dst, c, t / alpha);
+                    self.set(x, y, Rgba(rgb.0, rgb.1, rgb.2, (alpha * 255.0).round() as u8));
+                }
+            }
         }
     }
 

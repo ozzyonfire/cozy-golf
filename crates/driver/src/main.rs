@@ -1,14 +1,16 @@
 //! golf-driver: the single deterministic entry point for tests, tools and agents.
 //! Everything prints JSON to stdout; diagnostics go to stderr.
 
+use golf_driver::search::search;
 use golf_sim::{Club, Event, Hole, Phase, Surface, Swing, V3, World, parse_clubs, score_name};
-use golf_view::{Scene, Ui, raster::Canvas};
+use golf_view::{Scene, Ui, display::Display, raster::Canvas};
 use golf_view::sfx::{self, Cue};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod autoplay;
 mod r#gen;
 mod round;
 
@@ -32,31 +34,37 @@ commands:
       Final-frame staging: --preview SHOT (aim arc, ring, meter notch), --toast TEXT,
       --meter '{\"cursor\":0.6}' or '{\"cursor\":0.05,\"power\":0.7}' (swing meter),
       --hud false, --muted true, --touch true (touch hints). --size WxH sets the native
-      viewport (default phone portrait 195x422; desktop 480x270). --settle TICKS keeps time running after the last
-      shot (frames included) so effects play out.
+      viewport (default phone portrait 195x422; desktop 480x270).
+      --screen-size WxH renders at physical size (e.g. 1170x2532). With it,
+      --zoom min|max|OFFSET changes the course scale, and --crop uses physical pixels.
+      --scale N multiplies the output (default 1 with --screen-size, otherwise 2).
+      --settle TICKS keeps time running after the last shot so effects play out.
 
-  run --screen title|intro|holed|scorecard|summary [--png FILE] [--size WxH] [--muted true]
+  run --screen title|intro|holed|scorecard|summary [--png FILE] [--size WxH | --screen-size WxH] [--zoom min|max|OFFSET] [--muted true]
       Stage a round screen with sample scores. --hole-no N sets the backdrop.
 
-  round --replay FILE [--png FILE] [--size WxH]
+  round --replay FILE [--png FILE] [--size WxH | --screen-size WxH] [--zoom min|max|OFFSET]
       Play a round replay and report per-hole scores and the total.
 
   best --hole FILE [--seed N] [--shots FILE] [--club ID] [--top N]
       Brute-force search for the best next shot (after any --shots).
 
-  bench --hole FILE [--frames N] [--size WxH]
+  bench --hole FILE [--frames N] [--size WxH | --screen-size WxH] [--zoom min|max|OFFSET]
       Time terrain build + per-frame render (sim preview included).
 
   art [--png FILE] [--scale N]
       Render every sprite on a labelled sheet (default out/art.png).
 
-  autoplay --hole FILE [--seed N] [--max-strokes N] [--out FILE]
-      A greedy bot plays the hole. Use it to sanity-check par and
-      that a hole is finishable. --out saves the replay.
+  autoplay --hole FILE [--seed N] [--skill novice|casual|good|perfect]
+      [--trials N] [--max-strokes N] [--out FILE]
+      Report seeded scores and a casual par verdict (default: 30 casual trials).
+      The default stroke cap is 10. Unfinished trials score cap + 1.
+      --out saves the first trial replay.
 
   gen --seed N [--par 4] [--count K] [--difficulty 0.5] [--size WxH]
       [--png DIR] [--json DIR]
       Generate portrait holes and reroll candidates that miss the autoplay gate.
+      --par chooses the layout. The casual median sets the exported par.
       --size is in tiles. --png writes whole-hole screenshots and a contact sheet.
 
 common:
@@ -243,18 +251,42 @@ fn write_png(path: &Path, c: &Canvas) -> Result<(), String> {
     w.write_image_data(&c.px).map_err(|e| err(&e))
 }
 
-/// Viewport from --size WxH (native pixels), default phone portrait (view::W x view::H).
-fn new_scene(args: &Args) -> Result<Scene, String> {
+fn parse_size(flag: &str, value: &str) -> Result<(usize, usize), String> {
+    match value.split_once('x').map(|(a, b)| (a.parse::<usize>(), b.parse::<usize>())) {
+        Some((Ok(w), Ok(h))) if (64..=4096).contains(&w) && (64..=4096).contains(&h) => Ok((w, h)),
+        _ => Err(format!("--{flag}: expected WxH pixels (64–4096 per side), got '{value}'")),
+    }
+}
+
+fn new_scene(args: &Args) -> Result<(Scene, Display), String> {
     let mut scene = Scene::new();
-    let (w, h) = match args.get("size") {
-        None => (golf_view::W, golf_view::H),
-        Some(v) => match v.split_once('x').map(|(a, b)| (a.parse::<usize>(), b.parse::<usize>())) {
-            Some((Ok(w), Ok(h))) if (64..=4096).contains(&w) && (64..=4096).contains(&h) => (w, h),
-            _ => return Err(format!("--size: expected WxH native pixels like 293x633, got '{v}'")),
-        },
+    let display = if let Some(size) = args.get("screen-size") {
+        if args.get("size").is_some() {
+            return Err("use either --screen-size or --size".into());
+        }
+        let (w, h) = parse_size("screen-size", size)?;
+        let zoom = match args.get("zoom") {
+            Some("min") => i32::MIN,
+            Some("max") => i32::MAX,
+            _ => args.num("zoom", 0)?,
+        };
+        Display::new(w, h, zoom)
+    } else {
+        if args.get("zoom").is_some() {
+            return Err("--zoom requires --screen-size".into());
+        }
+        let (w, h) = match args.get("size") {
+            Some(size) => parse_size("size", size)?,
+            None => (golf_view::W, golf_view::H),
+        };
+        Display::native(w, h)
     };
-    scene.set_viewport(w, h);
-    Ok(scene)
+    scene.set_display(&display);
+    Ok((scene, display))
+}
+
+fn output_scale(args: &Args) -> Result<usize, String> {
+    args.num("scale", if args.get("screen-size").is_some() { 1 } else { 2 })
 }
 
 fn ui_for(world: &World, args: &Args, club: Option<&str>) -> Ui {
@@ -269,8 +301,20 @@ fn ui_for(world: &World, args: &Args, club: Option<&str>) -> Ui {
     ui
 }
 
-fn screenshot(scene: &mut Scene, world: &World, ui: &Ui, scale: usize, path: &Path) -> Result<(), String> {
-    write_png(path, &golf_view::render(scene, world, ui).upscaled(scale))
+fn render_frame(scene: &mut Scene, display: &Display, world: &World, ui: &Ui) -> Canvas {
+    let mut course = Canvas::new(display.world.w, display.world.h, golf_view::palette::SKY[0]);
+    scene.render_world(world, ui, &mut course);
+    scene.render_ui(world, ui, display.ui);
+    display.composite(&course, scene.ui_canvas())
+}
+
+fn write_frame_png(args: &Args, path: &Path, frame: Canvas) -> Result<(), String> {
+    let scale = output_scale(args)?;
+    match parse_crop(args)? {
+        Some(crop) => write_png(path, &crop_canvas(&frame, crop)),
+        None if scale > 1 => write_png(path, &frame.upscaled(scale)),
+        None => write_png(path, &frame),
+    }
 }
 
 // ---------------------------------------------------------------- commands
@@ -312,6 +356,7 @@ struct Recorder {
     sheet: Option<Vec<Canvas>>,
     every: u64,
     scale: usize,
+    display: Display,
     n: u32,
     failure: Option<String>,
 }
@@ -322,11 +367,13 @@ impl Recorder {
     }
     fn capture(&mut self, scene: &mut Scene, world: &World, ui: &Ui) {
         self.n += 1;
-        let frame = golf_view::render(scene, world, ui);
-        if let Some(dir) = &self.dir
-            && let Err(e) = write_png(&dir.join(format!("{:04}.png", self.n)), &frame.upscaled(self.scale))
-        {
-            self.failure.get_or_insert(e);
+        let frame = render_frame(scene, &self.display, world, ui);
+        if let Some(dir) = &self.dir {
+            let scaled = (self.scale > 1).then(|| frame.upscaled(self.scale));
+            let path = dir.join(format!("{:04}.png", self.n));
+            if let Err(e) = write_png(&path, scaled.as_ref().unwrap_or(&frame)) {
+                self.failure.get_or_insert(e);
+            }
         }
         if let Some(sheet) = &mut self.sheet {
             sheet.push(frame);
@@ -409,19 +456,19 @@ fn cmd_run(args: &Args) -> Result<(), String> {
         return round::stage(args, screen);
     }
     let (mut world, shots) = setup(args)?;
-    let scale: usize = args.num("scale", 2)?;
+    let (mut scene, display) = new_scene(args)?;
     let mut rec = Recorder {
         dir: args.get("frames").map(PathBuf::from),
         sheet: args.get("contact").map(|_| Vec::new()),
         every: args.num("every", 4)?.max(1),
-        scale,
+        scale: output_scale(args)?,
+        display,
         n: 0,
         failure: None,
     };
     let mut trace = String::new();
     let tracing = args.get("trace").is_some();
     let mut sfx = (args.get("sfx") == Some("true")).then(Vec::new);
-    let mut scene = new_scene(args)?;
     let mut club: Option<String> = None;
 
     if let Some(dir) = &rec.dir {
@@ -488,10 +535,8 @@ fn cmd_run(args: &Args) -> Result<(), String> {
         if let Some(m) = args.get("meter") {
             ui.meter = Some(parse_meter(m)?);
         }
-        match parse_crop(args)? {
-            Some(r) => write_png(Path::new(f), &crop_canvas(&golf_view::render(&mut scene, &world, &ui), r))?,
-            None => screenshot(&mut scene, &world, &ui, scale, Path::new(f))?,
-        }
+        let frame = render_frame(&mut scene, &display, &world, &ui);
+        write_frame_png(args, Path::new(f), frame)?;
     }
 
     #[derive(Serialize)]
@@ -517,63 +562,6 @@ fn cmd_run(args: &Args) -> Result<(), String> {
         sfx,
     });
     Ok(())
-}
-
-#[derive(Serialize, Clone)]
-struct Candidate {
-    swing: Swing,
-    score: f32,
-    holed: bool,
-    penalty: bool,
-    rest: V3,
-    surface: Surface,
-    dist_to_cup: f32,
-}
-
-fn search(world: &World, clubs: &[String]) -> Vec<Candidate> {
-    let base = world.aim_to_cup_deg();
-    let on_green = world.hole.surface_at(world.ball.pos.x, world.ball.pos.y) == Surface::Green;
-    let mut out = Vec::new();
-    for club in clubs {
-        let putting = on_green && world.club(club).is_some_and(|c| c.launch_deg == 0.0);
-        // A short putt may take less than a tenth of the meter. Keep the
-        // broad search for full swings and give putting a finer power grid.
-        let power_divisions = if putting { 100 } else { 20 };
-        for k in -30..=30 {
-            for p in 1..=power_divisions {
-                let swing = Swing { club: club.clone(), aim_deg: base + k as f32 * 1.5, power: p as f32 / power_divisions as f32, accuracy: 0.0 };
-                let sim = world.simulate(&swing);
-                let end = &sim.end;
-                let holed = end.phase == Phase::Holed;
-                let penalty = sim.events.iter().any(|e| matches!(e, Event::Penalty { .. }));
-                let dist = end.ball.pos.dist_xy(end.hole.cup);
-                let rest = end.ball.pos;
-                let surface = end.hole.surface_at(rest.x, rest.y);
-                let score = if holed {
-                    -1.0
-                } else if penalty {
-                    1000.0 + dist
-                } else {
-                    dist + if surface == Surface::Green { 0.0 } else { 0.5 }
-                };
-                out.push(Candidate { swing, score, holed, penalty, rest, surface, dist_to_cup: dist });
-            }
-        }
-    }
-    // Among equivalent shots, choose the club suited to the lie and keep
-    // the aim close to the pin. An explicit --club still searches that club.
-    let preference = |c: &Candidate| match c.swing.club.as_str() {
-        "putter" if on_green => 0,
-        "wedge" if !on_green && world.strokes > 0 => 0,
-        "putter" => 2,
-        _ => 1,
-    };
-    out.sort_by(|a, b| {
-        a.score.total_cmp(&b.score)
-            .then_with(|| preference(a).cmp(&preference(b)))
-            .then_with(|| (a.swing.aim_deg - base).abs().total_cmp(&(b.swing.aim_deg - base).abs()))
-    });
-    out
 }
 
 fn club_ids(world: &World, only: Option<&str>) -> Vec<String> {
@@ -603,95 +591,11 @@ fn cmd_best(args: &Args) -> Result<(), String> {
     Ok(())
 }
 
-const AUTOPLAY_MAX_STROKES: u32 = 10;
-
-fn autoplay(world: &mut World, max: u32) -> Vec<(ShotSpec, V3, Surface)> {
-    let clubs = club_ids(world, None);
-    let mut played = Vec::new();
-    while world.phase != Phase::Holed && world.strokes < max {
-        let Some(best) = search(world, &clubs).into_iter().next() else { break };
-        let spec = ShotSpec::from(&best.swing);
-        play(world, &spec, &mut |_, _| {});
-        played.push((spec, world.ball.pos, world.hole.surface_at(world.ball.pos.x, world.ball.pos.y)));
-    }
-    played
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Verdict {
-    Ok,
-    TooEasy,
-    TooHard,
-    Unfinishable,
-}
-
-impl Verdict {
-    fn from_world(world: &World) -> Self {
-        match (world.phase, i64::from(world.strokes) - i64::from(world.hole.par)) {
-            (Phase::Holed, ..=-2) => Self::TooEasy,
-            (Phase::Holed, 2..) => Self::TooHard,
-            (Phase::Holed, _) => Self::Ok,
-            _ => Self::Unfinishable,
-        }
-    }
-
-    fn message(self) -> &'static str {
-        match self {
-            Self::Ok => "ok",
-            Self::TooEasy => "TOO EASY: bot beat par by 2+",
-            Self::TooHard => "TOO HARD: bot needed 2+ over par",
-            Self::Unfinishable => "UNFINISHABLE by bot: check hazards, cup placement, or club tuning",
-        }
-    }
-}
-
-fn cmd_autoplay(args: &Args) -> Result<(), String> {
-    let (mut world, _) = setup(args)?;
-    let played = autoplay(&mut world, args.num("max-strokes", AUTOPLAY_MAX_STROKES)?);
-    let holed = world.phase == Phase::Holed;
-    let replay = Replay {
-        hole: args.req("hole").unwrap_or_default().to_string(),
-        seed: world.seed,
-        shots: played.iter().map(|(s, ..)| s.clone()).collect(),
-    };
-    if let Some(f) = args.get("out") {
-        std::fs::write(f, serde_json::to_string_pretty(&replay).unwrap()).map_err(|e| format!("{f}: {e}"))?;
-    }
-
-    #[derive(Serialize)]
-    struct Step<'a> {
-        shot: &'a ShotSpec,
-        rest: V3,
-        surface: Surface,
-    }
-    #[derive(Serialize)]
-    struct Out<'a> {
-        hole: &'a str,
-        par: u32,
-        strokes: u32,
-        holed: bool,
-        result: String,
-        verdict: &'a str,
-        steps: Vec<Step<'a>>,
-    }
-    let par = world.hole.par;
-    print_json(&Out {
-        hole: &world.hole.name,
-        par,
-        strokes: world.strokes,
-        holed,
-        result: if holed { score_name(world.strokes, par) } else { "not holed".into() },
-        verdict: Verdict::from_world(&world).message(),
-        steps: played.iter().map(|(shot, rest, surface)| Step { shot, rest: *rest, surface: *surface }).collect(),
-    });
-    Ok(())
-}
-
 /// Frame-cost budget check: render N frames of the idle hole with the aim preview.
 fn cmd_bench(args: &Args) -> Result<(), String> {
     let (world, _) = setup(args)?;
     let n: u32 = args.num("frames", 300)?;
-    let mut scene = new_scene(args)?;
+    let (mut scene, display) = new_scene(args)?;
     let mut ui = ui_for(&world, args, None);
     let swing = Swing { club: world.clubs[0].id.clone(), aim_deg: world.aim_to_cup_deg(), power: 0.8, accuracy: 0.0 };
     let (vw, vh) = scene.viewport();
@@ -699,7 +603,8 @@ fn cmd_bench(args: &Args) -> Result<(), String> {
     let t0 = std::time::Instant::now();
     scene.prepare_terrain(&world.hole);
     let terrain = t0.elapsed();
-    scene.render(&world, &ui, &mut canvas);
+    scene.render_world(&world, &ui, &mut canvas);
+    scene.render_ui(&world, &ui, display.ui);
     let first = t0.elapsed();
     let mut w = world.clone();
     // The game caches the preview until aim/club/power change, so an idle
@@ -711,7 +616,8 @@ fn cmd_bench(args: &Args) -> Result<(), String> {
     for _ in 0..n {
         let ev = w.step(None);
         scene.on_step(&w, &ev);
-        scene.render(&w, &ui, &mut canvas);
+        scene.render_world(&w, &ui, &mut canvas);
+        scene.render_ui(&w, &ui, display.ui);
     }
     let per = t1.elapsed().as_secs_f64() * 1000.0 / n as f64;
     print_json(&serde_json::json!({
@@ -743,7 +649,7 @@ fn main() -> ExitCode {
         "run" => cmd_run(&args),
         "round" => round::replay(&args),
         "best" => cmd_best(&args),
-        "autoplay" => cmd_autoplay(&args),
+        "autoplay" => autoplay::run(&args),
         "gen" => r#gen::cmd_gen(&args),
         "art" => cmd_art(&args),
         "bench" => cmd_bench(&args),

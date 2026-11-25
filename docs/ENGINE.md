@@ -59,9 +59,10 @@ only feeds it `dt` and taps. Its *result* crosses the boundary as plain data
 
 ### 3. One renderer, and it's software
 
-`golf_view::Scene` draws everything into a `Canvas` of RGBA pixels: terrain,
-sprites, effects and the HUD. The Macroquad host only uploads that buffer as a
-texture and scales it up by a whole number.
+`golf_view::Scene` draws terrain, sprites and effects into the world canvas
+and draws the HUD and round screens into a transparent UI canvas. The
+Macroquad host uploads both RGBA textures and composites them at independent
+integer scales. The driver uses the same layer placement for screenshots.
 
 **Why:**
 
