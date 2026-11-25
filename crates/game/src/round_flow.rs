@@ -1,5 +1,6 @@
 use golf_sim::{DT, Round, RoundInput};
 use golf_view::round::{self, Screen, Ui};
+use golf_view::sfx::UiTransition;
 use macroquad::prelude::*;
 
 use crate::{Content, Game, Gesture, Ptr, SEED, records::Records};
@@ -29,6 +30,11 @@ impl Game {
         self.score_page = 0;
         self.gesture = Gesture::Idle;
         self.holed_left = HOLED_SECS;
+        match screen {
+            Screen::Scorecard => self.audio.emit(&[], &[UiTransition::ScorecardPage]),
+            Screen::Summary => self.audio.emit(&[], &[UiTransition::SummaryShown]),
+            _ => {}
+        }
     }
 
     pub(crate) fn round_ui<'a>(
@@ -36,6 +42,7 @@ impl Game {
         records: &'a Records,
         screen: Screen,
         page: usize,
+        muted: bool,
     ) -> Ui<'a> {
         Ui {
             screen,
@@ -45,13 +52,20 @@ impl Game {
             best_round: records.best_round,
             best_holes: &records.best_holes,
             page,
+            muted,
         }
     }
 
     /// Layout controls all menu hit targets. Consume an input once, even if a
     /// keyboard press and a pointer event arrive in the same frame.
     pub(crate) fn update_round_screen(&mut self, screen: Screen, dt: f32) {
-        let ui = Self::round_ui(&self.round, &self.records, screen, self.score_page);
+        let ui = Self::round_ui(
+            &self.round,
+            &self.records,
+            screen,
+            self.score_page,
+            self.audio.muted(),
+        );
         let layout = round::layout(self.canvas.w, self.canvas.h, &ui);
         self.score_page = layout.page;
         let pointer = self
@@ -62,6 +76,9 @@ impl Game {
                 _ => None,
             });
         let hit = |r: golf_view::hud::Rect| pointer.is_some_and(|(x, y)| r.contains(x, y));
+        if hit(layout.sound) && !is_key_pressed(KeyCode::M) {
+            self.audio.toggle_mute();
+        }
         if screen == Screen::Holed {
             self.holed_left -= dt;
             self.acc += dt;
@@ -71,11 +88,12 @@ impl Game {
                 self.acc -= DT;
             }
         }
-        if is_key_pressed(KeyCode::Enter)
-            || is_key_pressed(KeyCode::Space)
-            || hit(layout.action)
-            || (screen == Screen::Holed && self.holed_left <= 0.0)
-        {
+        let pressed =
+            is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space) || hit(layout.action);
+        if pressed || (screen == Screen::Holed && self.holed_left <= 0.0) {
+            if pressed {
+                self.audio.emit(&[], &[UiTransition::RoundAction]);
+            }
             match screen {
                 Screen::Title => self.show(Screen::Intro),
                 Screen::Intro => {
@@ -102,11 +120,13 @@ impl Game {
             .is_some_and(|r| hit(r) || is_key_pressed(KeyCode::Left))
         {
             self.score_page -= 1;
+            self.audio.emit(&[], &[UiTransition::ScorecardPage]);
         } else if layout
             .next
             .is_some_and(|r| hit(r) || is_key_pressed(KeyCode::Right))
         {
             self.score_page += 1;
+            self.audio.emit(&[], &[UiTransition::ScorecardPage]);
         }
     }
 

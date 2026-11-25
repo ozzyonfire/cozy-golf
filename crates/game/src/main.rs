@@ -5,9 +5,11 @@
 use golf_sim::meter::{Meter, Outcome};
 use golf_sim::{Club, DT, Event, Hole, PathPoint, Phase, Round, RoundInput, Swing, V3, parse_clubs};
 use golf_view::{self as view, Scene, Ui, hud, raster::Canvas, round::Screen as RoundScreen};
+use golf_view::sfx::UiTransition;
 use macroquad::prelude::*;
 use std::collections::HashMap;
 
+mod audio;
 mod records;
 mod round_flow;
 
@@ -144,6 +146,7 @@ impl Screen {
 }
 
 struct Game {
+    audio: audio::Audio,
     content: Content,
     round: Round,
     round_screen: Option<RoundScreen>,
@@ -178,13 +181,14 @@ struct Game {
 }
 
 impl Game {
-    fn new(content: Content) -> Game {
+    fn new(content: Content, audio: audio::Audio) -> Game {
         let canvas = Canvas::new(view::W, view::H, view::palette::SKY[0]);
         let texture = Texture2D::from_rgba8(view::W as u16, view::H as u16, &canvas.px);
         texture.set_filter(FilterMode::Nearest);
         let round = content.round();
         let records = records::Records::load(&content.holes);
         let mut g = Game {
+            audio,
             scene: Scene::new(),
             content,
             round,
@@ -246,6 +250,9 @@ impl Game {
 
     fn update(&mut self) {
         let dt = get_frame_time().min(0.1);
+        if is_key_pressed(KeyCode::M) {
+            self.audio.toggle_mute();
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if is_key_pressed(KeyCode::F5) {
             match disk::load() {
@@ -287,10 +294,10 @@ impl Game {
                 self.want_dist = (self.want_dist - DIST_PER_SEC * dt * fine).max(0.5);
             }
             if is_key_pressed(KeyCode::Up) {
-                self.club_idx = (self.club_idx + n_clubs - 1) % n_clubs;
+                self.select_club((self.club_idx + n_clubs - 1) % n_clubs);
             }
             if is_key_pressed(KeyCode::Down) {
-                self.club_idx = (self.club_idx + 1) % n_clubs;
+                self.select_club((self.club_idx + 1) % n_clubs);
             }
         }
         if is_key_pressed(KeyCode::Space) {
@@ -328,6 +335,7 @@ impl Game {
             let input = self.pending.take().map(RoundInput::Swing);
             let events = self.round.step(input);
             self.scene.on_step(self.round.world(), &events);
+            self.audio.emit(&events, &[]);
             for e in events {
                 self.on_event(e);
             }
@@ -346,6 +354,13 @@ impl Game {
         }
     }
 
+    fn select_club(&mut self, idx: usize) {
+        if self.club_idx != idx {
+            self.club_idx = idx;
+            self.audio.emit(&[], &[UiTransition::ClubChanged]);
+        }
+    }
+
     /// SWING button / Space / any tap while the meter runs: start the meter,
     /// set power, then set accuracy (three taps).
     fn meter_press(&mut self) {
@@ -353,10 +368,15 @@ impl Game {
             return;
         }
         match &mut self.meter {
-            None => self.meter = Some(Meter::start()),
+            None => {
+                self.meter = Some(Meter::start());
+                self.audio.emit(&[], &[UiTransition::MeterStarted]);
+            }
             Some(m) => {
                 if let Some(out) = m.tap() {
                     self.finish_swing(out);
+                } else {
+                    self.audio.emit(&[], &[UiTransition::PowerLocked]);
                 }
             }
         }
@@ -475,13 +495,16 @@ impl Game {
         match ev {
             Ptr::Down(p) => {
                 let (x, y) = self.screen.native(p);
-                self.gesture = if self.meter.is_some() || lay.swing.contains(x, y) {
-                    // While the meter runs, a tap anywhere counts: big target.
+                self.gesture = if lay.sound.contains(x, y) {
+                    self.audio.toggle_mute();
+                    Gesture::Button
+                } else if self.meter.is_some() || lay.swing.contains(x, y) {
+                    // While the meter runs, a tap anywhere else counts: big target.
                     self.meter_press();
                     Gesture::Button
                 } else if lay.club.contains(x, y) {
                     if aiming {
-                        self.club_idx = (self.club_idx + 1) % self.content.clubs.len();
+                        self.select_club((self.club_idx + 1) % self.content.clubs.len());
                     }
                     Gesture::Button
                 } else if aiming && self.near_landing(x, y) {
@@ -597,6 +620,7 @@ impl Game {
         let p = self.preview.as_ref().filter(|_| self.round.world().phase == Phase::Aiming);
         Ui {
             hud: true,
+            muted: self.audio.muted(),
             help: self.round.world().strokes == 0,
             touch: self.touch_mode,
             hole_no: self.round.index() + 1,
@@ -639,7 +663,7 @@ impl Game {
 
     fn draw(&mut self) {
         if let Some(screen) = self.round_screen {
-            let ui = Self::round_ui(&self.round, &self.records, screen, self.score_page);
+            let ui = Self::round_ui(&self.round, &self.records, screen, self.score_page, self.audio.muted());
             self.scene.render_round(self.round.world(), &ui, &mut self.canvas);
         } else {
             self.update_preview();
@@ -667,7 +691,7 @@ async fn main() {
     };
     // Touches are handled directly; don't also replay them as mouse clicks.
     simulate_mouse_with_touch(false);
-    let mut game = Game::new(content);
+    let mut game = Game::new(content, audio::Audio::load().await);
     loop {
         game.fit_screen();
         game.update();

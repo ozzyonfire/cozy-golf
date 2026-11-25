@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the web preview into web/dist (static files: index.html, gl.js, golf.wasm).
+# Build the web preview into web/dist (HTML, JS loaders and golf.wasm).
 #   scripts/web.sh          build
 #   scripts/web.sh serve    build, then serve on http://localhost:8000
 #   scripts/web.sh zip      build, then pack web/golf-web.zip (upload to itch.io as HTML5)
@@ -8,12 +8,18 @@ cd "$(dirname "$0")/.."
 
 cargo build -p golf --release --target wasm32-unknown-unknown
 
-# miniquad's JS loader must match the crate version in Cargo.lock.
-ver=$(grep -A1 'name = "miniquad"' Cargo.lock | sed -n 's/version = "\(.*\)"/\1/p')
-gl_js=$(ls -d "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/miniquad-"$ver"/js/gl.js | head -1)
+# Match the JS loader and audio plugin to the versions in Cargo.lock.
+crate_version() {
+  sed -n "/^name = \"$1\"$/{n;s/^version = \"\(.*\)\"$/\1/p;}" Cargo.lock
+}
+ver=$(crate_version miniquad)
+audio_ver=$(crate_version quad-snd)
+registry="${CARGO_HOME:-$HOME/.cargo}/registry/src"
+gl_js=$(ls -d "$registry"/*/miniquad-"$ver"/js/gl.js | head -1)
+audio_js=$(ls -d "$registry"/*/quad-snd-"$audio_ver"/js/audio.js | head -1)
 
 rm -rf web/dist && mkdir -p web/dist
-cp web/index.html "$gl_js" web/dist/
+cp web/index.html "$gl_js" "$audio_js" web/dist/
 cp target/wasm32-unknown-unknown/release/golf.wasm web/dist/
 if command -v wasm-opt >/dev/null; then
   wasm-opt -Os web/dist/golf.wasm -o web/dist/golf.wasm
@@ -30,5 +36,5 @@ class H(http.server.SimpleHTTPRequestHandler):
         super().end_headers()
 http.server.ThreadingHTTPServer(("", 8000), functools.partial(H, directory="web/dist")).serve_forever()
 ' ;;
-  zip)   (cd web/dist && python3 -m zipfile -c ../golf-web.zip index.html gl.js golf.wasm) && echo "web/golf-web.zip" ;;
+  zip)   (cd web/dist && python3 -m zipfile -c ../golf-web.zip index.html gl.js audio.js golf.wasm) && echo "web/golf-web.zip" ;;
 esac

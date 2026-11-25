@@ -15,6 +15,7 @@ pub mod hud;
 pub mod palette;
 pub mod raster;
 pub mod round;
+pub mod sfx;
 mod terrain;
 
 use art::Art;
@@ -80,6 +81,7 @@ pub fn scale_range(screen_w: f32, screen_h: f32) -> (u32, u32) {
 #[derive(Clone, Debug)]
 pub struct Ui {
     pub hud: bool,
+    pub muted: bool,
     pub help: bool,
     /// Show touch hints and controls wording.
     pub touch: bool,
@@ -109,6 +111,7 @@ impl Ui {
     pub fn idle(world: &World) -> Ui {
         Ui {
             hud: true,
+            muted: false,
             help: true,
             touch: false,
             hole_no: 1,
@@ -265,18 +268,19 @@ impl Scene {
         self.draw_preview(out, &cam, ui, world);
         self.fx.draw(out, &cam, world.tick);
         if ui.hud {
-            hud::draw(out, world, ui);
+            hud::draw(out, world, ui, true);
         }
     }
 
     pub fn render_round(&mut self, world: &World, ui: &round::Ui<'_>, out: &mut Canvas) {
         let mut course = Ui::idle(world);
-        course.hud = ui.screen == round::Screen::Holed;
+        course.hud = false;
         course.help = false;
-        if course.hud {
-            course.toast = Some(golf_sim::score_name(world.strokes, world.hole.par));
-        }
         self.render(world, &course, out);
+        if ui.screen == round::Screen::Holed {
+            course.toast = Some(golf_sim::score_name(world.strokes, world.hole.par));
+            hud::draw(out, world, &course, false);
+        }
         round::draw(out, world, ui);
     }
 

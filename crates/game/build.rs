@@ -5,6 +5,13 @@ use std::{env, fs, path::PathBuf};
 
 fn main() {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+    if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32") {
+        // quad-snd declares these JS functions as plain externs. Import only
+        // the audio plugin symbols, so unrelated linker errors still surface.
+        let imports = manifest.join("wasm-audio-imports.txt");
+        println!("cargo:rerun-if-changed={}", imports.display());
+        println!("cargo:rustc-link-arg-bin=golf=--allow-undefined-file={}", imports.display());
+    }
     let content = manifest.join("../../content").canonicalize().expect("content/ dir");
     let holes_dir = content.join("holes");
     println!("cargo:rerun-if-changed={}", holes_dir.display());

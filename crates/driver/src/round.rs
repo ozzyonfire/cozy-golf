@@ -85,6 +85,7 @@ pub fn replay(args: &Args) -> Result<(), String> {
         best_round: round.is_complete().then_some(total.strokes),
         best_holes: &best_holes,
         page: 0,
+        muted: args.get("muted") == Some("true"),
     });
     write_frame(args, &mut scene, round.world(), ui.as_ref())?;
     print_json(&serde_json::json!({
@@ -176,6 +177,7 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
         total,
         best_holes: &best_holes,
         page: args.num("page", 0)?,
+        muted: args.get("muted") == Some("true"),
         best_round: (screen == Screen::Summary).then(|| total.strokes.saturating_sub(1)),
     };
     write_frame(args, &mut new_scene(args)?, &world, Some(&ui))?;

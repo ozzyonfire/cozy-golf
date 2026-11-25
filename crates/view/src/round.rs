@@ -23,12 +23,14 @@ pub struct Ui<'a> {
     pub best_round: Option<u64>,
     pub best_holes: &'a [Option<u32>],
     pub page: usize,
+    pub muted: bool,
 }
 
 pub struct Layout {
     pub action: Rect,
     pub previous: Option<Rect>,
     pub next: Option<Rect>,
+    pub sound: Rect,
     pub page: usize,
     card: Rect,
     rows: std::ops::Range<usize>,
@@ -93,6 +95,16 @@ pub fn layout(w: usize, h: usize, ui: &Ui<'_>) -> Layout {
         action,
         previous,
         next,
+        sound: Rect {
+            x: w - 32,
+            y: if ui.screen == Screen::Holed {
+                action.y - 34
+            } else {
+                6
+            },
+            w: 26,
+            h: 26,
+        },
         page,
         card,
         rows: first..end,
@@ -382,4 +394,5 @@ pub(crate) fn draw(c: &mut Canvas, world: &World, ui: &Ui<'_>) {
         Screen::Summary => "BACK TO TITLE",
     };
     action(c, lay.action, label);
+    crate::hud::sound_button(c, lay.sound, ui.muted);
 }
