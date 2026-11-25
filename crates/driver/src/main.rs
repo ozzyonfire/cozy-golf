@@ -1,6 +1,7 @@
 //! golf-driver: the single deterministic entry point for tests, tools and agents.
 //! Everything prints JSON to stdout; diagnostics go to stderr.
 
+use golf_driver::search::search;
 use golf_sim::{Club, Event, Hole, Phase, Surface, Swing, V3, World, parse_clubs, score_name};
 use golf_view::{Scene, Ui, raster::Canvas};
 use golf_view::sfx::{self, Cue};
@@ -9,6 +10,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod autoplay;
 mod r#gen;
 mod round;
 
@@ -50,13 +52,16 @@ commands:
   art [--png FILE] [--scale N]
       Render every sprite on a labelled sheet (default out/art.png).
 
-  autoplay --hole FILE [--seed N] [--max-strokes N] [--out FILE]
-      A greedy bot plays the hole. Use it to sanity-check par and
-      that a hole is finishable. --out saves the replay.
+  autoplay --hole FILE [--seed N] [--skill novice|casual|good|perfect]
+      [--trials N] [--max-strokes N] [--out FILE]
+      Report seeded scores and a casual par verdict (default: 30 casual trials).
+      The default stroke cap is 10. Unfinished trials score cap + 1.
+      --out saves the first trial replay.
 
   gen --seed N [--par 4] [--count K] [--difficulty 0.5] [--size WxH]
       [--png DIR] [--json DIR]
       Generate portrait holes and reroll candidates that miss the autoplay gate.
+      --par chooses the layout. The casual median sets the exported par.
       --size is in tiles. --png writes whole-hole screenshots and a contact sheet.
 
 common:
@@ -519,63 +524,6 @@ fn cmd_run(args: &Args) -> Result<(), String> {
     Ok(())
 }
 
-#[derive(Serialize, Clone)]
-struct Candidate {
-    swing: Swing,
-    score: f32,
-    holed: bool,
-    penalty: bool,
-    rest: V3,
-    surface: Surface,
-    dist_to_cup: f32,
-}
-
-fn search(world: &World, clubs: &[String]) -> Vec<Candidate> {
-    let base = world.aim_to_cup_deg();
-    let on_green = world.hole.surface_at(world.ball.pos.x, world.ball.pos.y) == Surface::Green;
-    let mut out = Vec::new();
-    for club in clubs {
-        let putting = on_green && world.club(club).is_some_and(|c| c.launch_deg == 0.0);
-        // A short putt may take less than a tenth of the meter. Keep the
-        // broad search for full swings and give putting a finer power grid.
-        let power_divisions = if putting { 100 } else { 20 };
-        for k in -30..=30 {
-            for p in 1..=power_divisions {
-                let swing = Swing { club: club.clone(), aim_deg: base + k as f32 * 1.5, power: p as f32 / power_divisions as f32, accuracy: 0.0 };
-                let sim = world.simulate(&swing);
-                let end = &sim.end;
-                let holed = end.phase == Phase::Holed;
-                let penalty = sim.events.iter().any(|e| matches!(e, Event::Penalty { .. }));
-                let dist = end.ball.pos.dist_xy(end.hole.cup);
-                let rest = end.ball.pos;
-                let surface = end.hole.surface_at(rest.x, rest.y);
-                let score = if holed {
-                    -1.0
-                } else if penalty {
-                    1000.0 + dist
-                } else {
-                    dist + if surface == Surface::Green { 0.0 } else { 0.5 }
-                };
-                out.push(Candidate { swing, score, holed, penalty, rest, surface, dist_to_cup: dist });
-            }
-        }
-    }
-    // Among equivalent shots, choose the club suited to the lie and keep
-    // the aim close to the pin. An explicit --club still searches that club.
-    let preference = |c: &Candidate| match c.swing.club.as_str() {
-        "putter" if on_green => 0,
-        "wedge" if !on_green && world.strokes > 0 => 0,
-        "putter" => 2,
-        _ => 1,
-    };
-    out.sort_by(|a, b| {
-        a.score.total_cmp(&b.score)
-            .then_with(|| preference(a).cmp(&preference(b)))
-            .then_with(|| (a.swing.aim_deg - base).abs().total_cmp(&(b.swing.aim_deg - base).abs()))
-    });
-    out
-}
-
 fn club_ids(world: &World, only: Option<&str>) -> Vec<String> {
     match only {
         Some(id) => vec![id.to_string()],
@@ -600,90 +548,6 @@ fn cmd_best(args: &Args) -> Result<(), String> {
     let mut c = search(&world, &club_ids(&world, args.get("club")));
     c.truncate(top);
     print_json(&c);
-    Ok(())
-}
-
-const AUTOPLAY_MAX_STROKES: u32 = 10;
-
-fn autoplay(world: &mut World, max: u32) -> Vec<(ShotSpec, V3, Surface)> {
-    let clubs = club_ids(world, None);
-    let mut played = Vec::new();
-    while world.phase != Phase::Holed && world.strokes < max {
-        let Some(best) = search(world, &clubs).into_iter().next() else { break };
-        let spec = ShotSpec::from(&best.swing);
-        play(world, &spec, &mut |_, _| {});
-        played.push((spec, world.ball.pos, world.hole.surface_at(world.ball.pos.x, world.ball.pos.y)));
-    }
-    played
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Verdict {
-    Ok,
-    TooEasy,
-    TooHard,
-    Unfinishable,
-}
-
-impl Verdict {
-    fn from_world(world: &World) -> Self {
-        match (world.phase, i64::from(world.strokes) - i64::from(world.hole.par)) {
-            (Phase::Holed, ..=-2) => Self::TooEasy,
-            (Phase::Holed, 2..) => Self::TooHard,
-            (Phase::Holed, _) => Self::Ok,
-            _ => Self::Unfinishable,
-        }
-    }
-
-    fn message(self) -> &'static str {
-        match self {
-            Self::Ok => "ok",
-            Self::TooEasy => "TOO EASY: bot beat par by 2+",
-            Self::TooHard => "TOO HARD: bot needed 2+ over par",
-            Self::Unfinishable => "UNFINISHABLE by bot: check hazards, cup placement, or club tuning",
-        }
-    }
-}
-
-fn cmd_autoplay(args: &Args) -> Result<(), String> {
-    let (mut world, _) = setup(args)?;
-    let played = autoplay(&mut world, args.num("max-strokes", AUTOPLAY_MAX_STROKES)?);
-    let holed = world.phase == Phase::Holed;
-    let replay = Replay {
-        hole: args.req("hole").unwrap_or_default().to_string(),
-        seed: world.seed,
-        shots: played.iter().map(|(s, ..)| s.clone()).collect(),
-    };
-    if let Some(f) = args.get("out") {
-        std::fs::write(f, serde_json::to_string_pretty(&replay).unwrap()).map_err(|e| format!("{f}: {e}"))?;
-    }
-
-    #[derive(Serialize)]
-    struct Step<'a> {
-        shot: &'a ShotSpec,
-        rest: V3,
-        surface: Surface,
-    }
-    #[derive(Serialize)]
-    struct Out<'a> {
-        hole: &'a str,
-        par: u32,
-        strokes: u32,
-        holed: bool,
-        result: String,
-        verdict: &'a str,
-        steps: Vec<Step<'a>>,
-    }
-    let par = world.hole.par;
-    print_json(&Out {
-        hole: &world.hole.name,
-        par,
-        strokes: world.strokes,
-        holed,
-        result: if holed { score_name(world.strokes, par) } else { "not holed".into() },
-        verdict: Verdict::from_world(&world).message(),
-        steps: played.iter().map(|(shot, rest, surface)| Step { shot, rest: *rest, surface: *surface }).collect(),
-    });
     Ok(())
 }
 
@@ -740,7 +604,7 @@ fn main() -> ExitCode {
         "run" => cmd_run(&args),
         "round" => round::replay(&args),
         "best" => cmd_best(&args),
-        "autoplay" => cmd_autoplay(&args),
+        "autoplay" => autoplay::run(&args),
         "gen" => r#gen::cmd_gen(&args),
         "art" => cmd_art(&args),
         "bench" => cmd_bench(&args),

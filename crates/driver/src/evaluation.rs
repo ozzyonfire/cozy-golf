@@ -1,0 +1,353 @@
+//! Seeded play trials for par calibration. The human bot plans from pure-shot
+//! previews, then strikes once with timing error from the three-tap meter.
+
+use crate::search::search;
+use golf_sim::math::{self, V3};
+use golf_sim::meter::{FALL_SECS, Meter, Outcome, RISE_SECS};
+use golf_sim::rng::Rng;
+use golf_sim::world::GRAVITY;
+use golf_sim::{Event, Phase, ShotSim, Surface, Swing, World};
+use serde::Serialize;
+use std::num::NonZeroUsize;
+
+pub const DEFAULT_TRIALS: NonZeroUsize = NonZeroUsize::new(30).unwrap();
+pub const DEFAULT_MAX_STROKES: u32 = 10;
+const MIN_FINISH_PERCENT: f64 = 90.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Skill {
+    Novice,
+    Casual,
+    Good,
+    Perfect,
+}
+
+impl std::str::FromStr for Skill {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "novice" => Ok(Self::Novice),
+            "casual" => Ok(Self::Casual),
+            "good" => Ok(Self::Good),
+            "perfect" => Ok(Self::Perfect),
+            _ => Err(format!(
+                "--skill: expected novice, casual, good, or perfect, got '{value}'"
+            )),
+        }
+    }
+}
+
+impl Skill {
+    /// Power-lock and accuracy-tap standard deviations in cursor units.
+    pub fn timing_sigma(self) -> (f32, f32) {
+        match self {
+            Self::Novice => (0.070, 0.085),
+            Self::Casual => (0.035, 0.050),
+            Self::Good => (0.018, 0.028),
+            Self::Perfect => (0.0, 0.0),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Distribution {
+    pub trials: usize,
+    pub mean: f64,
+    pub p10: f64,
+    pub p50: f64,
+    pub p90: f64,
+    pub at_or_under_par_pct: f64,
+    pub unfinished_pct: f64,
+}
+
+impl Distribution {
+    /// Rounded casual median. The file format supports pars 2 through 6.
+    pub fn calibrated_par(&self) -> u32 {
+        (self.p50.round() as u32).clamp(2, 6)
+    }
+
+    /// A hole is finishable if at least 90% of casual trials finish within the cap.
+    pub fn verdict(&self, par: u32) -> String {
+        let target = f64::from(par);
+        let detail = format!(
+            "casual mean {:.2}, par {par}, {:.1}% unfinished",
+            self.mean, self.unfinished_pct
+        );
+        if self.unfinished_pct > 100.0 - MIN_FINISH_PERCENT || self.mean > target + 1.0 {
+            format!("TOO HARD ({detail})")
+        } else if self.mean < target - 0.3 {
+            format!("TOO EASY ({detail})")
+        } else {
+            "ok".into()
+        }
+    }
+}
+
+pub struct PlayedShot {
+    pub swing: Swing,
+    pub rest: V3,
+    pub surface: Surface,
+}
+
+pub struct Trial {
+    pub strokes: u32,
+    pub holed: bool,
+    pub shots: Vec<PlayedShot>,
+}
+
+pub struct Evaluation {
+    pub distribution: Distribution,
+    pub first_trial: Trial,
+}
+
+/// Evaluate a fresh hole with the template's clubs and seed. Trial zero uses
+/// the original seed for replay; later trials use deterministic sub-seeds.
+/// A finish must score within the cap. Unfinished trials count as cap + 1
+/// for the mean and percentiles, so failed attempts never improve a score.
+pub fn evaluate(world: &World, skill: Skill, trials: NonZeroUsize, cap: u32) -> Evaluation {
+    let mut seeds = Rng::new(world.seed);
+    let fresh = |seed| World::new(world.hole.clone(), world.clubs.clone(), seed);
+    let first_trial = play(fresh(world.seed), skill, cap, true);
+    let mut scores = Vec::with_capacity(trials.get());
+    let mut under = 0;
+    let mut unfinished = 0;
+
+    let mut record = |trial: &Trial| {
+        scores.push(if trial.holed {
+            u64::from(trial.strokes)
+        } else {
+            u64::from(cap) + 1
+        });
+        under += usize::from(trial.holed && trial.strokes <= world.hole.par);
+        unfinished += usize::from(!trial.holed);
+    };
+    record(&first_trial);
+    for _ in 1..trials.get() {
+        // No timing noise and constant wind give the perfect bot identical shots.
+        if skill == Skill::Perfect && world.hole.wind.is_some() {
+            record(&first_trial);
+        } else {
+            record(&play(fresh(seeds.next_u64()), skill, cap, false));
+        }
+    }
+    scores.sort_unstable();
+    let n = trials.get() as f64;
+    let percentile = |p| {
+        let index = p * (n - 1.0);
+        let lo = scores[index as usize] as f64;
+        let hi = scores[f64::ceil(index) as usize] as f64;
+        lo + (hi - lo) * f64::fract(index)
+    };
+    Evaluation {
+        distribution: Distribution {
+            trials: trials.get(),
+            mean: scores.iter().map(|&score| score as f64).sum::<f64>() / n,
+            p10: percentile(0.1),
+            p50: percentile(0.5),
+            p90: percentile(0.9),
+            at_or_under_par_pct: under as f64 * 100.0 / n,
+            unfinished_pct: unfinished as f64 * 100.0 / n,
+        },
+        first_trial,
+    }
+}
+
+pub fn evaluate_casual(world: &World) -> Distribution {
+    evaluate(world, Skill::Casual, DEFAULT_TRIALS, DEFAULT_MAX_STROKES).distribution
+}
+
+fn play(mut world: World, skill: Skill, cap: u32, record_shots: bool) -> Trial {
+    let mut timing = Rng::new(world.seed ^ 0xC02E_601F);
+    let clubs: Vec<_> = world.clubs.iter().map(|club| club.id.clone()).collect();
+    let mut shots = Vec::new();
+    while world.phase == Phase::Aiming && world.strokes < cap {
+        let shot = if skill == Skill::Perfect {
+            search(&world, &clubs)
+                .into_iter()
+                .next()
+                .map(|best| best.swing)
+        } else {
+            plan(&world).map(|swing| strike(swing, skill, &mut timing))
+        };
+        let Some(swing) = shot else { break };
+        world.step(Some(&swing));
+        while world.phase == Phase::Moving {
+            world.step(None);
+        }
+        if record_shots {
+            let rest = world.ball.pos;
+            shots.push(PlayedShot {
+                swing,
+                rest,
+                surface: world.hole.surface_at(rest.x, rest.y),
+            });
+        }
+    }
+    Trial {
+        strokes: world.strokes,
+        holed: world.phase == Phase::Holed && world.strokes <= cap,
+        shots,
+    }
+}
+
+fn strike(mut swing: Swing, skill: Skill, rng: &mut Rng) -> Swing {
+    // Sum of 12 uniform samples, centered to approximate N(0, 1) with unit variance.
+    let mut timing_error = |sigma| ((0..12).map(|_| rng.next_f32()).sum::<f32>() - 6.0) * sigma;
+    let (power_sigma, accuracy_sigma) = skill.timing_sigma();
+    let mut meter = Meter::start();
+    // A late full-power tap sees the cursor on its way back down.
+    let lock = (swing.power + timing_error(power_sigma)).max(0.0);
+    meter.advance(lock * RISE_SECS);
+    meter.tap();
+    // Zero cursor is the sweet line. A late tap can run out for a full slice.
+    let elapsed = (meter.cursor + timing_error(accuracy_sigma)).max(0.0);
+    let outcome = meter.advance(elapsed * FALL_SECS).or_else(|| meter.tap());
+    if let Some(Outcome::Hit { power, accuracy }) = outcome {
+        swing.power = power;
+        swing.accuracy = accuracy;
+    }
+    swing
+}
+
+fn plan(world: &World) -> Option<Swing> {
+    let position = world.ball.pos;
+    let base = world.aim_to_cup_deg();
+    let distance = position.dist_xy(world.hole.cup);
+    let on_green = world.hole.surface_at(position.x, position.y) == Surface::Green;
+    let mut best: Option<(f32, Swing)> = None;
+
+    for putter in world.clubs.iter().filter(|club| club.launch_deg == 0.0) {
+        if !on_green && distance > 3.5 && world.clubs.iter().any(|club| club.launch_deg > 0.0) {
+            continue;
+        }
+        // Read the break from a few nearby lines and aim to roll just past the cup.
+        for offset in [0.0, -8.0, 8.0, -16.0, 16.0, -28.0, 28.0] {
+            let aim_deg = base + offset;
+            let swing = Swing {
+                club: putter.id.clone(),
+                aim_deg,
+                power: world.power_for(&putter.id, aim_deg, distance + 0.20),
+                accuracy: 0.0,
+            };
+            let preview = world.simulate(&swing);
+            if preview.end.phase == Phase::Holed {
+                return Some(swing);
+            }
+            consider(&mut best, swing, &preview, 0.0);
+        }
+    }
+    // Stick with a putt that leaves a tap-in. A long or severely sloped lie
+    // can still call for a chip.
+    if on_green && best.as_ref().is_some_and(|(score, _)| *score < 0.5) {
+        return best.map(|(_, swing)| swing);
+    }
+
+    // Take a look toward the pin and at nearby layup lines. The club's flat-ground
+    // carry plus expected rollout gives an initial power for the intended target.
+    // A slightly shorter or longer preview checks for terrain and wind effects.
+    for club in world.clubs.iter().filter(|club| club.launch_deg > 0.0) {
+        let loft = if on_green {
+            club.launch_deg.max(38.0)
+        } else {
+            club.launch_deg
+        };
+        let speed = if on_green {
+            club.speed * 0.65
+        } else {
+            club.speed
+        };
+        let range = speed * speed * math::sin(2.0 * math::rad(loft)) / GRAVITY;
+        let power = math::sqrt(distance / range).min(1.0);
+        for offset in [0.0, -13.0, 13.0, -26.0, 26.0] {
+            for scale in [1.0, 0.87, 1.12] {
+                let swing = Swing {
+                    club: club.id.clone(),
+                    aim_deg: base + offset,
+                    power: (power * scale).min(1.0),
+                    accuracy: 0.0,
+                };
+                let risk = if on_green { 0.9 } else { offset.abs() * 0.012 };
+                let preview = world.simulate(&swing);
+                consider(&mut best, swing, &preview, risk);
+            }
+        }
+    }
+    best.map(|(_, swing)| swing)
+}
+
+fn consider(best: &mut Option<(f32, Swing)>, swing: Swing, preview: &ShotSim, risk: f32) {
+    let end = &preview.end;
+    let rest = end.ball.pos;
+    let lie = end.hole.surface_at(rest.x, rest.y);
+    let lie_cost = match lie {
+        Surface::Green => 0.0,
+        Surface::Tee | Surface::Fairway => 0.4,
+        Surface::Rough => 1.0,
+        Surface::Sand => 2.0,
+        _ => 5.0,
+    };
+    let penalty = preview
+        .events
+        .iter()
+        .any(|event| matches!(event, Event::Penalty { .. }));
+    let score = rest.dist_xy(end.hole.cup) + lie_cost + risk + if penalty { 100.0 } else { 0.0 };
+    if best.as_ref().is_none_or(|(lowest, _)| score < *lowest) {
+        *best = Some((score, swing));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use golf_sim::{Hole, parse_clubs};
+
+    fn fixture(seed: u64) -> World {
+        let hole = Hole::parse(
+            "willow.json",
+            include_str!("../../../content/holes/01_willow_bend.json"),
+        )
+        .unwrap();
+        let clubs = parse_clubs("clubs.json", include_str!("../../../content/clubs.json")).unwrap();
+        World::new(hole, clubs, seed)
+    }
+
+    #[test]
+    fn same_seed_repeats_the_distribution_and_first_trial() {
+        let world = fixture(42);
+        let first = evaluate(&world, Skill::Casual, DEFAULT_TRIALS, DEFAULT_MAX_STROKES);
+        let again = evaluate(&world, Skill::Casual, DEFAULT_TRIALS, DEFAULT_MAX_STROKES);
+        assert_eq!(first.distribution, again.distribution);
+        assert_eq!(first.first_trial.shots.len(), again.first_trial.shots.len());
+        for (a, b) in first.first_trial.shots.iter().zip(&again.first_trial.shots) {
+            assert_eq!(a.swing, b.swing);
+        }
+        assert_ne!(first.distribution, evaluate_casual(&fixture(43)));
+    }
+
+    #[test]
+    fn casual_scores_worse_than_perfect_on_average() {
+        let world = fixture(42);
+        let perfect = evaluate(&world, Skill::Perfect, DEFAULT_TRIALS, DEFAULT_MAX_STROKES);
+        assert!(evaluate_casual(&world).mean > perfect.distribution.mean);
+        assert!(
+            perfect
+                .first_trial
+                .shots
+                .iter()
+                .all(|shot| shot.swing.accuracy == 0.0)
+        );
+    }
+
+    #[test]
+    fn unfinished_trials_count_above_the_cap() {
+        let world = fixture(42);
+        let evaluation = evaluate(&world, Skill::Casual, DEFAULT_TRIALS, 1);
+        let distribution = evaluation.distribution;
+        assert_eq!(distribution.unfinished_pct, 100.0);
+        assert_eq!(distribution.at_or_under_par_pct, 0.0);
+        assert_eq!(distribution.mean, 2.0);
+        assert!(distribution.verdict(world.hole.par).starts_with("TOO HARD"));
+    }
+}

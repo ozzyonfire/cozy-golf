@@ -47,7 +47,7 @@ cargo drive run --replay replays/01_willow_bend.json --png out/r.png   # replay 
 cargo drive round --replay replays/latest-round.json --png out/round.png
 cargo drive run --screen title --png out/title.png      # also intro, holed, scorecard, summary
 cargo drive best --hole ... [--shots prefix.json] [--club iron]  # search for the best next shot
-cargo drive autoplay --hole ...                        # bot plays it; verdict on par/finishability
+cargo drive autoplay --hole ... --skill casual --trials 30  # seeded scores and casual par verdict
 cargo drive run --hole ... --shot ... --contact out/s.png --every 5 --settle 40 \
   [--crop x,y,w,h]                                     # motion as one sheet; crop zooms ×3
 cargo drive run --hole ... --png out/a.png --preview '{"club":"driver","power":0.8}' \
