@@ -320,7 +320,11 @@ pub(crate) fn status(c: &mut Canvas, run: &Run) {
     }
     let label_width = font::width(&label, 1);
     let width = 24 + label_width + relic_width;
-    let (x, y) = ((c.w as i32 - width) / 2, 79);
+    let (x, y) = if c.h < 150 {
+        (6, c.h as i32 - 55)
+    } else {
+        ((c.w as i32 - width) / 2, 79)
+    };
     panel(c, x, y, width, 17);
     icon(c, "acorn", x + 9, y + 8);
     font::draw(c, x + 17, y + 5, &label, INK, 1);
