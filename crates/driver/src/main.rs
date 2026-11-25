@@ -8,6 +8,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod round;
+
 const USAGE: &str = "\
 golf-driver <command> [options]     (alias: cargo drive <command> ...)
 
@@ -27,8 +29,14 @@ commands:
       Final-frame staging: --preview SHOT (aim arc, ring, meter notch), --toast TEXT,
       --meter '{\"cursor\":0.6}' or '{\"cursor\":0.05,\"power\":0.7}' (swing meter),
       --hud false, --touch true (touch hints). --size WxH sets the native
-      viewport (default phone portrait 293x633; desktop 480x270). --settle TICKS keeps time running after the last
+      viewport (default phone portrait 195x422; desktop 480x270). --settle TICKS keeps time running after the last
       shot (frames included) so effects play out.
+
+  run --screen title|intro|holed|scorecard|summary [--png FILE] [--size WxH]
+      Stage a round screen with sample scores. --hole-no N sets the backdrop.
+
+  round --replay FILE [--png FILE] [--size WxH]
+      Play a round replay and report per-hole scores and the total.
 
   best --hole FILE [--seed N] [--shots FILE] [--club ID] [--top N]
       Brute-force search for the best next shot (after any --shots).
@@ -362,6 +370,9 @@ fn contact_sheet(frames: &[Canvas], crop: Option<Crop>) -> Canvas {
 }
 
 fn cmd_run(args: &Args) -> Result<(), String> {
+    if let Some(screen) = args.get("screen") {
+        return round::stage(args, screen);
+    }
     let (mut world, shots) = setup(args)?;
     let scale: usize = args.num("scale", 2)?;
     let mut rec = Recorder {
@@ -658,6 +669,7 @@ fn main() -> ExitCode {
     let result = Args::parse(rest).and_then(|args| match cmd.as_str() {
         "validate" => cmd_validate(&args),
         "run" => cmd_run(&args),
+        "round" => round::replay(&args),
         "best" => cmd_best(&args),
         "autoplay" => cmd_autoplay(&args),
         "art" => cmd_art(&args),

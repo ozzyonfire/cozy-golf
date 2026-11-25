@@ -30,7 +30,7 @@ pub const MISS_CURVE: f32 = 1.8;
 /// ...and loses this fraction of club speed.
 pub const MISS_SPEED_LOSS: f32 = 0.12;
 
-/// The only input the sim accepts. `aim_deg` is in world space: 0° = +x, 90° = +y.
+/// The only input the hole physics accepts. `aim_deg` is in world space: 0° = +x, 90° = +y.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Swing {
     pub club: String,

@@ -14,6 +14,7 @@ pub mod fx;
 pub mod hud;
 pub mod palette;
 pub mod raster;
+pub mod round;
 mod terrain;
 
 use art::Art;
@@ -266,6 +267,17 @@ impl Scene {
         if ui.hud {
             hud::draw(out, world, ui);
         }
+    }
+
+    pub fn render_round(&mut self, world: &World, ui: &round::Ui<'_>, out: &mut Canvas) {
+        let mut course = Ui::idle(world);
+        course.hud = ui.screen == round::Screen::Holed;
+        course.help = false;
+        if course.hud {
+            course.toast = Some(golf_sim::score_name(world.strokes, world.hole.par));
+        }
+        self.render(world, &course, out);
+        round::draw(out, world, ui);
     }
 
     fn draw_green_read(&self, out: &mut Canvas, cam: &Camera, world: &World) {

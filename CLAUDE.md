@@ -22,8 +22,9 @@ in `docs/ENGINE.md`; read it before changing architecture.
    time-seeded RNG in `crates/sim`. All randomness comes from `rng::Rng` seeded
    by the world seed. Use `math::{sin,cos,sqrt,atan2}` (libm), never `f32::sin`,
    so native and wasm produce identical results and replays stay valid.
-2. **Only `Swing` goes in.** Anything the player can do must be expressible
-   as sim input, or the driver can't reproduce it.
+2. **Only `Swing` goes into hole physics.** The round wraps swings in
+   `RoundInput::Swing` and takes an explicit `RoundInput::Advance` between
+   holes. All gameplay decisions must be reproducible by the driver.
 3. **One renderer.** Everything on screen, HUD included, is drawn by
    `golf_view::Scene` into a `Canvas`. Never draw with macroquad, or driver
    screenshots stop matching what players see. Effects (`fx.rs`) are driven only
@@ -42,7 +43,9 @@ cargo test -p golf-sim                                 # determinism, settling, 
 cargo drive run --hole content/holes/01_willow_bend.json \
   --shot '{"club":"driver","power":0.9}' --png out/a.png      # JSON report + screenshot
 cargo drive run --hole ... --shots content/shots/03_example.json --frames out/f --every 6
-cargo drive run --replay replays/01_willow_bend.json --png out/r.png   # replay a game round
+cargo drive run --replay replays/01_willow_bend.json --png out/r.png   # replay a hole
+cargo drive round --replay replays/latest-round.json --png out/round.png
+cargo drive run --screen title --png out/title.png      # also intro, holed, scorecard, summary
 cargo drive best --hole ... [--shots prefix.json] [--club iron]  # search for the best next shot
 cargo drive autoplay --hole ...                        # bot plays it; verdict on par/finishability
 cargo drive run --hole ... --shot ... --contact out/s.png --every 5 --settle 40 \
@@ -133,6 +136,6 @@ Holes are tall (portrait): tee near the bottom, cup near the top.
 
 ## Builds
 
-- Native: `cargo play` (F5 reloads content from disk; finishing a hole writes `replays/<hole>.json`).
+- Native: `cargo play` (F5 reloads content from disk; finishing a round writes `replays/latest-round.json`).
 - Web preview: `scripts/web.sh [serve|zip]` → `web/dist/` (index.html + gl.js + golf.wasm).
   The zip uploads to itch.io as an HTML5 game.
