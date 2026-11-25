@@ -8,6 +8,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod r#gen;
+
 const USAGE: &str = "\
 golf-driver <command> [options]     (alias: cargo drive <command> ...)
 
@@ -42,6 +44,11 @@ commands:
   autoplay --hole FILE [--seed N] [--max-strokes N] [--out FILE]
       A greedy bot plays the hole. Use it to sanity-check par and
       that a hole is finishable. --out saves the replay.
+
+  gen --seed N [--par 4] [--count K] [--difficulty 0.5] [--size WxH]
+      [--png DIR] [--json DIR]
+      Generate portrait holes and reroll candidates that miss the autoplay gate.
+      --size is in tiles. --png writes whole-hole screenshots and a contact sheet.
 
 common:
   --content DIR   content root (default: content)
@@ -339,20 +346,24 @@ fn crop_canvas(f: &Canvas, (cx, cy, cw, ch): Crop) -> Canvas {
 
 /// Frames tiled 4 across, each labelled with its index.
 fn contact_sheet(frames: &[Canvas], crop: Option<Crop>) -> Canvas {
-    let frames: Vec<Canvas> = match crop {
-        None => frames.iter().map(|f| Canvas { w: f.w, h: f.h, px: f.px.clone() }).collect(),
-        Some(r) => frames.iter().map(|f| crop_canvas(f, r)).collect(),
+    let cropped;
+    let frames = if let Some(r) = crop {
+        cropped = frames.iter().map(|f| crop_canvas(f, r)).collect::<Vec<_>>();
+        &cropped
+    } else {
+        frames
     };
     let (cols, gap) = (4usize, 4usize);
-    let (fw, fh) = frames.first().map_or((golf_view::W, golf_view::H), |f| (f.w, f.h));
+    let fw = frames.iter().map(|f| f.w).max().unwrap_or(golf_view::W);
+    let fh = frames.iter().map(|f| f.h).max().unwrap_or(golf_view::H);
     let rows = frames.len().div_ceil(cols).max(1);
     let mut sheet = Canvas::new(cols * (fw + gap) + gap, rows * (fh + gap) + gap, golf_view::palette::INK);
     for (k, f) in frames.iter().enumerate() {
         let (ox, oy) = (gap + k % cols * (fw + gap), gap + k / cols * (fh + gap));
-        for y in 0..fh {
-            let src = &f.px[y * fw * 4..(y + 1) * fw * 4];
+        for y in 0..f.h {
+            let src = &f.px[y * f.w * 4..(y + 1) * f.w * 4];
             let d = ((oy + y) * sheet.w + ox) * 4;
-            sheet.px[d..d + fw * 4].copy_from_slice(src);
+            sheet.px[d..d + src.len()].copy_from_slice(src);
         }
         let label = format!("{}", k + 1);
         sheet.rect(ox as i32, oy as i32, golf_view::font::width(&label, 2) + 6, 14, golf_view::palette::INK);
@@ -527,17 +538,51 @@ fn cmd_best(args: &Args) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_autoplay(args: &Args) -> Result<(), String> {
-    let (mut world, _) = setup(args)?;
-    let max: u32 = args.num("max-strokes", 10)?;
-    let clubs = club_ids(&world, None);
+const AUTOPLAY_MAX_STROKES: u32 = 10;
+
+fn autoplay(world: &mut World, max: u32) -> Vec<(ShotSpec, V3, Surface)> {
+    let clubs = club_ids(world, None);
     let mut played = Vec::new();
     while world.phase != Phase::Holed && world.strokes < max {
-        let best = search(&world, &clubs).swap_remove(0);
+        let Some(best) = search(world, &clubs).into_iter().next() else { break };
         let spec = ShotSpec::from(&best.swing);
-        play(&mut world, &spec, &mut |_, _| {});
+        play(world, &spec, &mut |_, _| {});
         played.push((spec, world.ball.pos, world.hole.surface_at(world.ball.pos.x, world.ball.pos.y)));
     }
+    played
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    Ok,
+    TooEasy,
+    TooHard,
+    Unfinishable,
+}
+
+impl Verdict {
+    fn from_world(world: &World) -> Self {
+        match (world.phase, i64::from(world.strokes) - i64::from(world.hole.par)) {
+            (Phase::Holed, ..=-2) => Self::TooEasy,
+            (Phase::Holed, 2..) => Self::TooHard,
+            (Phase::Holed, _) => Self::Ok,
+            _ => Self::Unfinishable,
+        }
+    }
+
+    fn message(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::TooEasy => "TOO EASY: bot beat par by 2+",
+            Self::TooHard => "TOO HARD: bot needed 2+ over par",
+            Self::Unfinishable => "UNFINISHABLE by bot: check hazards, cup placement, or club tuning",
+        }
+    }
+}
+
+fn cmd_autoplay(args: &Args) -> Result<(), String> {
+    let (mut world, _) = setup(args)?;
+    let played = autoplay(&mut world, args.num("max-strokes", AUTOPLAY_MAX_STROKES)?);
     let holed = world.phase == Phase::Holed;
     let replay = Replay {
         hole: args.req("hole").unwrap_or_default().to_string(),
@@ -565,19 +610,13 @@ fn cmd_autoplay(args: &Args) -> Result<(), String> {
         steps: Vec<Step<'a>>,
     }
     let par = world.hole.par;
-    let verdict = match (holed, world.strokes as i64 - par as i64) {
-        (false, _) => "UNFINISHABLE by bot: check hazards, cup placement, or club tuning",
-        (true, d) if d <= -2 => "TOO EASY: bot beat par by 2+",
-        (true, d) if d >= 2 => "TOO HARD: bot needed 2+ over par",
-        _ => "ok",
-    };
     print_json(&Out {
         hole: &world.hole.name,
         par,
         strokes: world.strokes,
         holed,
         result: if holed { score_name(world.strokes, par) } else { "not holed".into() },
-        verdict,
+        verdict: Verdict::from_world(&world).message(),
         steps: played.iter().map(|(shot, rest, surface)| Step { shot, rest: *rest, surface: *surface }).collect(),
     });
     Ok(())
@@ -636,6 +675,7 @@ fn main() -> ExitCode {
         "run" => cmd_run(&args),
         "best" => cmd_best(&args),
         "autoplay" => cmd_autoplay(&args),
+        "gen" => r#gen::cmd_gen(&args),
         "art" => cmd_art(&args),
         "bench" => cmd_bench(&args),
         "help" | "--help" | "-h" => {
