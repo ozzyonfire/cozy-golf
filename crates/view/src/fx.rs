@@ -1,126 +1,177 @@
-//! Juice: particles and the ball trail. Driven only by sim events + ticks with
-//! its own seeded RNG, so effects are deterministic and show up in driver frames.
+//! Particles, ball trail and cup animation, driven by sim events and ticks.
 
-use crate::palette::{GRASS, PUTTING, SAND, WATER, WHITE, YELLOW, PINK, LAVENDER, SHADOW};
+use crate::palette::{CREAM, GRASS, SAND, WATER, WHITE};
 use crate::raster::Canvas;
-use crate::{Camera, Rgba, snap};
+use crate::{Camera, Rgba, Z_PX, snap};
 use golf_sim::rng::Rng;
 use golf_sim::{DT, Event, Phase, Surface, V3, World, math};
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
+enum Debris {
+    Grass,
+    Sand,
+    Spray,
+}
+
 struct Particle {
     pos: V3,
     vel: V3,
-    life: u16,
-    max: u16,
+    age: u64,
+    life: u64,
     color: Rgba,
-    ring: bool,
+    kind: Debris,
 }
 
+struct Splash {
+    at: V3,
+    tick: u64,
+}
+
+#[derive(Default)]
 pub struct Fx {
     parts: Vec<Particle>,
-    trail: Vec<V3>,
-    rng: Rng,
+    trail: Vec<(u64, V3)>,
+    splash: Option<Splash>,
+    holed_at: Option<u64>,
+    rng: Option<Rng>,
 }
 
-impl Default for Fx {
-    fn default() -> Self {
-        Fx { parts: Vec::new(), trail: Vec::new(), rng: Rng::new(0xF00D) }
-    }
-}
-
-fn surface_colors(s: Surface) -> &'static [Rgba] {
-    match s {
-        Surface::Sand => &SAND[1..5],
-        Surface::Green => &PUTTING[1..5],
-        Surface::Rough | Surface::OutOfBounds => &GRASS[1..5],
-        _ => &GRASS[2..6],
-    }
-}
+const TRAIL_TICKS: u64 = 18;
+const CUP_TICKS: u64 = 32;
 
 impl Fx {
-    fn burst(&mut self, at: V3, colors: &[Rgba], n: usize, speed: f32, up: f32) {
-        for _ in 0..n {
-            let a = self.rng.range(0.0, std::f32::consts::TAU);
-            let s = self.rng.range(0.3, 1.0) * speed;
-            let vel = V3::new(math::cos(a) * s, math::sin(a) * s, self.rng.range(0.5, 1.0) * up);
-            let color = colors[(self.rng.next_f32() * colors.len() as f32) as usize % colors.len()];
-            let max = 30 + (self.rng.next_f32() * 30.0) as u16;
-            self.parts.push(Particle { pos: at, vel, life: 0, max, color, ring: false });
+    fn burst(parts: &mut Vec<Particle>, rng: &mut Rng, at: V3, kind: Debris, count: usize, power: f32) {
+        let (colors, spread, rise, life): (&[Rgba], _, _, _) = match kind {
+            Debris::Grass => (&GRASS[4..6], 0.75, 1.35, 18),
+            Debris::Sand => (&[SAND[0], SAND[1], SAND[4]], 1.85, 1.35, 22),
+            Debris::Spray => (&[WATER[4], WATER[5], WHITE], 1.35, 2.7, 25),
+        };
+        for _ in 0..count {
+            let a = rng.range(0.0, std::f32::consts::TAU);
+            let s = rng.range(0.35, 1.0) * spread * power;
+            let vel = V3::new(math::cos(a) * s, math::sin(a) * s, rng.range(0.5, 1.0) * rise * power);
+            let color = colors[(rng.next_f32() * colors.len() as f32) as usize];
+            let life = life + rng.range(0.0, 7.0) as u64;
+            parts.push(Particle { pos: at, vel, age: 0, life, color, kind });
         }
     }
 
     pub fn on_step(&mut self, world: &World, events: &[Event]) {
+        // Mix in the world seed so different rounds can have different sprays.
+        let rng = self.rng.get_or_insert_with(|| Rng::new(world.seed ^ 0xF00D));
         for e in events {
-            match e {
-                Event::Swing { .. } => {
+            match *e {
+                Event::Swing { speed, .. } => {
+                    self.trail.clear();
                     let p = world.last_rest;
-                    let s = world.hole.surface_at(p.x, p.y);
-                    let n = if s == Surface::Sand { 18 } else { 7 };
-                    self.burst(p, surface_colors(s), n, 1.6, 3.0);
+                    match world.hole.surface_at(p.x, p.y) {
+                        Surface::Sand => Self::burst(&mut self.parts, rng, p, Debris::Sand, 10, 1.0),
+                        Surface::Fairway | Surface::Rough | Surface::Tee if speed > 4.0 => {
+                            Self::burst(&mut self.parts, rng, p, Debris::Grass, 4, 0.8);
+                        }
+                        _ => {}
+                    }
                 }
                 Event::Bounce { surface, at } => {
                     let speed = world.ball.vel.len();
-                    let n = ((2.0 + speed * 0.7) as usize).min(12) * if *surface == Surface::Sand { 3 } else { 1 };
-                    self.burst(*at, surface_colors(*surface), n, 0.8 + speed * 0.12, 2.0 + speed * 0.2);
-                }
-                Event::Penalty { surface: Surface::Water, at, .. } => {
-                    for k in 0..3 {
-                        self.parts.push(Particle { pos: *at, vel: V3::ZERO, life: k * 12, max: 50 + k * 12, color: WATER[5], ring: true });
+                    let power = (0.6 + speed * 0.1).min(1.35);
+                    if surface == Surface::Sand {
+                        Self::burst(&mut self.parts, rng, at, Debris::Sand, 17, power.max(1.0));
+                    } else if speed > 0.65 {
+                        Self::burst(&mut self.parts, rng, at, Debris::Grass, 6, power);
                     }
-                    self.burst(*at, &[WATER[4], WATER[5], WHITE, WHITE], 30, 1.6, 6.0);
-                    self.burst(*at, &[WHITE, WATER[5]], 10, 0.4, 8.0);
                 }
-                Event::Penalty { at, .. } => self.burst(*at, &GRASS[1..4], 12, 1.2, 3.0),
-                Event::Holed { .. } => {
-                    let cup = world.hole.cup;
-                    self.burst(cup, &[YELLOW, WHITE, PINK, LAVENDER], 28, 1.6, 6.0);
+                Event::Penalty { surface: Surface::Water, mut at, .. } => {
+                    at.z = world.hole.water_level;
+                    self.splash = Some(Splash { at, tick: world.tick });
+                    Self::burst(&mut self.parts, rng, at, Debris::Spray, 15, 1.25);
                 }
+                Event::Penalty { at, .. } => Self::burst(&mut self.parts, rng, at, Debris::Grass, 8, 1.0),
+                Event::Holed { .. } => self.holed_at = Some(world.tick),
                 _ => {}
             }
         }
 
         for p in &mut self.parts {
-            p.life += 1;
-            if p.ring {
-                continue;
-            }
-            p.vel.z -= 9.0 * DT;
+            p.age += 1;
+            p.vel.z -= 12.0 * DT;
             p.pos += p.vel * DT;
-            let g = world.hole.ground(p.pos.x, p.pos.y);
-            if p.pos.z < g {
-                p.pos.z = g;
+            let ground = world.hole.ground(p.pos.x, p.pos.y);
+            let floor = if matches!(p.kind, Debris::Spray) { world.hole.water_level.max(ground) } else { ground };
+            if p.pos.z < floor {
+                p.pos.z = floor;
                 p.vel = V3::ZERO;
             }
         }
-        self.parts.retain(|p| p.life < p.max);
+        self.parts.retain(|p| p.age < p.life);
 
-        if world.phase == Phase::Moving && world.ball.airborne {
-            self.trail.push(world.ball.pos);
-            if self.trail.len() > 14 {
-                self.trail.remove(0);
+        if world.phase == Phase::Moving && world.ball.airborne && world.shot_ticks.is_multiple_of(2) {
+            self.trail.push((world.tick, world.ball.pos));
+        }
+        self.trail.retain(|(tick, _)| world.tick - tick < TRAIL_TICKS);
+    }
+
+    pub fn cup_age(&self, tick: u64) -> Option<u64> {
+        self.holed_at.map(|at| tick.saturating_sub(at)).filter(|age| *age < CUP_TICKS)
+    }
+
+    /// Ease the course a few pixels toward the viewer's focus on the cup.
+    pub fn camera(&self, mut cam: Camera, tick: u64) -> Camera {
+        if let Some(age) = self.cup_age(tick) {
+            cam.oy += (4.0 * math::sin(age as f32 * std::f32::consts::PI / CUP_TICKS as f32)).round();
+        }
+        cam
+    }
+
+    pub fn cup_hop(&self, tick: u64) -> Option<f32> {
+        let age = self.cup_age(tick)?;
+        if age >= 15 {
+            return None;
+        }
+        let t = age as f32 / 15.0;
+        Some((1.0 + math::sin(t * std::f32::consts::PI) * 5.0) / Z_PX)
+    }
+
+    pub fn draw_trail(&self, c: &mut Canvas, cam: &Camera, lift: f32, tick: u64) {
+        for &(at, pos) in &self.trail {
+            let age = tick - at;
+            if age < 2 {
+                continue;
             }
-        } else if !self.trail.is_empty() {
-            self.trail.remove(0);
+            let (x, y) = snap(cam.project(pos + V3::new(0.0, 0.0, lift)));
+            let alpha = (1.0 - age as f32 / TRAIL_TICKS as f32) * 0.75;
+            c.blend(x as i32, y as i32, CREAM, alpha);
         }
     }
 
-    pub fn draw(&self, c: &mut Canvas, cam: &Camera, lift: f32) {
-        let n = self.trail.len();
-        for (k, p) in self.trail.iter().enumerate() {
-            let (x, y) = snap(cam.project(*p + V3::new(0.0, 0.0, lift)));
-            c.blend(x as i32, y as i32, WHITE, (k + 1) as f32 / n as f32 * 0.6);
+    pub fn draw(&self, c: &mut Canvas, cam: &Camera, tick: u64) {
+        if let Some(splash) = &self.splash {
+            let (x, y) = snap(cam.project(splash.at));
+            let age = tick - splash.tick;
+            for delay in [0, 7] {
+                if (delay..delay + 30).contains(&age) {
+                    let t = (age - delay) as f32 / 30.0;
+                    let r = 2.0 + t * 12.0;
+                    c.ellipse_ring((x, y), r, r * 0.62, WATER[5], (1.0 - t) * 0.8);
+                }
+            }
         }
         for p in &self.parts {
             let (x, y) = snap(cam.project(p.pos));
-            let fade = 1.0 - p.life as f32 / p.max as f32;
-            if p.ring {
-                let r = 2.5 + p.life as f32 * 0.22;
-                c.ellipse_ring((x, y), r, r * 0.75, p.color, fade.min(0.9));
-            } else {
-                c.blend(x as i32, y as i32, p.color, (fade * 2.0).min(1.0));
-                if p.vel.z != 0.0 {
-                    c.blend(x as i32, y as i32 + 1, SHADOW, 0.15 * fade);
+            let (x, y) = (x as i32, y as i32);
+            let fade = 1.0 - p.age as f32 / p.life as f32;
+            let alpha = (fade * 1.8).min(1.0);
+            match p.kind {
+                Debris::Grass => {
+                    c.blend(x, y - 1, p.color, alpha);
+                    c.blend(x + if p.vel.x < 0.0 { 1 } else { -1 }, y, GRASS[1], alpha * 0.8);
+                }
+                Debris::Sand => c.blend(x, y, p.color, alpha),
+                Debris::Spray => {
+                    c.blend(x, y, p.color, alpha);
+                    if p.vel.z > 0.0 {
+                        c.blend(x, y + 1, WATER[5], alpha * 0.65);
+                    }
                 }
             }
         }
