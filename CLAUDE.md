@@ -3,14 +3,15 @@
 Cozy top-down pixel-art golf (roguelike direction), built for phones in
 portrait first. Rust + macroquad. Built
 "agent-native": every behaviour can be run, seen and verified headlessly
-through one deterministic driver.
+through one deterministic driver. The reasoning behind the rules below is
+in `docs/ENGINE.md`; read it before changing architecture.
 
 ## Layout
 
 | crate | role | may depend on |
 |---|---|---|
 | `crates/sim` (`golf-sim`) | rules + physics: `World::step(Option<&Swing>) -> Vec<Event>` at a fixed 60 Hz | serde, libm only |
-| `crates/view` (`golf-view`) | `Scene::render(world, ui)` → pixels, all software at the native size (phone portrait ~293×633): cached terrain layer (per-pixel materials, animated water + cloud shadows), depth-sorted sprites, fx, in-canvas HUD | sim |
+| `crates/view` (`golf-view`) | `Scene::render(world, ui)` → pixels, all software at the native size (phone portrait 195×422 reference, adapts per device): cached terrain layer (per-pixel materials, animated water + cloud shadows), depth-sorted sprites, fx, in-canvas HUD | sim |
 | `crates/driver` (`golf-driver`) | headless CLI: validate / run / best / autoplay, JSON out, PNG screenshots | sim, view |
 | `crates/game` (`golf`) | macroquad host only: window, input, builds `Ui`, uploads the software frame as a texture | sim, view, macroquad |
 | `content/` | holes (`holes/*.json`), clubs, hand-drawn sprites (`art/sprites.txt`), example shot scripts | n/a |
@@ -119,8 +120,6 @@ Holes are tall (portrait): tee near the bottom, cup near the top.
   hints); `--size 480x270` for desktop, `422x195` for landscape phones,
   `293x633` / `146x316` for zoomed out / in.
 - Aim framing keeps the ball clear of the HUD bars (`FRAME_MARGIN_*` in camera.rs).
-- The game caches the shot preview until aim/club/power(1% steps)/ball change;
-  the swing uses the same rounded power, so the preview is exactly the shot.
 
 ## Art
 
