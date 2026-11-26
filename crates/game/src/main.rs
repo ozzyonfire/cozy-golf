@@ -5,7 +5,7 @@
 use golf_sim::aim::{ClubSelection, Dispersion, Target, dispersion};
 use golf_sim::lie::Stance;
 use golf_sim::meter::{Meter, Outcome};
-use golf_sim::{Club, DT, Event, Hole, PathPoint, Phase, Round, Swing, V3, parse_clubs};
+use golf_sim::{Club, DT, Event, Hole, PathPoint, Phase, Round, Spin, Swing, V3, parse_clubs};
 use golf_view::{self as view, Scene, Ui, hud, raster::Canvas, round::Screen as RoundScreen};
 use golf_view::display::{Display, Layer};
 use golf_view::sfx::UiTransition;
@@ -105,7 +105,7 @@ mod disk {
 struct Preview {
     /// Everything the preview depends on. Includes the hole and wind, so a
     /// new hole with the ball on the same spot can't reuse a stale preview.
-    key: (String, Target, V3, u64, V3, Stance),
+    key: (String, Target, V3, u64, V3, Stance, Spin),
     power: f32,
     path: Vec<PathPoint>,
     landing: Option<V3>,
@@ -124,6 +124,8 @@ enum Gesture {
     Pinch { d0: f32 },
     /// Dragging the landing ring: the target follows the finger.
     Aim,
+    /// Keep the original center if automatic club selection shifts the card.
+    Spin(hud::Circle),
     /// A press that's already been handled (buttons, meter taps).
     Button,
 }
@@ -228,6 +230,7 @@ struct Game {
     records: records::Records,
     scene: Scene,
     selection: ClubSelection,
+    spin: Spin,
     /// The intended target stays fixed when the club changes its reachable distance.
     target: Target,
     meter: Option<Meter>,
@@ -252,7 +255,7 @@ struct Game {
     world_texture: Texture2D,
     ui_texture: Option<Texture2D>,
     frame_material: Material,
-    /// Re-solved only when the club, target, ball or hole change.
+    /// Re-solved only when the preview key changes.
     preview: Option<Preview>,
 }
 
@@ -277,6 +280,7 @@ impl Game {
             holed_left: 0.0,
             records,
             selection: ClubSelection::default(),
+            spin: Spin::NONE,
             meter: None,
             gesture: Gesture::Idle,
             touch_id: None,
@@ -317,14 +321,25 @@ impl Game {
     fn reset_target(&mut self) {
         let world = Self::active_world(&self.round, self.run.as_ref());
         self.target = Target::cup(world);
-        self.selection.reset(world, self.target);
+        self.spin = Spin::NONE;
+        self.selection.reset(world, self.target, self.spin);
     }
 
     fn set_target(&mut self, target: Target) {
         if target != self.target {
             let world = Self::active_world(&self.round, self.run.as_ref());
-            self.selection.retarget(world, target);
+            self.selection.retarget(world, target, self.spin);
             self.target = target;
+        }
+    }
+
+    fn set_spin(&mut self, spin: Spin) {
+        if self.spin != spin {
+            self.spin = spin;
+            if self.selection.is_auto() {
+                let world = Self::active_world(&self.round, self.run.as_ref());
+                self.selection.reset(world, self.target, spin);
+            }
         }
     }
 
@@ -393,6 +408,18 @@ impl Game {
             if is_key_pressed(KeyCode::Down) {
                 self.select_club((self.selection.index() + 1) % n_clubs);
             }
+            if self.club().launch_deg > 0.0 {
+                let pressed = |key| is_key_pressed(key) as i32;
+                let side = pressed(KeyCode::E) - pressed(KeyCode::Q);
+                let top = pressed(KeyCode::T) - pressed(KeyCode::F);
+                if is_key_pressed(KeyCode::X) {
+                    self.set_spin(Spin::NONE);
+                } else if side != 0 || top != 0 {
+                    let x = (self.spin.side + 0.25 * side as f32).clamp(-1.0, 1.0);
+                    let y = (self.spin.top + 0.25 * top as f32).clamp(-1.0, 1.0);
+                    self.set_spin(hud::spin_point(x, y));
+                }
+            }
         }
         if is_key_pressed(KeyCode::Space) {
             self.meter_press();
@@ -456,6 +483,9 @@ impl Game {
             self.audio.emit(&[], &[UiTransition::ClubChanged]);
         }
         self.selection.override_with(idx, self.target);
+        if self.club().launch_deg == 0.0 {
+            self.spin = Spin::NONE;
+        }
     }
 
     /// SWING button / Space / any tap while the meter runs: start the meter,
@@ -486,7 +516,7 @@ impl Game {
             Outcome::Hit { power, accuracy } => {
                 // Round so replays/shot files stay readable.
                 let r = |v: f32| (v * 1000.0).round() / 1000.0;
-                let swing = Swing { club: self.club().id.clone(), aim_deg: r(self.target.aim_deg), power: r(power), accuracy: r(accuracy) };
+                let swing = Swing { club: self.club().id.clone(), aim_deg: r(self.target.aim_deg), power: r(power), accuracy: r(accuracy), spin: self.spin };
                 if accuracy == 0.0 {
                     self.toast("Pure!");
                 } else if accuracy < -0.5 {
@@ -566,7 +596,7 @@ impl Game {
             }
             return;
         }
-        if pts.len() == 2 && !matches!(self.gesture, Gesture::Button) {
+        if pts.len() == 2 && !matches!(self.gesture, Gesture::Button | Gesture::Spin(_)) {
             out.clear();
             self.gesture = Gesture::Pinch { d0: pts[0].distance(pts[1]).max(1.0) };
         }
@@ -581,9 +611,9 @@ impl Game {
     }
 
     fn layout(&self) -> hud::Layout {
-        let mut ui = Ui::idle(self.world());
-        ui.club = self.club().name.clone();
-        hud::layout(self.display.ui.w, self.display.ui.h, &ui)
+        let club = self.club();
+        let show_spin = club.launch_deg > 0.0;
+        hud::layout(self.display.ui.w, self.display.ui.h, &club.name, show_spin)
     }
 
     fn on_pointer(&mut self, ev: Ptr) {
@@ -605,6 +635,9 @@ impl Game {
                         self.select_club((self.selection.index() + 1) % self.world().clubs.len());
                     }
                     Gesture::Button
+                } else if let Some(ball) = lay.spin.filter(|ball| aiming && ball.contains(x, y)) {
+                    self.set_spin(hud::spin_at(ball, x, y));
+                    Gesture::Spin(ball)
                 } else if aiming && self.near_landing(wx, wy) {
                     Gesture::Aim
                 } else {
@@ -624,6 +657,10 @@ impl Game {
                     self.pan(p - last);
                     self.gesture = Gesture::Pan { last: p };
                 }
+                Gesture::Spin(ball) if aiming && self.meter.is_none() => {
+                    let (x, y) = self.display.ui.native(p.x, p.y);
+                    self.set_spin(hud::spin_at(ball, x, y));
+                }
                 Gesture::Aim if aiming && self.meter.is_none() => {
                     let (x, y) = self.display.world.native(p.x, p.y);
                     self.target_at(x, y);
@@ -631,9 +668,16 @@ impl Game {
                 _ => {}
             },
             Ptr::Up(p) => {
-                if let Gesture::Tap { .. } = self.gesture {
-                    let (x, y) = self.display.world.native(p.x, p.y);
-                    self.tap(x, y);
+                match self.gesture {
+                    Gesture::Spin(ball) if aiming && self.meter.is_none() => {
+                        let (x, y) = self.display.ui.native(p.x, p.y);
+                        self.set_spin(hud::spin_at(ball, x, y));
+                    }
+                    Gesture::Tap { .. } => {
+                        let (x, y) = self.display.world.native(p.x, p.y);
+                        self.tap(x, y);
+                    }
+                    _ => {}
                 }
                 self.gesture = Gesture::Idle;
             }
@@ -679,7 +723,10 @@ impl Game {
 
     fn on_event(&mut self, e: Event) {
         match e {
-            Event::Swing { .. } => self.preview = None,
+            Event::Swing { .. } => {
+                self.preview = None;
+                self.spin = Spin::NONE;
+            }
             Event::Rejected { reason } => self.toast(reason),
             Event::Penalty { surface, .. } => {
                 self.toast(match surface {
@@ -717,12 +764,12 @@ impl Game {
         let w = self.world();
         let club = self.club();
         let stance = w.stance(club.launch_deg, self.target.aim_deg);
-        let key = (club.id.clone(), self.target, w.ball.pos, w.hole.fingerprint(), w.wind, stance);
+        let key = (club.id.clone(), self.target, w.ball.pos, w.hole.fingerprint(), w.wind, stance, self.spin);
         if self.preview.as_ref().is_some_and(|p| p.key == key) {
             return;
         }
-        let power = w.power_for(&club.id, self.target.aim_deg, self.target.distance);
-        let swing = Swing { club: club.id.clone(), aim_deg: self.target.aim_deg, power, accuracy: 0.0 };
+        let power = w.power_for(&club.id, self.target.aim_deg, self.target.distance, self.spin);
+        let swing = Swing { club: club.id.clone(), aim_deg: self.target.aim_deg, power, accuracy: 0.0, spin: self.spin };
         let sim = w.simulate(&swing);
         let landing = sim.contact();
         let dispersion = landing.and_then(|p| dispersion(w, &swing, p));
@@ -739,6 +786,7 @@ impl Game {
             hole_no: self.run.as_ref().map_or(self.round.index(), golf_sim::run::Run::index) + 1,
             club: self.club().name.clone(),
             auto_club: self.selection.is_auto(),
+            spin: self.spin,
             aim_deg: self.target.aim_deg,
             target_power: p.map_or(0.0, |p| p.power),
             meter: self.meter,

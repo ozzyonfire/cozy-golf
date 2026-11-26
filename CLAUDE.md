@@ -64,10 +64,14 @@ cargo drive bench --hole ...                           # ms per frame vs budget
 Art review loop: change art/palette/terrain → `cargo drive art` and a `--png`
 (plus `--crop` on the detail) → look at it → iterate. For motion use `--contact`.
 
-Shots: `{"club"?, "power" 0..1, "aim_deg"?, "accuracy"?}` (aim absolute, world
+Shots: `{"club"?, "power" 0..1, "aim_deg"?, "accuracy"?, "spin"?}` (aim absolute, world
 space, 0° = +x) or `"aim_offset_deg"` relative to the cup; default aims at the
-cup. Omit `club` to use the automatic choice for the pin distance. `accuracy` is the swing meter's strike: 0 pure, -1 full hook, +1 full slice. Look at the
-PNGs (Read tool) to check visuals. After tuning physics or editing a hole, run
+cup. Use `"spin":{"top":-1,"side":0.25}` for full backspin and a little
+right spin. Both axes run from -1 to 1 and default to 0. Positive `top` is
+topspin and positive `side` curves right of travel. Omit `club` to use the
+automatic choice for the pin distance. The swing meter sets `accuracy` to 0
+for a pure strike, -1 for a full hook, or +1 for a full slice. Check the
+rendered PNGs. After tuning physics or editing a hole, run
 `autoplay` on every hole and read the `verdict`.
 
 ## Content format (holes)
@@ -119,18 +123,22 @@ Holes are tall (portrait): tee near the bottom, cup near the top.
   On the green it picks a putter. The club card shows AUTO until you choose
   a club manually. That override lasts until the target moves 7.5 yards
   from where you chose it or the next shot starts.
-  Hit areas come from `hud::layout`, the same rects that are drawn.
+  Tap or drag the ball beside the club card to set spin. Up adds topspin,
+  down adds backspin, and left/right add side spin. Tap the center or press X
+  to clear it. Q/E adjust side spin and T/F adjust top/backspin. Spin resets
+  each shot. Putts have no spin control.
+  Hit areas come from `hud::layout`, the same shapes that are drawn.
 
 ## Swing
 
 - The ring is the *target*. The game solves the power whose pure strike
   reaches it (`World::power_for`, bisection on `World::reach`) and caches the
-  preview keyed on club, aim, distance, ball, hole fingerprint and wind. The
+  preview keyed on club, aim, distance, ball, hole fingerprint, wind, stance and spin. The
   ring is drawn at the preview's `ShotSim::contact()` with its carry in yards
   (`YARDS_PER_UNIT` = 10); the hole card shows the pin distance.
 - The dotted outline shows the first-contact spread for small power and
   swing-meter timing errors. It uses the same sim as the ring, including the
-  current lie, slope, wind and bag upgrades. It is cached with the pure shot
+  current lie, slope, wind, spin and bag upgrades. It is cached with the pure shot
   preview and hidden for putts and while the ball moves. Driver `run` reports
   the outline and its width and depth in tiles.
 - Three-tap meter (`sim/src/meter.rs`, pure, host passes dt): tap 1 starts,
@@ -152,6 +160,13 @@ Holes are tall (portrait): tee near the bottom, cup near the top.
   per shot. Stage positions with `--ball x,y`.
 - In the sim a miss turns the launch by `MISS_AIM_DEG`, curves the flight
   sideways (`World::curve`, `MISS_CURVE`) and loses `MISS_SPEED_LOSS` speed.
+- Backspin raises the flight and checks the bounce. A clean lofted shot
+  with strong backspin can pull back on the green. Topspin lowers the flight
+  and increases rollout. Side spin bends the flight and adds a small kick
+  on bounce. Rough, thick rough and sand reduce spin, and wedges impart
+  more than drivers. Reach and automatic club selection use the chosen spin.
+  Stage the ball icon and its curved aim path with
+  `--preview '{"power":0.7,"spin":{"top":-0.5,"side":0.5}}'`.
 - Check layouts headlessly: default size is portrait (`--touch true` for touch
   hints); `--size 480x270` for desktop, `422x195` for landscape phones,
   `293x633` / `146x316` for zoomed out / in.

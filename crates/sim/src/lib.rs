@@ -19,4 +19,4 @@ pub mod world;
 pub use content::{Club, Diagnostic, Hole, Surface, parse_clubs};
 pub use math::V3;
 pub use round::{HoleScore, Round, RoundInput, RoundReplay, RoundTotal};
-pub use world::{DT, Event, PathPoint, Phase, ShotSim, Snapshot, Swing, TICK_HZ, World, score_name};
+pub use world::{DT, Event, PathPoint, Phase, ShotSim, Snapshot, Spin, Swing, TICK_HZ, World, score_name};

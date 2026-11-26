@@ -41,7 +41,7 @@ delta". Accepted.
 
 ### 2. A narrow input boundary
 
-The only input to hole physics is a `Swing` (`club, power, aim, accuracy`).
+The only input to hole physics is a `Swing` (`club, power, aim, accuracy, spin`).
 `Round` owns the ordered course and scores a hole once it receives the
 `Holed` event. It accepts an explicit `Advance` input between holes. Touch
 gestures, swing meter timing, zoom and camera pans live in the host.

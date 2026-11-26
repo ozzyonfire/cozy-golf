@@ -31,6 +31,7 @@ pub const MISS_AIM_DEG: f32 = 6.0;
 pub const MISS_CURVE: f32 = 1.8;
 /// ...and loses this fraction of club speed.
 pub const MISS_SPEED_LOSS: f32 = 0.12;
+const SIDE_SPIN_CURVE: f32 = 0.9;
 
 /// The only input the hole physics accepts. `aim_deg` is in world space: 0° = +x, 90° = +y.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -42,6 +43,35 @@ pub struct Swing {
     /// curves left of the line of travel), +1 = full slice (late, curves right).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub accuracy: f32,
+    #[serde(default, skip_serializing_if = "Spin::is_zero")]
+    pub spin: Spin,
+}
+
+/// Strike point on the ball face. Positive top rolls forward; positive side
+/// curves right of travel. Each axis takes values from -1 to 1.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Spin {
+    #[serde(skip_serializing_if = "is_zero")]
+    pub top: f32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub side: f32,
+}
+
+impl Spin {
+    pub const NONE: Self = Self { top: 0.0, side: 0.0 };
+
+    pub fn is_zero(&self) -> bool {
+        *self == Self::NONE
+    }
+
+    /// Keep the requested point within the face of the ball.
+    pub fn on_ball(self) -> Self {
+        let top = self.top.clamp(-1.0, 1.0);
+        let side = self.side.clamp(-1.0, 1.0);
+        let radius = math::sqrt(top * top + side * side).max(1.0);
+        Self { top: top / radius, side: side / radius }
+    }
 }
 
 fn is_zero(v: &f32) -> bool {
@@ -87,8 +117,10 @@ pub struct World {
     pub tick: u64,
     pub shot_ticks: u32,
     pub last_rest: V3,
-    /// Sideways acceleration of the current shot (from a mis-hit).
+    /// Sideways acceleration of the current shot (from spin and mis-hit).
     pub curve: f32,
+    spin: Spin,
+    flight_gravity: f32,
     tuning: Vec<(String, ClubTuning)>,
     relics: Vec<Relic>,
     water_skip_used: bool,
@@ -161,6 +193,8 @@ impl World {
             shot_ticks: 0,
             last_rest: tee,
             curve: 0.0,
+            spin: Spin::NONE,
+            flight_gravity: GRAVITY,
             tuning: Vec::new(),
             relics: Vec::new(),
             water_skip_used: false,
@@ -295,8 +329,12 @@ impl World {
 
     /// The power (0..1) whose pure strike reaches `dist`, by bisection on
     /// `reach`. Clamps to full power when `dist` is out of range.
-    pub fn power_for(&self, club: &str, aim_deg: f32, dist: f32) -> f32 {
-        let at = |power: f32| self.reach(&Swing { club: club.into(), aim_deg, power, accuracy: 0.0 });
+    pub fn power_for(&self, club: &str, aim_deg: f32, dist: f32, spin: Spin) -> f32 {
+        let mut swing = Swing { club: club.into(), aim_deg, power: 0.0, accuracy: 0.0, spin };
+        let mut at = |power: f32| {
+            swing.power = power;
+            self.reach(&swing)
+        };
         if at(1.0) <= dist {
             return 1.0;
         }
@@ -314,8 +352,10 @@ impl World {
             ev.push(Event::Rejected { reason: format!("unknown club '{}' (have: {})", s.club, have.join(", ")) });
             return;
         };
-        if !(s.power.is_finite() && s.aim_deg.is_finite() && s.accuracy.is_finite()) {
-            ev.push(Event::Rejected { reason: "power, aim_deg and accuracy must be finite".into() });
+        if !(s.power.is_finite() && s.aim_deg.is_finite() && s.accuracy.is_finite()
+            && s.spin.top.is_finite() && s.spin.side.is_finite())
+        {
+            ev.push(Event::Rejected { reason: "power, aim_deg, accuracy and spin must be finite".into() });
             return;
         }
         let tuning = self.tuning.iter().find(|(id, _)| *id == club.id)
@@ -334,6 +374,17 @@ impl World {
         let a = math::rad(s.aim_deg + slope.aim_delta_deg + miss * aim_error * tuning.miss);
         let th = math::rad(loft);
         self.curve = miss * MISS_CURVE * tuning.miss * lie.miss_curve;
+        self.spin = Spin::NONE;
+        self.flight_gravity = GRAVITY;
+        if !is_putter && !s.spin.is_zero() {
+            let loft_grip = (club.launch_deg / 48.0).clamp(0.25, 1.0);
+            let grip = lie.spin_grip * loft_grip;
+            let spin = s.spin.on_ball();
+            self.spin = Spin { top: spin.top * grip, side: spin.side * grip };
+            // Model lift from backspin and downward force from topspin.
+            self.flight_gravity = GRAVITY * (1.0 + 0.10 * self.spin.top);
+            self.curve += SIDE_SPIN_CURVE * self.spin.side;
+        }
         let horiz = speed * math::cos(th);
         self.ball.vel = V3::new(math::cos(a) * horiz, math::sin(a) * horiz, speed * math::sin(th));
         self.ball.airborne = self.ball.vel.z > 0.0;
@@ -346,7 +397,7 @@ impl World {
 
     fn fly(&mut self, ev: &mut Vec<Event>) {
         let mut v = self.ball.vel;
-        v.z -= GRAVITY * DT;
+        v.z -= self.flight_gravity * DT;
         let h = math::sqrt(v.x * v.x + v.y * v.y);
         if self.curve != 0.0 && h > 1e-3 {
             // Right of travel is (-vy, vx) with y pointing down the screen.
@@ -395,7 +446,29 @@ impl World {
                 restitution *= 0.55;
                 self.soft_bounce_used = true;
             }
-            v = (v - normal_part) * keep - normal_part * restitution;
+            if self.spin.top < 0.0 {
+                keep *= 1.0 + 0.75 * self.spin.top;
+                restitution *= 1.0 + 0.70 * self.spin.top;
+            } else if self.spin.top > 0.0 {
+                keep *= 1.0 + 0.42 * self.spin.top;
+            }
+            let tangent = v - normal_part;
+            // A clean, strongly spun wedge can pull back on a receptive green.
+            if surface == Surface::Green && self.spin.top < -0.78 {
+                let zip = ((-self.spin.top - 0.78) / 0.22).min(1.0);
+                keep -= 0.36 * zip;
+            }
+            v = tangent * keep - normal_part * restitution;
+            if self.spin.side != 0.0 {
+                v += n.cross(tangent) * (0.10 * self.spin.side);
+            }
+            if !self.spin.is_zero() {
+                // Contact uses up most of the spin. Preserve the original miss curve.
+                self.curve -= SIDE_SPIN_CURVE * self.spin.side * 0.75;
+                self.spin.top *= 0.25;
+                self.spin.side *= 0.25;
+                self.flight_gravity = GRAVITY * (1.0 + 0.10 * self.spin.top);
+            }
         }
         ev.push(Event::Bounce { surface, at: p });
         if v.dot(n) < MIN_BOUNCE {
@@ -512,7 +585,7 @@ mod tests {
     }
 
     fn shot(club: &str, power: f32) -> Swing {
-        Swing { club: club.into(), aim_deg: 0.0, power, accuracy: 0.0 }
+        Swing { club: club.into(), aim_deg: 0.0, power, accuracy: 0.0, spin: Spin::NONE }
     }
 
     #[test]
@@ -559,7 +632,7 @@ mod tests {
         let ordinary = setup(vec![]);
         let grippy = setup(vec![Relic::GreenGrip]);
         let target = Target { aim_deg: 0.0, distance: ordinary.reach(&shot("putter", 0.90)) };
-        let pick = |world: &World| world.clubs[auto_club(world, target).unwrap()].id.clone();
+        let pick = |world: &World| world.clubs[auto_club(world, target, Spin::NONE).unwrap()].id.clone();
 
         assert_eq!(pick(&ordinary), "putter");
         assert_eq!(pick(&grippy), "bank_putter");

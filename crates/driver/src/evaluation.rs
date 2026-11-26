@@ -250,8 +250,9 @@ fn plan(world: &World) -> Option<Swing> {
             let swing = Swing {
                 club: putter.id.clone(),
                 aim_deg,
-                power: world.power_for(&putter.id, aim_deg, distance + 0.20),
+                power: world.power_for(&putter.id, aim_deg, distance + 0.20, golf_sim::Spin::NONE),
                 accuracy: 0.0,
+                spin: golf_sim::Spin::NONE,
             };
             let preview = world.simulate(&swing);
             if preview.end.phase == Phase::Holed {
@@ -283,6 +284,7 @@ fn plan(world: &World) -> Option<Swing> {
                     aim_deg,
                     power: (power * scale).min(1.0),
                     accuracy: 0.0,
+                    spin: golf_sim::Spin::NONE,
                 };
                 let risk = if on_green { 0.9 } else { offset.abs() * 0.012 };
                 let preview = world.simulate(&swing);

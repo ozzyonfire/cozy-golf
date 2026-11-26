@@ -336,6 +336,7 @@ mod tests {
             aim_deg: 0.0,
             power,
             accuracy: 0.0,
+            spin: crate::Spin::NONE,
         })
     }
 

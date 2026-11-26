@@ -1,6 +1,6 @@
 //! Shared aiming decisions and a sampled first-contact envelope.
 
-use crate::{Phase, Surface, Swing, V3, World, math};
+use crate::{Phase, Spin, Surface, Swing, V3, World, math};
 use serde::Serialize;
 
 const COMFORTABLE_POWER: f32 = 0.95;
@@ -35,7 +35,7 @@ impl Target {
 /// prefer the shorter club. If no club is comfortable, use the shortest
 /// that still reaches at full power, or the farthest contact or finish
 /// after rollout. Use the putting clubs on the green.
-pub fn auto_club(world: &World, target: Target) -> Option<usize> {
+pub fn auto_club(world: &World, target: Target, spin: Spin) -> Option<usize> {
     let putting = world.surface() == Surface::Green;
     let has_matching_club = world
         .clubs
@@ -53,6 +53,7 @@ pub fn auto_club(world: &World, target: Target) -> Option<usize> {
             aim_deg: target.aim_deg,
             power: COMFORTABLE_POWER,
             accuracy: 0.0,
+            spin,
         };
         let reach = world.reach(&swing);
         if reach >= target.distance {
@@ -188,17 +189,17 @@ impl ClubSelection {
         self.manual_target = Some(target);
     }
 
-    pub fn retarget(&mut self, world: &World, target: Target) {
+    pub fn retarget(&mut self, world: &World, target: Target, spin: Spin) {
         if self
             .manual_target
             .is_none_or(|anchor| target.moved_from(anchor))
         {
-            self.reset(world, target);
+            self.reset(world, target, spin);
         }
     }
 
-    pub fn reset(&mut self, world: &World, target: Target) {
+    pub fn reset(&mut self, world: &World, target: Target, spin: Spin) {
         self.manual_target = None;
-        self.index = auto_club(world, target).unwrap_or(0);
+        self.index = auto_club(world, target, spin).unwrap_or(0);
     }
 }
