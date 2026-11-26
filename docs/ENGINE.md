@@ -43,8 +43,11 @@ delta". Accepted.
 
 The only input to hole physics is a `Swing` (`club, power, aim, accuracy, spin`).
 `Round` owns the ordered course and scores a hole once it receives the
-`Holed` event. It accepts an explicit `Advance` input between holes. Touch
-gestures, swing meter timing, zoom and camera pans live in the host.
+`Holed` event. It accepts an explicit `Advance` input between holes.
+Declaring an unplayable lie and taking relief are explicit round and run
+inputs. The sim tracks water entry, validates drop locations, and resolves
+the chosen rule. Touch gestures, swing meter timing, zoom and camera pans
+live in the host.
 
 **Why:** if a player action can't be written as sim input, the driver can't
 reproduce it, and bugs in it can't be pinned down. A narrow boundary also

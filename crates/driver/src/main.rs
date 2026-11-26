@@ -3,7 +3,7 @@
 
 use golf_driver::search::search;
 use golf_sim::aim::{Dispersion, Target, auto_club, dispersion};
-use golf_sim::{Club, Event, Hole, Phase, Spin, Surface, Swing, V3, World, parse_clubs, score_name};
+use golf_sim::{Club, Event, Hole, Phase, ReliefChoice, ReliefTaken, Spin, Surface, Swing, V3, World, parse_clubs, score_name};
 use golf_view::{Scene, Ui, display::Display, raster::Canvas};
 use golf_view::sfx::{self, Cue};
 use serde::{Deserialize, Serialize};
@@ -215,12 +215,53 @@ fn parse_meter(v: &str, world: &World, loft: Option<f32>, aim_deg: f32) -> Resul
     Ok(Meter { cursor: m.cursor, stage, ..meter })
 }
 
-/// Same format the game writes to replays/.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+enum Command {
+    Swing(ShotSpec),
+    Action(ScriptAction),
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum ScriptAction {
+    DeclareUnplayable,
+    Relief(ReliefChoice),
+}
+
+impl ScriptAction {
+    fn apply(self, world: &mut World) -> Result<Vec<Event>, String> {
+        let events = match self {
+            Self::DeclareUnplayable => world.declare_unplayable(),
+            Self::Relief(choice) => world.take_relief(choice),
+        };
+        if let Some(Event::Rejected { reason }) = events.first() {
+            return Err(reason.clone());
+        }
+        Ok(events)
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Replay {
+    #[serde(default = "legacy_replay_version")]
+    version: u32,
     hole: String,
     seed: u64,
-    shots: Vec<ShotSpec>,
+    shots: Vec<Command>,
+}
+
+const REPLAY_VERSION: u32 = 2;
+
+fn legacy_replay_version() -> u32 {
+    1
+}
+
+fn collect_relief(events: &[Event], relief: &mut Vec<ReliefTaken>) {
+    relief.extend(events.iter().filter_map(|event| match event {
+        Event::Relief(taken) => Some(*taken),
+        _ => None,
+    }));
 }
 
 #[derive(Serialize)]
@@ -272,28 +313,31 @@ fn play(
     }
 }
 
-fn parse_shots(args: &Args) -> Result<Vec<ShotSpec>, String> {
+fn parse_shots(args: &Args) -> Result<Vec<Command>, String> {
     let mut shots = Vec::new();
     if let Some(f) = args.get("shots") {
         shots = serde_json::from_str(&read(Path::new(f))?).map_err(|e| format!("{f}: {e}"))?;
     }
     for s in args.all("shot") {
-        shots.push(serde_json::from_str(s).map_err(|e| format!("--shot '{s}': {e}"))?);
+        shots.push(Command::Swing(serde_json::from_str(s).map_err(|e| format!("--shot '{s}': {e}"))?));
     }
     Ok(shots)
 }
 
-/// World after loading the hole and applying --replay / --shots / --shot.
-fn setup(args: &Args) -> Result<(World, Vec<ShotSpec>), String> {
-    let (hole_path, seed, mut shots) = match args.get("replay") {
+/// Load the starting world and ordered replay or script entries.
+fn setup(args: &Args) -> Result<(World, Vec<Command>), String> {
+    let (hole_path, seed, mut shots, legacy) = match args.get("replay") {
         Some(f) => {
             let r: Replay = serde_json::from_str(&read(Path::new(f))?).map_err(|e| format!("{f}: {e}"))?;
-            (r.hole, r.seed, r.shots)
+            if !matches!(r.version, 1 | REPLAY_VERSION) {
+                return Err(format!("{f}: unsupported hole replay version {}", r.version));
+            }
+            (r.hole, r.seed, r.shots, r.version == 1)
         }
-        None => (args.req("hole")?.to_string(), args.num("seed", 1u64)?, Vec::new()),
+        None => (args.req("hole")?.to_string(), args.num("seed", 1u64)?, Vec::new(), false),
     };
     shots.extend(parse_shots(args)?);
-    let world = World::new(load_hole(&hole_path)?, load_clubs(args)?, seed);
+    let world = World::new(load_hole(&hole_path)?, load_clubs(args)?, seed).with_legacy_penalties(legacy);
     Ok((world, shots))
 }
 
@@ -541,7 +585,7 @@ fn record_cues(timeline: &mut Option<Vec<serde_json::Value>>, tick: u64, events:
 }
 
 fn cmd_run(args: &Args) -> Result<(), String> {
-    if let Some(screen) = args.get("screen") {
+    if let Some(screen) = args.get("screen").filter(|s| *s != "relief") {
         return match screen {
             "runstart" | "offer" | "runstatus" | "runend" => run::stage(args, screen),
             _ => round::stage(args, screen),
@@ -579,16 +623,23 @@ fn cmd_run(args: &Args) -> Result<(), String> {
     }
     let mut reports = Vec::new();
     let mut skipped = 0;
-    for spec in &shots {
+    let implicit_replay = args.get("replay").is_none()
+        && shots.iter().all(|command| matches!(command, Command::Swing(_)));
+    let mut relief = Vec::new();
+    for (i, command) in shots.iter().enumerate() {
         if world.phase == Phase::Holed {
             skipped += 1;
             continue;
         }
-        let swing = spec.resolve(&world);
-        let automatic = spec.club.is_none();
-        club = Some(swing.club.clone());
-        let aim_deg = swing.aim_deg;
-        let mut on_tick = |w: &World, ev: &[Event]| {
+        let replay_events = if matches!(command, Command::Swing(_)) && world.phase == Phase::Relief {
+            if !implicit_replay {
+                return Err(format!("entry {}: choose relief before swinging", i + 1));
+            }
+            world.take_relief(ReliefChoice::Replay)
+        } else {
+            Vec::new()
+        };
+        let mut on_tick = |w: &World, ev: &[Event], club: Option<&str>, aim_deg, automatic| {
             scene.on_step(w, ev);
             record_cues(&mut sfx, w.tick, ev);
             if tracing {
@@ -596,13 +647,37 @@ fn cmd_run(args: &Args) -> Result<(), String> {
                 trace.push('\n');
             }
             if rec.active() && (w.phase != Phase::Moving || w.tick.is_multiple_of(rec.every)) {
-                let mut ui = ui_for(w, args, club.as_deref());
+                let mut ui = ui_for(w, args, club);
                 ui.aim_deg = aim_deg;
                 ui.auto_club = automatic;
                 rec.capture(&mut scene, w, &ui);
             }
         };
-        reports.push(play(&mut world, swing, automatic, &mut on_tick));
+        if !replay_events.is_empty() {
+            on_tick(&world, &replay_events, club.as_deref(), world.aim_to_cup_deg(), false);
+            collect_relief(&replay_events, &mut relief);
+        }
+        match command {
+            Command::Swing(spec) => {
+                let swing = spec.resolve(&world);
+                let automatic = spec.club.is_none();
+                let aim_deg = swing.aim_deg;
+                club = Some(swing.club.clone());
+                let report = play(&mut world, swing, automatic, &mut |w, events| {
+                    on_tick(w, events, club.as_deref(), aim_deg, automatic);
+                });
+                collect_relief(&report.events, &mut relief);
+                reports.push(report);
+            }
+            Command::Action(action) => {
+                let events = action.apply(&mut world).map_err(|e| format!("entry {}: {e}", i + 1))?;
+                on_tick(&world, &events, club.as_deref(), world.aim_to_cup_deg(), false);
+                collect_relief(&events, &mut relief);
+            }
+        }
+    }
+    if args.get("screen") == Some("relief") && world.phase != Phase::Relief {
+        return Err("--screen relief: finish the script in water or declare unplayable".into());
     }
     // Keep time running so effects (splashes, sparkles) play out on camera.
     let settle: u64 = args.num("settle", 0)?;
@@ -639,6 +714,10 @@ fn cmd_run(args: &Args) -> Result<(), String> {
         let swing = Swing { club: club.into(), aim_deg: target.aim_deg, power, accuracy: 0.0, spin: Spin::NONE };
         set_preview(&world, &mut ui, swing, true);
     }
+    ui.relief_distance = args.num("relief-distance", 0.0)?;
+    if !ui.relief_distance.is_finite() || ui.relief_distance < 0.0 {
+        return Err("--relief-distance must be finite and nonnegative".into());
+    }
     if let Some(f) = args.get("png") {
         if let Some(t) = args.get("toast") {
             ui.toast = Some(t.to_string());
@@ -659,6 +738,7 @@ fn cmd_run(args: &Args) -> Result<(), String> {
         auto_club: Option<&'a str>,
         dispersion: Option<Dispersion>,
         shots: Vec<ShotReport>,
+        relief: Vec<ReliefTaken>,
         skipped_after_holed: usize,
         result: Option<String>,
         last: golf_sim::Snapshot,
@@ -672,6 +752,7 @@ fn cmd_run(args: &Args) -> Result<(), String> {
         auto_club: suggested,
         dispersion: ui.dispersion,
         shots: reports,
+        relief,
         skipped_after_holed: skipped,
         result: (world.phase == Phase::Holed).then(|| score_name(world.strokes, world.hole.par)),
         last: world.snapshot(),
@@ -689,9 +770,22 @@ fn club_ids(world: &World, only: Option<&str>) -> Vec<String> {
 
 fn cmd_best(args: &Args) -> Result<(), String> {
     let (mut world, shots) = setup(args)?;
-    for s in &shots {
-        let swing = s.resolve(&world);
-        play(&mut world, swing, s.club.is_none(), &mut |_, _| {});
+    for command in &shots {
+        match command {
+            Command::Swing(s) => {
+                if world.phase == Phase::Relief {
+                    world.take_relief(ReliefChoice::Replay);
+                }
+                let swing = s.resolve(&world);
+                play(&mut world, swing, s.club.is_none(), &mut |_, _| {});
+            }
+            Command::Action(action) => {
+                action.apply(&mut world)?;
+            }
+        }
+    }
+    if world.phase == Phase::Relief {
+        world.take_relief(ReliefChoice::Replay);
     }
     if world.phase == Phase::Holed {
         return Err("ball is already holed".into());

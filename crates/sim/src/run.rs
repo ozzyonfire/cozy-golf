@@ -6,7 +6,7 @@ use crate::content::{ClubTuning, Reward, RunContent, STARTER_CLUBS, Upgrade};
 use crate::r#gen::{self, Params};
 use crate::rng::Rng;
 use crate::{
-    Club, Diagnostic, Event, Hole, HoleScore, Phase, Round, RoundInput, RoundTotal, Swing, World,
+    Club, Diagnostic, Event, Hole, HoleScore, Phase, ReliefChoice, Round, RoundInput, RoundTotal, Swing, World,
 };
 
 pub const HOLES: usize = 9;
@@ -17,6 +17,8 @@ pub const MAX_ACORNS: u32 = 13;
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RunInput {
     Swing(Swing),
+    DeclareUnplayable,
+    Relief(ReliefChoice),
     Choose { index: usize },
     Advance,
 }
@@ -30,7 +32,8 @@ pub struct RunReplay {
 }
 
 impl RunReplay {
-    pub const VERSION: u32 = 2;
+    pub const LEGACY_VERSION: u32 = 2;
+    pub const VERSION: u32 = 3;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -49,6 +52,7 @@ pub struct Run {
     offer_rng: Rng,
     round: Round,
     input: Vec<RunInput>,
+    relief_taken: Vec<(usize, crate::ReliefTaken)>,
     content: RunContent,
     starters: Vec<Club>,
     acquired: Vec<usize>,
@@ -100,11 +104,17 @@ impl Run {
             content,
             starters,
             input: Vec::new(),
+            relief_taken: Vec::new(),
             acquired: Vec::new(),
             offers: Vec::new(),
             acorns: START_ACORNS,
             phase: RunPhase::Playing,
         })
+    }
+
+    pub fn with_legacy_penalties(mut self, legacy: bool) -> Self {
+        self.round = self.round.with_legacy_penalties(legacy);
+        self
     }
 
     pub fn world(&self) -> &World {
@@ -154,9 +164,13 @@ impl Run {
         })
     }
 
+    pub fn relief_taken(&self) -> &[(usize, crate::ReliefTaken)] {
+        &self.relief_taken
+    }
+
     pub fn replay(&self) -> RunReplay {
         RunReplay {
-            version: RunReplay::VERSION,
+            version: if self.world().legacy_penalties { RunReplay::LEGACY_VERSION } else { RunReplay::VERSION },
             seed: self.seed,
             inputs: self.input.clone(),
         }
@@ -182,15 +196,15 @@ impl Run {
                 reason: reason.into(),
             }]
         };
-        let swing = match input {
+        let round_input = match &input {
             Some(RunInput::Choose { index }) => {
-                if self.phase != RunPhase::Offer || index >= self.offers.len() {
+                if self.phase != RunPhase::Offer || *index >= self.offers.len() {
                     return rejected("choose one of the three current offers");
                 }
-                self.acquired.push(self.offers[index]);
+                self.acquired.push(self.offers[*index]);
                 self.offers.clear();
                 self.phase = RunPhase::Ready;
-                self.input.push(RunInput::Choose { index });
+                self.input.push(RunInput::Choose { index: *index });
                 return Vec::new();
             }
             Some(RunInput::Advance) => {
@@ -206,21 +220,25 @@ impl Run {
                 self.input.push(RunInput::Advance);
                 return events;
             }
-            Some(RunInput::Swing(swing)) => {
-                if self.phase != RunPhase::Playing {
-                    return rejected("no hole is in play");
-                }
-                Some(swing)
-            }
+            Some(_) if self.phase != RunPhase::Playing => return rejected("no hole is in play"),
+            Some(RunInput::Swing(swing)) => Some(RoundInput::Swing(swing.clone())),
+            Some(RunInput::DeclareUnplayable) => Some(RoundInput::DeclareUnplayable),
+            Some(RunInput::Relief(choice)) => Some(RoundInput::Relief(*choice)),
             None if self.phase != RunPhase::Playing => return Vec::new(),
             None => None,
         };
-        let events = self.round.step(swing.clone().map(RoundInput::Swing));
-        if let Some(swing) = swing
-            && events.iter().any(|e| matches!(e, Event::Swing { .. }))
+        let accepted = self.round.inputs().len();
+        let events = self.round.step(round_input);
+        if let Some(input) = input
+            && self.round.inputs().len() > accepted
         {
-            self.input.push(RunInput::Swing(swing));
+            self.input.push(input);
         }
+        let hole = self.index() + 1;
+        self.relief_taken.extend(events.iter().filter_map(|event| match event {
+            Event::Relief(taken) => Some((hole, *taken)),
+            _ => None,
+        }));
         let world = self.world();
         if world.phase == Phase::Holed {
             self.acorns = score_acorns(self.acorns, world.strokes, world.hole.par);
@@ -412,6 +430,41 @@ mod tests {
                 .eq(original.acquired().map(|u| &u.id))
         );
         assert_eq!(actual.world().ball.pos, original.world().ball.pos);
+    }
+
+    #[test]
+    fn explicit_water_relief_replays_through_run_inputs() {
+        let make = || {
+            let mut run = fixture(17);
+            let hole = Hole::parse(
+                "pond.json",
+                r#"{
+                    "name": "Pond", "par": 3, "tee": [1, 1], "cup": [8, 1],
+                    "surface": ["FTFWWFFFG", "FTFWWFFFG", "FTFWWFFFG"],
+                    "height": ["000000000", "000000000", "000000000"],
+                    "wind": [0, 0]
+                }"#,
+            )
+            .unwrap();
+            run.round = Round::new(vec![hole], content().0, 17).unwrap();
+            run
+        };
+        let mut played = make();
+        let shot = putt(1.0);
+        played.apply(shot.clone()).unwrap();
+        assert_eq!(played.world().phase, Phase::Relief);
+        assert!(played.apply(shot).is_err());
+        played.apply(RunInput::Relief(ReliefChoice::DropBeside)).unwrap();
+        let saved: RunReplay = serde_json::from_str(
+            &serde_json::to_string(&played.replay()).unwrap(),
+        ).unwrap();
+        let mut replay = make();
+        for input in saved.inputs {
+            replay.apply(input).unwrap();
+        }
+        assert_eq!(played.relief_taken(), replay.relief_taken());
+        assert_eq!(played.world().ball.pos, replay.world().ball.pos);
+        assert_eq!(played.world().strokes, 2);
     }
 
     #[test]

@@ -28,11 +28,18 @@ fn write_frame(
     write_frame_png(args, Path::new(path), frame)
 }
 
+fn relief_event(event: &Event) -> Option<golf_sim::ReliefTaken> {
+    match event {
+        Event::Relief(taken) => Some(*taken),
+        _ => None,
+    }
+}
+
 pub fn replay(args: &Args) -> Result<(), String> {
     let path = args.req("replay")?;
     let replay: RoundReplay =
         serde_json::from_str(&read(Path::new(path))?).map_err(|e| format!("{path}: {e}"))?;
-    if replay.version != RoundReplay::VERSION {
+    if !matches!(replay.version, RoundReplay::VERSION | RoundReplay::LEGACY_VERSION) {
         return Err(format!(
             "{path}: unsupported round replay version {}",
             replay.version
@@ -43,7 +50,9 @@ pub fn replay(args: &Args) -> Result<(), String> {
         .iter()
         .map(|p| load_hole(p))
         .collect::<Result<Vec<_>, _>>()?;
-    let mut round = Round::new(holes, load_clubs(args)?, replay.seed)?;
+    let mut round = Round::new(holes, load_clubs(args)?, replay.seed)?
+        .with_legacy_penalties(replay.version == RoundReplay::LEGACY_VERSION);
+    let mut relief = Vec::new();
     let (mut scene, display) = new_scene(args)?;
 
     for (i, input) in replay.inputs.into_iter().enumerate() {
@@ -56,12 +65,14 @@ pub fn replay(args: &Args) -> Result<(), String> {
                 round.index() + 1
             ));
         }
+        relief.extend(events.iter().filter_map(relief_event));
         if advance {
             scene.reset();
         } else {
             scene.on_step(round.world(), &events);
             while round.world().phase == Phase::Moving {
                 let events = round.step(None);
+                relief.extend(events.iter().filter_map(relief_event));
                 scene.on_step(round.world(), &events);
             }
         }
@@ -93,6 +104,7 @@ pub fn replay(args: &Args) -> Result<(), String> {
         "total": total,
         "vs_par": total.vs_par(),
         "last": round.world().snapshot(),
+        "relief": relief,
     }));
     Ok(())
 }

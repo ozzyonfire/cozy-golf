@@ -389,7 +389,7 @@ fn description(c: &mut Canvas, r: Rect, y: i32, text: &str) {
     copy(c, r, y, &line, 1);
 }
 
-pub(crate) fn status(c: &mut Canvas, status: &Status<'_>) {
+pub(crate) fn status(c: &mut Canvas, status: &Status<'_>, relief: bool) {
     let relics = &status.relics;
     let mut label = format!("{}   HOLE {}/{HOLES}", status.acorns, status.index + 1);
     let relic_width = 13 * relics.len() as i32;
@@ -398,7 +398,9 @@ pub(crate) fn status(c: &mut Canvas, status: &Status<'_>) {
     }
     let label_width = font::width(&label, 1);
     let width = 24 + label_width + relic_width;
-    let (x, y) = if c.h < 150 {
+    let (x, y) = if relief {
+        (6, 42)
+    } else if c.h < 150 {
         (6, c.h as i32 - 55)
     } else {
         ((c.w as i32 - width) / 2, 79)

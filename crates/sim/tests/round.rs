@@ -45,7 +45,7 @@ fn hole_out(round: &mut Round) {
         .map(|p| putt(aim, p as f32 / 20.0))
         .find(|input| match input {
             RoundInput::Swing(swing) => world.simulate(swing).end.phase == Phase::Holed,
-            RoundInput::Advance => false,
+            _ => false,
         })
         .expect("fixture admits a single putt");
     let events = settle(round, input);
@@ -127,4 +127,63 @@ fn serialized_inputs_replay_a_complete_round() {
         serde_json::to_value(actual.world().snapshot()).unwrap(),
         serde_json::to_value(played.world().snapshot()).unwrap()
     );
+}
+
+fn water_round() -> Round {
+    let src = r#"{
+        "name": "Pond", "par": 3, "tee": [1, 1], "cup": [8, 1],
+        "surface": ["FTFWWFFFG", "FTFWWFFFG", "FTFWWFFFG"],
+        "height": ["000000000", "000000000", "000000000"],
+        "wind": [0, 0]
+    }"#;
+    let hole = Hole::parse("pond.json", src).unwrap();
+    let clubs = parse_clubs("clubs.json", include_str!("../../../content/clubs.json")).unwrap();
+    Round::new(vec![hole], clubs, 1).unwrap()
+}
+
+#[test]
+fn choice_and_legacy_replays_keep_their_recorded_penalty_rules() {
+    use golf_sim::ReliefChoice;
+    let shot = putt(0.0, 1.0);
+    let mut explicit = water_round();
+    settle(&mut explicit, shot.clone());
+    assert_eq!(explicit.world().phase, Phase::Relief);
+    assert!(matches!(
+        explicit.step(Some(shot.clone())).as_slice(),
+        [Event::Rejected { .. }]
+    ));
+    for _ in 0..30 {
+        explicit.step(None);
+    }
+    assert_eq!(explicit.world().phase, Phase::Relief);
+    let choice = RoundInput::Relief(ReliefChoice::BackOnLine { distance: 0.7 });
+    assert!(matches!(
+        explicit.step(Some(choice.clone())).as_slice(),
+        [Event::Relief(_)]
+    ));
+    let saved = serde_json::to_string(explicit.inputs()).unwrap();
+    assert_eq!(explicit.inputs(), &[shot.clone(), choice]);
+    let mut replayed = water_round();
+    for input in serde_json::from_str::<Vec<RoundInput>>(&saved).unwrap() {
+        let events = settle(&mut replayed, input);
+        assert!(!events.iter().any(|e| matches!(e, Event::Rejected { .. })));
+    }
+    assert_eq!(explicit.world().strokes, replayed.world().strokes);
+    assert_eq!(explicit.world().ball.pos, replayed.world().ball.pos);
+
+    let saved = RoundReplay {
+        version: 1,
+        holes: vec!["pond.json".into()],
+        seed: 1,
+        inputs: vec![shot.clone(), shot],
+    };
+    let decoded: RoundReplay = serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+    let mut legacy = water_round().with_legacy_penalties(decoded.version == RoundReplay::LEGACY_VERSION);
+    for input in decoded.inputs {
+        let events = settle(&mut legacy, input);
+        assert!(matches!(events.last(), Some(Event::Penalty { .. })));
+        assert_eq!(legacy.world().phase, Phase::Aiming);
+        assert_eq!(legacy.world().ball.pos, legacy.world().hole.tee);
+    }
+    assert_eq!(legacy.world().strokes, 4);
 }

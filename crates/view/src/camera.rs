@@ -115,6 +115,12 @@ impl Rig {
         (self.view.0 as usize, self.view.1 as usize)
     }
 
+    pub(crate) fn relief_panel_top(&self) -> f32 {
+        let ui_w = (self.view.0 / self.ui_to_world).round() as usize;
+        let ui_h = (self.view.1 / self.ui_to_world).round() as usize;
+        crate::hud::relief_layout(ui_w, ui_h).panel.y as f32 * self.ui_to_world
+    }
+
     fn clamp(&self, c: (f32, f32), b: &Bounds) -> (f32, f32) {
         (clamp_axis(c.0, self.view.0, b.min_x, b.max_x), clamp_axis(c.1, self.view.1, b.min_y, b.max_y))
     }
@@ -125,6 +131,16 @@ impl Rig {
         match world.phase {
             Phase::Moving => self.clamp(ball, bounds),
             Phase::Holed => self.clamp(cup, bounds),
+            Phase::Relief => {
+                let reference = top(world.relief_reference().unwrap_or(world.ball.pos));
+                let replay = top(world.last_rest);
+                let dx = (replay.0 - reference.0).clamp(-self.view.0 * 0.35, self.view.0 * 0.35);
+                let dy = (replay.1 - reference.1).clamp(-self.view.1 * 0.35, self.view.1 * 0.35);
+                let top = 44.0 * self.ui_to_world;
+                let bottom = self.relief_panel_top().max(top + 28.0);
+                let y = (top + bottom) * 0.5 - (dy * 0.5).clamp((top - bottom) * 0.3, (bottom - top) * 0.3);
+                (reference.0 + dx * 0.5, reference.1 + self.view.1 * 0.5 - y)
+            }
             Phase::Aiming => {
                 let c = self.clamp(((ball.0 + cup.0) / 2.0, (ball.1 + cup.1) / 2.0), bounds);
                 self.keep_ball_clear(c, ball)
@@ -152,6 +168,11 @@ impl Rig {
             self.manual = false;
         }
         let b = Bounds::of(&world.hole);
+        if world.phase == Phase::Relief && !self.manual {
+            self.centre = self.target(world, &b);
+            self.snapped = true;
+            return;
+        }
         if !self.snapped {
             self.centre = self.target(world, &b);
             self.snapped = true;
