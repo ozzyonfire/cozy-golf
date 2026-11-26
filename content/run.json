@@ -9,6 +9,7 @@
     {"id":"wind_ribbon","name":"Wind Ribbon","description":"Halves the effect of wind","reward":{"type":"relic","rule":"calm_wind"}},
     {"id":"four_leaf","name":"Four Leaf","description":"One free hazard retry per hole","reward":{"type":"relic","rule":"mulligan"}},
     {"id":"dewdrop","name":"Dewdrop","description":"A softer first bounce on turf","reward":{"type":"relic","rule":"soft_bounce"}},
+    {"id":"swallow_feather","name":"Swallow Feather","description":"Draws and fades bend much more","reward":{"type":"relic","rule":"shot_shaping"}},
     {"id":"moss_marble","name":"Moss Marble","description":"Putts roll slower on the green","reward":{"type":"relic","rule":"green_grip"}},
     {"id":"mulligan_acorn","name":"Mulligan Acorn","description":"Undo your last shot for free","reward":{"type":"item","effect":"mulligan"}},
     {"id":"still_air","name":"Still Air","description":"No wind on your next shot","reward":{"type":"item","effect":"still_air"}},

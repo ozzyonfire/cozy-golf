@@ -244,7 +244,9 @@ three holes give the player different choices around hazards.
   crosswind drift. A lofted punch plays as a chip-and-run from fringe and
   second cut. For a chip from the fringe, select a lofted club when AUTO
   starts on the putter.
-- Flop flies steeply with short carry and a soft bounce. Thick rough and sand
+- Flop flies steeply with short carry and a soft bounce. A full flop carries
+  about 60% of the club's normal carry (sand wedge about 26 yd) and stops
+  within a yard. Thick rough and sand
   further shorten it and tighten its strike window. It requires a club with
   at least 40° of loft. The lob wedge gives the steepest flop for short
   targets. Selecting FLOP in the HUD picks an eligible club if needed.
@@ -285,8 +287,11 @@ three holes give the player different choices around hazards.
 - Backspin raises the flight and checks the bounce. A clean lofted shot
   with strong backspin can pull back on the green. Topspin lowers the flight
   and increases rollout. Side spin bends the flight and adds a small kick
-  on bounce. Rough, thick rough and sand reduce spin, and wedges impart
-  more than drivers. Reach and automatic club selection use the chosen spin.
+  on the first bounce, then the roll runs straight. Rough, thick rough and
+  sand reduce spin. Wedges impart more backspin, but faster clubs shape more:
+  full side spin moves a wedge about 8 yd and the driver about 17 yd at rest
+  (`cargo drive feel` SHAPE). The Swallow Feather relic multiplies the bend
+  by 1.7. Reach and automatic club selection use the chosen spin.
   Stage the ball icon and its curved aim path with
   `--preview '{"power":0.7,"spin":{"top":-0.5,"side":0.5}}'`.
 - Check layouts headlessly: default size is portrait (`--touch true` for touch
@@ -325,7 +330,7 @@ three holes give the player different choices around hazards.
   lie. Declaring unplayable leaves both relics available.
 - Round replay v1, run replay v2 and unversioned hole replays keep immediate
   stroke and distance, even if the recording ends on a water shot. New
-  round v2, run v3 through v5, and hole v2 replays store the relief inputs. Relief has
+  round v2, run v3 through v6, and hole v2 replays store the relief inputs. Relief has
   no timer. For a bare legacy shot script, a swing after an unresolved
   water shot uses replay before taking the swing.
 - A `cargo drive run --shots` JSON array can mix shots with
@@ -395,7 +400,8 @@ cargo drive run --hole content/holes/03_lily_pond.json \
   Sand Rake and Lucky Tee give fairway launch from sand and rough respectively
   for one shot. The ground keeps its usual bounce and roll.
 - Run replay v5 records `{"type":"use_item","slot":0}` (zero-based slots).
-  Versions 2–4 keep their original offers and rules. Item definitions are
+  Versions 2–4 keep their original offers and rules. v6 adds Swallow Feather
+  to the upgrade pool; v5 and earlier deal their original offers. Item definitions are
   `item` rewards in `content/run.json`. The driver reports `items_gained`,
   `items_used`, and the remaining `pouch`. The `item` policy prefers
   consumables and uses them when applicable. `random` can also pick items.

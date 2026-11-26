@@ -166,7 +166,7 @@ impl Surface {
                     _ => (1.0, 1.0),
                 };
                 // Very lofted clubs trade speed for height already.
-                lie.distance *= (0.82 + (loft - 48.0).max(0.0) * 0.008) * distance;
+                lie.distance *= (0.92 + (loft - 48.0).max(0.0) * 0.008) * distance;
                 lie.window.sweet *= window;
                 lie.window.zone *= window;
             }
@@ -198,7 +198,7 @@ impl Lie {
         let angle = match shot_type {
             ShotType::Normal => loft.max(self.min_loft),
             ShotType::Punch => (loft * 0.16).clamp(4.0, 8.0),
-            ShotType::Flop => loft + (90.0 - loft) * 0.75,
+            ShotType::Flop => loft + (90.0 - loft) * 0.45,
         };
         angle + self.slope_effect.loft_delta_deg
     }

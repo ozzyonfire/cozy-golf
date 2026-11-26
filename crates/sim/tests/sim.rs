@@ -323,7 +323,7 @@ fn shot_types_trade_carry_for_rollout_or_height() {
     assert!(apex(&punch) < apex(&normal) * 0.2);
     assert!(apex(&flop) > apex(&normal) * 1.3);
     assert!(carry(&punch) < carry(&normal) * 0.4);
-    assert!(carry(&flop) < carry(&normal) * 0.5);
+    assert!(carry(&flop) < carry(&normal) * 0.7);
     assert!(rollout(&punch) > rollout(&normal) * 2.0);
     assert!(rollout(&flop) < rollout(&backspin));
 }
@@ -777,7 +777,7 @@ fn side_spin_curves_right_and_left_and_repeats_exactly() {
 }
 
 #[test]
-fn loft_and_clean_lies_impart_more_spin() {
+fn clean_lies_impart_more_spin_and_long_clubs_shape_more() {
     let curve = |surface, club| {
         let mut world = flat_lie(surface);
         world.step(Some(&Swing { spin: Spin { top: 0.0, side: 1.0 }, ..level_swing(club) }));
@@ -788,7 +788,8 @@ fn loft_and_clean_lies_impart_more_spin() {
         let reduced = curve(surface, "wedge");
         assert!(0.0 < reduced && reduced < wedge);
     }
-    assert!(curve('F', "driver") < wedge);
+    // Side spin shapes faster clubs more over their longer flights.
+    assert!(curve('F', "driver") > wedge);
     assert_eq!(curve('F', "putter"), 0.0);
 }
 

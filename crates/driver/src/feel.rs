@@ -14,6 +14,11 @@ use serde_json::json;
 const WIDTH: usize = 72;
 const HEIGHT: usize = 17;
 const GRID_STEPS: i32 = 10;
+/// Errors a player makes with taps: one native pixel of target placement at
+/// putting zoom is a few degrees at 3–5 yd, and the power tap lands within
+/// about ±45 ms of the notch on the 1.8 s sweep.
+const PUTT_AIM_ERROR_DEG: f32 = 3.0;
+const PUTT_POWER_ERROR: f32 = 0.025;
 
 fn fixture(
     clubs: &[Club],
@@ -117,8 +122,8 @@ fn putts(green: &World, distance_yd: f32) -> Putt {
     let mut makes = 0;
     for aim in -GRID_STEPS..=GRID_STEPS {
         for power in -GRID_STEPS..=GRID_STEPS {
-            putt.aim_deg = aim as f32 / GRID_STEPS as f32;
-            putt.power = power_for * (1.0 + 0.03 * power as f32 / GRID_STEPS as f32);
+            putt.aim_deg = PUTT_AIM_ERROR_DEG * aim as f32 / GRID_STEPS as f32;
+            putt.power = power_for + PUTT_POWER_ERROR * power as f32 / GRID_STEPS as f32;
             makes += usize::from(world.simulate(&putt).end.phase == Phase::Holed);
         }
     }
@@ -267,6 +272,20 @@ fn measure(clubs: &[Club]) -> serde_json::Value {
         }
     }
 
+    // Full side spin with a pure strike: how far a draw or fade bends.
+    let mut shaping = Vec::new();
+    eprintln!("SHAPE  full side spin, lateral at landing / at rest (yd)");
+    for club in ["wedge", "mid_iron", "iron", "driver"] {
+        let mut shot = swing(club);
+        shot.spin = Spin { top: 0.0, side: 1.0 };
+        let sim = fairway.simulate(&shot);
+        let start = fairway.ball.pos;
+        let landing = (sim.contact().unwrap().y - start.y) * YD;
+        let rest = (sim.end.ball.pos.y - start.y) * YD;
+        eprintln!("  {club:10} {landing:+.2} / {rest:+.2}");
+        shaping.push(json!({"club": club, "landing_yd": landing, "rest_yd": rest}));
+    }
+
     let short_iron = fairway.club("mid_iron").unwrap();
     let sand_wedge = fairway.club("sand_wedge").unwrap();
     let downhill = fixture(
@@ -326,7 +345,7 @@ fn measure(clubs: &[Club]) -> serde_json::Value {
     }
 
     eprintln!(
-        "PUTTING  make % / natural finish past cup (yd), 21×21 grid, ±1°, ±3% relative power"
+        "PUTTING  make % / natural finish past cup (yd), 21×21 grid, ±3° aim, ±0.025 power"
     );
     let putting: Vec<_> = [1.0, 2.0, 3.0, 5.0, 8.0]
         .into_iter()
@@ -437,10 +456,10 @@ fn measure(clubs: &[Club]) -> serde_json::Value {
     }
 
     json!({
-        "flight": flights, "wind": {"typical_magnitude": typical_wind, "samples": wind},
+        "flight": flights, "shaping": shaping, "wind": {"typical_magnitude": typical_wind, "samples": wind},
         "meter": {"windows": windows, "downhill_grade_deg": stance.slope.along_deg, "misses": misses},
         "putting": {"green_speed": 10, "grid_steps_per_axis": GRID_STEPS * 2 + 1,
-            "max_aim_error_deg": 1, "max_relative_power_error_pct": 3,
+            "max_aim_error_deg": PUTT_AIM_ERROR_DEG, "max_power_error": PUTT_POWER_ERROR,
             "distances": putting, "side_grade_pct": side_grade * 100.0,
             "break_5yd": break_yd, "lip_out_threshold_yd": lip_out_yd},
         "lies": lies, "trees": trees,
@@ -535,14 +554,20 @@ mod tests {
         range("8-iron near miss", miss("mid_iron", 0.25), 1.0, 5.0);
         range("driver full miss", miss("driver", 1.0), 12.0, 25.0);
 
+        let shaping = report["shaping"].as_array().unwrap();
+        for (row, (lo, hi)) in shaping.iter().zip([(4.0, 10.0), (5.0, 11.0), (7.0, 13.0), (13.0, 22.0)]) {
+            range("full side spin at rest", &row["rest_yd"], lo, hi);
+        }
+        assert!(number(&shaping[3]["landing_yd"]) > number(&shaping[0]["landing_yd"]));
+
         let putting = &report["putting"];
         let mut previous = 100.0;
         for (row, (lo, hi)) in putting["distances"].as_array().unwrap().iter().zip([
             (95.0, 100.0),
-            (60.0, 80.0),
-            (42.0, 58.0),
-            (25.0, 45.0),
-            (10.0, 35.0),
+            (88.0, 100.0),
+            (65.0, 88.0),
+            (35.0, 58.0),
+            (15.0, 35.0),
         ]) {
             range("putting make %", &row["make_pct"], lo, hi);
             let makes = number(&row["make_pct"]);
