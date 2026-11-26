@@ -151,6 +151,22 @@ impl Trees {
         (x(x0), x(x1), y(y0), y(y1))
     }
 
+    pub(crate) fn under_trunk(&self, p: V3) -> bool {
+        self.under_tree(p, |tree| tree.species.dimensions().0)
+    }
+
+    pub(crate) fn under_canopy(&self, p: V3) -> bool {
+        self.under_tree(p, |tree| tree.species.dimensions().1)
+    }
+
+    fn under_tree(&self, p: V3, radius: impl Fn(Tree) -> f32) -> bool {
+        let (x, _, y, _) = self.cells_in(p.x, p.x, p.y, p.y);
+        self.cells[y * self.w + x].iter().any(|&id| {
+            let tree = self.all[id];
+            p.dist_xy(tree.base) <= radius(tree)
+        })
+    }
+
     pub(crate) fn ceiling(&self, p: V3) -> Option<f32> {
         let (x, _, y, _) = self.cells_in(p.x, p.x, p.y, p.y);
         self.cells[y * self.w + x]

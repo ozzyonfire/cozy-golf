@@ -104,6 +104,7 @@ pub struct Ui {
     pub tree_contact: Option<golf_sim::trees::TreeHit>,
     pub dispersion: Option<Dispersion>,
     pub toast: Option<String>,
+    pub relief_distance: f32,
 }
 
 /// Presentation scale for distances: world units (tiles) to yards.
@@ -133,6 +134,7 @@ impl Ui {
             tree_contact: None,
             dispersion: None,
             toast: None,
+            relief_distance: 0.0,
         }
     }
 }
@@ -183,7 +185,7 @@ impl Overlay<'_> {
             Self::Hud(state) => hud::draw(out, state, true),
             Self::RunHud { hud, status } => {
                 hud::draw(out, hud, true);
-                run::status(out, status);
+                run::status(out, status, hud.showing_relief());
             }
             Self::RunMenu(menu) => run::draw(out, menu),
             Self::Round { ui, intro, holed } => {
@@ -238,6 +240,25 @@ impl Scene {
     /// Native screen pixel of a world point (current camera).
     pub fn world_to_screen(&self, p: V3) -> P {
         self.rig.camera().project(p)
+    }
+
+    /// Grab the marker without moving it under an off-center finger. Tapping
+    /// the visible ray also starts a drag, even when the marker is off-screen.
+    pub fn relief_drag_offset(&self, world: &World, distance: f32, x: f32, y: f32) -> Option<f32> {
+        let options = world.relief_options(distance)?;
+        let spot = options.line?;
+        let cursor = self.screen_to_ground(world, x, y);
+        let cursor_distance = world.relief_line_distance(cursor)?;
+        let (mx, my) = self.world_to_screen(spot);
+        let (dx, dy) = RELIEF_MARKER_OFFSETS[1];
+        if (mx - x).hypot(my - y) <= 10.0 || (mx + dx as f32 - x).hypot(my + dy as f32 - y) <= 9.0 {
+            return Some(world.relief_line_distance(spot)? - cursor_distance);
+        }
+        let ray = (world.relief_line_end()? - options.reference).with_z(0.0).normalized();
+        let on_ray = options.reference + ray * cursor_distance;
+        let at = world.hole.on_ground(on_ray.x, on_ray.y);
+        let (rx, ry) = self.world_to_screen(at);
+        ((rx - x).hypot(ry - y) <= 6.0).then_some(0.0)
     }
 
     /// Ground point under a native screen pixel.
@@ -317,7 +338,7 @@ impl Scene {
         let wind_right = world.wind.x >= 0.0;
         items.push((hole.cup.y, Item::Flag(snap(cam.project(hole.cup)), wind_right, world.tick)));
         items.push((golfer_at.y - 0.02, Item::Sprite(pose, golfer_screen, !facing_right)));
-        if world.phase != Phase::Holed {
+        if world.phase != Phase::Holed && world.phase != Phase::Relief {
             let on_tee = world.strokes == 0 && world.phase == Phase::Aiming;
             if on_tee {
                 items.push((ball.y - 0.01, Item::Sprite("peg", snap(cam.project(ball)), false)));
@@ -325,7 +346,7 @@ impl Scene {
             let lift = if on_tee { BALL_LIFT + 1.0 / Z_PX } else { BALL_LIFT };
             let height = (ball.z - hole.ground(ball.x, ball.y)).max(0.0);
             items.push((ball.y, Item::Ball(snap(cam.project(ball + V3::new(0.0, 0.0, lift))), height)));
-        } else if let Some(lift) = self.fx.cup_hop(world.tick) {
+        } else if world.phase == Phase::Holed && let Some(lift) = self.fx.cup_hop(world.tick) {
             items.push((ball.y, Item::Ball(snap(cam.project(ball + V3::new(0.0, 0.0, lift))), lift)));
         }
         items.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -354,6 +375,9 @@ impl Scene {
 
         self.draw_preview(out, &cam, ui, world);
         self.fx.draw(out, &cam, world.tick);
+        if let Some(options) = world.relief_options(ui.relief_distance) {
+            draw_relief(out, &cam, world, options, self.rig.relief_panel_top());
+        }
     }
 
     pub fn ui_canvas(&self) -> &Canvas {
@@ -512,6 +536,62 @@ impl Scene {
             out.rect_blend(lx - 2, ly - 2, lw + 4, 9, INK, 0.55);
             font::draw(out, lx, ly, &label, WHITE, 1);
         }
+    }
+}
+
+const RELIEF_MARKER_OFFSETS: [(i32, i32); 3] = [(-12, 7), (12, 7), (0, -14)];
+
+fn draw_relief(
+    out: &mut Canvas,
+    cam: &Camera,
+    world: &World,
+    options: golf_sim::ReliefOptions,
+    panel_top: f32,
+) {
+    let reference = snap(cam.project(options.reference));
+    out.ellipse(reference, 3.5, 3.5, INK, 1.0);
+    out.ellipse(reference, 2.0, 2.0, WHITE, 1.0);
+    if options.line.is_some() && let Some(end) = world.relief_line_end() {
+        let delta = end - options.reference;
+        let count = (delta.len_xy() * 6.0).ceil() as usize;
+        for i in 1..count {
+            let p = options.reference + delta * (i as f32 / count as f32);
+            let p = snap(cam.project(world.hole.on_ground(p.x, p.y)));
+            out.ellipse(p, 1.0, 1.0, INK, 1.0);
+            out.set(p.0 as i32, p.1 as i32, palette::YELLOW);
+        }
+    }
+    let markers = [options.beside, options.line, Some(options.replay)];
+    for (i, (spot, (dx, dy))) in markers.into_iter().zip(RELIEF_MARKER_OFFSETS).enumerate() {
+        let Some(spot) = spot else { continue };
+        let (x, y) = snap(cam.project(spot));
+        let color = hud::RELIEF_COLORS[i];
+        let safe_bottom = (panel_top - 12.0).clamp(18.0, (out.h as f32 - 10.0).max(18.0));
+        let bx = (x as i32 + dx).clamp(10, (out.w as i32 - 10).max(10));
+        let by = (y as i32 + dy).clamp(9, safe_bottom as i32);
+        if x >= 4.0 && x <= out.w as f32 - 4.0 && y >= 4.0 && y <= panel_top - 4.0 {
+            out.line((x, y), (bx as f32, by as f32), INK);
+            out.ellipse((x, y), 4.0, 4.0, INK, 1.0);
+            out.ellipse((x, y), 2.5, 2.5, color, 1.0);
+        } else {
+            // The previous lie can be too far away to fit alongside the bank.
+            // Point toward any marker past an edge or behind the relief panel.
+            let dx = x - bx as f32;
+            let dy = y - by as f32;
+            let len = dx.hypot(dy).max(1.0);
+            let (dx, dy) = (dx / len, dy / len);
+            let tip = (bx as f32 + dx * 10.0, by as f32 + dy * 10.0);
+            for side in [-3.0, 3.0] {
+                out.line(
+                    (bx as f32 + dx * 5.0 - dy * side, by as f32 + dy * 5.0 + dx * side),
+                    tip,
+                    INK,
+                );
+            }
+        }
+        out.rect(bx - 5, by - 5, 11, 11, INK);
+        out.rect(bx - 4, by - 4, 9, 9, color);
+        font::draw(out, bx - 2, by - 2, &format!("{}", i + 1), INK, 1);
     }
 }
 

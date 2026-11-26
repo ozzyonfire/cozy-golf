@@ -1,8 +1,8 @@
-use crate::{Args, Replay, ShotSpec, load_clubs, load_hole, print_json};
+use crate::{Args, Command, REPLAY_VERSION, Replay, ScriptAction, ShotSpec, load_clubs, load_hole, print_json};
 use golf_driver::evaluation::{
     DEFAULT_MAX_STROKES, DEFAULT_TRIALS, Distribution, Evaluation, Skill, evaluate,
 };
-use golf_sim::{Surface, V3, World, score_name};
+use golf_sim::{ReliefReason, ReliefTaken, Surface, V3, World, score_name};
 use serde::Serialize;
 use std::num::NonZeroUsize;
 use std::time::Instant;
@@ -37,6 +37,8 @@ pub(super) fn run(args: &Args) -> Result<(), String> {
         shot: ShotSpec,
         rest: V3,
         surface: Surface,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        relief: Option<ReliefTaken>,
     }
     let steps: Vec<_> = first_trial
         .shots
@@ -45,14 +47,23 @@ pub(super) fn run(args: &Args) -> Result<(), String> {
             shot: ShotSpec::from(&played.swing),
             rest: played.rest,
             surface: played.surface,
+            relief: played.relief,
         })
         .collect();
 
     if let Some(path) = args.get("out") {
+        let mut shots = Vec::new();
+        for step in &steps {
+            shots.push(Command::Swing(step.shot.clone()));
+            if let Some(taken) = step.relief.filter(|taken| taken.reason != ReliefReason::OutOfBounds) {
+                shots.push(Command::Action(ScriptAction::Relief(taken.choice)));
+            }
+        }
         let replay = Replay {
+            version: REPLAY_VERSION,
             hole: hole.into(),
             seed: world.seed,
-            shots: steps.iter().map(|step| step.shot.clone()).collect(),
+            shots,
         };
         std::fs::write(path, serde_json::to_string_pretty(&replay).unwrap())
             .map_err(|e| format!("{path}: {e}"))?;

@@ -1,6 +1,7 @@
 //! The deterministic world: `step(input) -> events`, one fixed 60 Hz tick at a time.
 //! Same hole + clubs + seed + inputs ⇒ same result, on every platform.
 
+use crate::relief::{Pending, ReliefChoice, ReliefOptions, ReliefReason, ReliefTaken};
 use crate::content::{Club, ClubTuning, Hole, Relic, Surface};
 use crate::lie::{Stance, StanceSlope};
 use crate::math::{self, V3};
@@ -85,6 +86,7 @@ pub enum Phase {
     Aiming,
     Moving,
     Holed,
+    Relief,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -103,6 +105,7 @@ pub enum Event {
     Bounce { surface: Surface, at: V3 },
     Tree { at: V3, kind: TreeHit },
     Penalty { surface: Surface, at: V3, strokes: u32 },
+    Relief(ReliefTaken),
     Rest { at: V3, surface: Surface },
     Holed { strokes: u32, par: u32 },
 }
@@ -130,6 +133,9 @@ pub struct World {
     soft_bounce_used: bool,
     roll_scale: f32,
     tree_rng: Rng,
+    pub(crate) relief: Option<Pending>,
+    pub(crate) legacy_penalties: bool,
+    water_entry: Option<V3>,
 }
 
 /// Machine-readable view of the state, for the driver / tests / agents.
@@ -144,6 +150,8 @@ pub struct Snapshot {
     pub surface: Surface,
     pub wind: V3,
     pub dist_to_cup: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relief: Option<ReliefOptions>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -209,7 +217,16 @@ impl World {
             soft_bounce_used: false,
             roll_scale: 1.0,
             tree_rng: Rng::new(seed ^ 0x7472_6565),
+            relief: None,
+            legacy_penalties: false,
+            water_entry: None,
         }
+    }
+
+    /// Replay formats recorded before choice-based relief use immediate replay.
+    pub fn with_legacy_penalties(mut self, legacy: bool) -> Self {
+        self.legacy_penalties = legacy;
+        self
     }
 
     pub(crate) fn with_upgrades(
@@ -275,6 +292,7 @@ impl World {
             surface: self.surface(),
             wind: self.wind,
             dist_to_cup: self.ball.pos.dist_xy(self.hole.cup),
+            relief: self.relief_options(0.0),
         }
     }
 
@@ -298,7 +316,7 @@ impl World {
                     self.roll(&mut ev);
                 }
             }
-            Phase::Holed => {}
+            Phase::Relief | Phase::Holed => {}
         }
         ev
     }
@@ -449,6 +467,7 @@ impl World {
         }
         self.ball.airborne = self.ball.vel.z > 0.0;
         self.last_rest = self.ball.pos;
+        self.water_entry = None;
         self.strokes += 1;
         self.shot_ticks = 0;
         self.tree_rng = Rng::new(self.seed ^ (self.strokes as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
@@ -460,6 +479,7 @@ impl World {
     }
 
     fn fly(&mut self, ev: &mut Vec<Event>) {
+        let from = self.ball.pos;
         let mut v = self.ball.vel;
         v.z -= self.flight_gravity * DT;
         let h = math::sqrt(v.x * v.x + v.y * v.y);
@@ -474,9 +494,11 @@ impl World {
         let mut p = self.ball.pos + v * DT;
         let ground = self.hole.ground(p.x, p.y);
         if self.collide_tree(p, v, ev) {
+            self.track_water(from, self.ball.pos, None);
             return;
         }
         if p.z > ground {
+            self.track_water(from, p, None);
             self.ball.pos = p;
             self.ball.vel = v;
             return;
@@ -486,6 +508,7 @@ impl World {
         p.z = ground;
         self.ball.pos = p;
         let surface = self.hole.surface_at(p.x, p.y);
+        self.track_water(from, p, Some(surface));
         if surface == Surface::Water && self.relic_available(Relic::WaterSkip) {
             self.water_skip_used = true;
             self.ball.vel = V3::new(v.x * 0.84, v.y * 0.84, (v.z.abs() * 0.45).max(3.2));
@@ -570,6 +593,7 @@ impl World {
         }
         let np = self.ball.pos;
         let surface = self.hole.surface_at(np.x, np.y);
+        self.track_water(p, np, Some(surface));
         if surface.params().hazard {
             return self.penalty(surface, np, ev);
         }
@@ -635,21 +659,73 @@ impl World {
         self.ball.vel = V3::ZERO;
         self.ball.airborne = false;
         self.ball.pos = self.hole.on_ground(self.ball.pos.x, self.ball.pos.y);
+        let surface = self.surface();
+        if !self.legacy_penalties && surface.params().hazard {
+            return self.penalty(surface, self.ball.pos, ev);
+        }
         self.phase = Phase::Aiming;
-        let surface = self.hole.surface_at(self.ball.pos.x, self.ball.pos.y);
         ev.push(Event::Rest { at: self.ball.pos, surface });
     }
 
+    // Track the last horizontal crossing even while airborne. Touchdown
+    // can be well inside a pond after a high shot or a water skip.
+    fn track_water(&mut self, from: V3, to: V3, surface: Option<Surface>) {
+        if self.legacy_penalties {
+            return;
+        }
+        let in_water = |p: V3| self.hole.surface_at(p.x, p.y) == Surface::Water;
+        if !surface.map_or_else(|| in_water(to), |s| s == Surface::Water) {
+            self.water_entry = None;
+            return;
+        }
+
+        // Walk backward from the wet endpoint so the last crossing wins even
+        // if this tick straddled a narrow strip of dry bank.
+        let steps = (from.dist_xy(to) * 16.0).ceil().max(1.0) as u32;
+        let mut hi = to;
+        for i in 1..=steps {
+            let mut lo = if i == steps { from } else { to + (from - to) * (i as f32 / steps as f32) };
+            if in_water(lo) {
+                hi = lo;
+                continue;
+            }
+            for _ in 0..12 {
+                let mid = (lo + hi) * 0.5;
+                if in_water(mid) {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            self.water_entry = Some(self.hole.on_ground(hi.x, hi.y));
+            return;
+        }
+        // A tree impact or a water skip can start a segment already in water.
+        self.water_entry.get_or_insert_with(|| self.hole.on_ground(from.x, from.y));
+    }
+
     fn penalty(&mut self, surface: Surface, at: V3, ev: &mut Vec<Event>) {
-        self.ball = Ball { pos: self.last_rest, vel: V3::ZERO, airborne: false };
-        self.phase = Phase::Aiming;
         if self.relic_available(Relic::Mulligan) {
             self.mulligan_used = true;
             self.strokes -= 1;
+            self.ball = Ball { pos: self.last_rest, vel: V3::ZERO, airborne: false };
+            self.phase = Phase::Aiming;
             ev.push(Event::Relic { rule: Relic::Mulligan, at });
+            return;
+        }
+        self.strokes += 1;
+        ev.push(Event::Penalty { surface, at, strokes: self.strokes });
+        if !self.legacy_penalties && surface == Surface::Water {
+            let reference = self.water_entry.unwrap_or(at);
+            self.ball = Ball { pos: at, vel: V3::ZERO, airborne: false };
+            self.relief = Some(Pending { reason: ReliefReason::Water, reference });
+            self.phase = Phase::Relief;
         } else {
-            self.strokes += 1;
-            ev.push(Event::Penalty { surface, at, strokes: self.strokes });
+            let reason = if surface == Surface::Water { ReliefReason::Water } else { ReliefReason::OutOfBounds };
+            let event = self.finish_relief(reason, ReliefChoice::Replay, self.last_rest);
+            if !self.legacy_penalties {
+                ev.push(event);
+            }
         }
     }
 
@@ -768,11 +844,110 @@ mod tests {
         let skipped = upgraded.simulate(&swing);
         assert!(skipped.events.iter().any(|e| matches!(e, Event::Relic { rule: Relic::WaterSkip, .. })));
         assert_eq!(skipped.end.strokes, 1);
+        assert_eq!(skipped.end.phase, Phase::Aiming);
+        assert!(skipped.end.relief_options(0.0).is_none());
         assert!(skipped.end.ball.pos.x > 4.0);
         assert!(!skipped.end.relic_available(Relic::WaterSkip));
         let mut used = skipped.end;
         used.ball.pos = used.hole.tee;
         assert!(matches!(used.simulate(&swing).events.last(), Some(Event::Penalty { surface: Surface::Water, .. })));
+    }
+
+    #[test]
+    fn water_relief_uses_the_last_crossing_and_validates_each_drop() {
+        let mut w = fixture("FTFWWFFWWFFFFFG", [0.0, 0.0], vec![]);
+        let point = |x| V3::new(x, 1.5, 4.0);
+        w.track_water(point(2.8), point(3.3), None);
+        assert!(w.water_entry.unwrap().x < 3.3);
+        w.track_water(point(4.9), point(6.0), None);
+        assert!(w.water_entry.is_none());
+        w.track_water(point(6.8), point(7.3), None);
+        let entry = w.water_entry.unwrap();
+        assert!((6.8..7.3).contains(&entry.x));
+        assert_eq!(w.hole.surface_at(entry.x, entry.y), Surface::Water);
+        let before = entry - V3::new(0.002, 0.0, 0.0);
+        assert_ne!(w.hole.surface_at(before.x, before.y), Surface::Water);
+        let mut events = Vec::new();
+        w.strokes = 1;
+        w.penalty(Surface::Water, point(8.4), &mut events);
+        assert_eq!(w.phase, Phase::Relief);
+        assert_eq!(w.strokes, 2);
+        assert_eq!(w.relief_reference(), Some(entry));
+        let drops = w.relief_options(0.0).unwrap();
+        let ray = entry - w.hole.cup;
+        let farther = w.relief_options(1.8).unwrap().line.unwrap();
+        assert!(entry.dist_xy(farther) > entry.dist_xy(drops.line.unwrap()));
+        for (choice, at) in [
+            (ReliefChoice::DropBeside, drops.beside.unwrap()),
+            (ReliefChoice::BackOnLine { distance: 0.0 }, drops.line.unwrap()),
+            (ReliefChoice::BackOnLine { distance: 1.8 }, farther),
+            (ReliefChoice::Replay, drops.replay),
+        ] {
+            assert_eq!(at, w.hole.on_ground(at.x, at.y));
+            assert!(!w.hole.surface_at(at.x, at.y).params().hazard);
+            assert!(!w.hole.trees.under_trunk(at));
+            assert!(at.dist_xy(w.hole.cup) >= entry.dist_xy(w.hole.cup));
+            match choice {
+                ReliefChoice::DropBeside => assert!(at.dist_xy(entry) <= 2.0),
+                ReliefChoice::BackOnLine { .. } => {
+                    let delta = at - entry;
+                    assert!((ray.x * delta.y - ray.y * delta.x).abs() < 1e-5);
+                    assert!(ray.with_z(0.0).dot(delta) > 0.0);
+                }
+                ReliefChoice::Replay => assert_eq!(at, w.last_rest),
+            }
+            let mut replay = w.clone();
+            let applied = replay.take_relief(choice);
+            assert!(matches!(applied.as_slice(), [Event::Relief(taken)] if taken.at == at && taken.choice == choice));
+            assert_eq!(replay.phase, Phase::Aiming);
+            assert_eq!(replay.ball.pos, at);
+            assert_eq!(replay.strokes, 2);
+            assert!(matches!(replay.take_relief(choice).as_slice(), [Event::Rejected { .. }]));
+        }
+        assert!(matches!(
+            w.take_relief(ReliefChoice::BackOnLine { distance: f32::NAN }).as_slice(),
+            [Event::Rejected { .. }]
+        ));
+        assert_eq!(w.phase, Phase::Relief);
+    }
+
+    #[test]
+    fn unplayable_charges_one_and_does_not_spend_four_leaf() {
+        for lie in [Surface::Sand, Surface::ThickRough, Surface::Fairway] {
+            let mut w = match lie {
+                Surface::Sand => fixture("FTFFSSFFFFG", [0.0, 0.0], vec![Relic::Mulligan]),
+                Surface::ThickRough => fixture("FTFFHHFFFFG", [0.0, 0.0], vec![Relic::Mulligan]),
+                _ => tree_world().with_upgrades(vec![], vec![Relic::Mulligan]),
+            };
+            assert!(!w.can_declare_unplayable());
+            let x = if lie == Surface::Fairway { 5.0 } else { 4.6 };
+            w.ball.pos = w.hole.on_ground(x, 1.65);
+            assert_eq!(w.surface(), lie);
+            assert!(w.can_declare_unplayable());
+            assert!(w.declare_unplayable().is_empty());
+            let options = w.relief_options(0.0).unwrap();
+            assert!(!w.hole.trees.under_trunk(options.beside.unwrap()));
+            let at = options.beside.unwrap();
+            assert!(!w.hole.trees.under_canopy(at));
+            assert!(!matches!(w.hole.surface_at(at.x, at.y), Surface::Sand | Surface::ThickRough));
+            assert!(matches!(w.take_relief(ReliefChoice::DropBeside).as_slice(),
+                [Event::Relief(taken)] if taken.reason == ReliefReason::Unplayable && taken.strokes == 1));
+            assert!(w.relic_available(Relic::Mulligan));
+            assert_eq!(w.strokes, 1);
+            assert_eq!(w.phase, Phase::Aiming);
+        }
+    }
+
+    #[test]
+    fn four_leaf_preempts_water_relief_until_it_is_spent() {
+        let w = fixture("FTFWFFFFFFFFG", [0.0, 0.0], vec![Relic::Mulligan]);
+        let swing = shot("driver", 0.44);
+        let free = w.simulate(&swing).end;
+        assert_eq!(free.phase, Phase::Aiming);
+        assert_eq!(free.ball.pos, w.ball.pos);
+        assert_eq!(free.strokes, 0);
+        assert!(free.relief_options(0.0).is_none());
+        assert_eq!(free.simulate(&swing).end.phase, Phase::Relief);
     }
 
     #[test]

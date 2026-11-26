@@ -1,5 +1,5 @@
 use golf_sim::run::{Run, RunInput, RunPhase};
-use golf_sim::{Event, Round, RoundInput, Swing, World};
+use golf_sim::{Event, Round, RoundInput, World};
 use golf_view::{
     round,
     run::{self, Screen},
@@ -18,11 +18,16 @@ impl Game {
         Self::active_world(&self.round, self.run.as_ref())
     }
 
-    pub(crate) fn step_play(&mut self, swing: Option<Swing>) -> Vec<Event> {
+    pub(crate) fn step_play(&mut self, input: Option<RoundInput>) -> Vec<Event> {
         let events = if let Some(run) = &mut self.run {
-            run.step(swing.map(RunInput::Swing))
+            run.step(input.map(|input| match input {
+                RoundInput::Swing(swing) => RunInput::Swing(swing),
+                RoundInput::DeclareUnplayable => RunInput::DeclareUnplayable,
+                RoundInput::Relief(choice) => RunInput::Relief(choice),
+                RoundInput::Advance => RunInput::Advance,
+            }))
         } else {
-            self.round.step(swing.map(RoundInput::Swing))
+            self.round.step(input)
         };
         let world = Self::active_world(&self.round, self.run.as_ref());
         self.scene.on_step(world, &events);

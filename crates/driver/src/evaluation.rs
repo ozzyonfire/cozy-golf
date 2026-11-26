@@ -6,7 +6,7 @@ use golf_sim::math::{self, V3};
 use golf_sim::meter::{FALL_SECS, Meter, Outcome, RISE_SECS};
 use golf_sim::rng::Rng;
 use golf_sim::world::GRAVITY;
-use golf_sim::{Event, Phase, ShotSim, Surface, Swing, World};
+use golf_sim::{Event, Phase, ReliefChoice, ReliefTaken, ShotSim, Surface, Swing, World};
 use serde::Serialize;
 use std::num::NonZeroUsize;
 
@@ -89,6 +89,7 @@ pub struct PlayedShot {
     pub swing: Swing,
     pub rest: V3,
     pub surface: Surface,
+    pub relief: Option<ReliefTaken>,
 }
 
 pub struct Trial {
@@ -175,6 +176,17 @@ impl Bot {
         }
     }
 
+    pub fn relief_choice(&self, world: &World) -> Option<ReliefChoice> {
+        let options = world.relief_options(0.0)?;
+        Some(if options.beside.is_some() {
+            ReliefChoice::DropBeside
+        } else if options.line.is_some() {
+            ReliefChoice::BackOnLine { distance: 0.0 }
+        } else {
+            ReliefChoice::Replay
+        })
+    }
+
     pub fn next_swing(&mut self, world: &World) -> Option<Swing> {
         if self.skill == Skill::Perfect {
             let clubs: Vec<_> = world.clubs.iter().map(|club| club.id.clone()).collect();
@@ -202,13 +214,24 @@ fn play(mut world: World, skill: Skill, cap: u32, record_shots: bool) -> Trial {
         let shot = bot.next_swing(&world);
         let Some(swing) = shot else { break };
         world.step(Some(&swing));
+        let mut relief = None;
         while world.phase == Phase::Moving {
-            world.step(None);
+            relief = world.step(None).into_iter().find_map(|event| match event {
+                Event::Relief(taken) => Some(taken),
+                _ => None,
+            });
+        }
+        if let Some(choice) = bot.relief_choice(&world) {
+            relief = world.take_relief(choice).into_iter().find_map(|event| match event {
+                Event::Relief(taken) => Some(taken),
+                _ => None,
+            });
         }
         if record_shots {
             let rest = world.ball.pos;
             shots.push(PlayedShot {
                 swing,
+                relief,
                 rest,
                 surface: world.hole.surface_at(rest.x, rest.y),
             });

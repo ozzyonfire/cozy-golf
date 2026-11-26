@@ -5,7 +5,7 @@
 use golf_sim::aim::{ClubSelection, Dispersion, Target, dispersion};
 use golf_sim::lie::Stance;
 use golf_sim::meter::{Meter, Outcome};
-use golf_sim::{Club, DT, Event, Hole, PathPoint, Phase, Round, Spin, Swing, V3, parse_clubs};
+use golf_sim::{Club, DT, Event, Hole, PathPoint, Phase, ReliefChoice, Round, RoundInput, Spin, Swing, V3, parse_clubs};
 use golf_view::{self as view, Scene, Ui, hud, raster::Canvas, round::Screen as RoundScreen};
 use golf_view::display::{Display, Layer};
 use golf_view::sfx::UiTransition;
@@ -125,6 +125,7 @@ enum Gesture {
     Pinch { d0: f32 },
     /// Dragging the landing ring: the target follows the finger.
     Aim,
+    ReliefLine { offset: f32 },
     /// Keep the original center if automatic club selection shifts the card.
     Spin(hud::Circle),
     /// A press that's already been handled (buttons, meter taps).
@@ -249,7 +250,8 @@ struct Game {
     /// Macroquad reports touches in physical pixels, but mouse and screen
     /// dimensions in logical pixels. Convert the latter with this factor.
     dpi: f32,
-    pending: Option<Swing>,
+    pending: Option<RoundInput>,
+    relief_distance: f32,
     acc: f32,
     toast: Option<(String, f32)>,
     world_canvas: Canvas,
@@ -293,6 +295,7 @@ impl Game {
             display: Display::native(view::W, view::H),
             dpi: 1.0,
             pending: None,
+            relief_distance: 0.0,
             acc: 0.0,
             toast: None,
             world_canvas: canvas,
@@ -312,6 +315,7 @@ impl Game {
         self.meter = None;
         self.gesture = Gesture::Idle;
         self.pending = None;
+        self.relief_distance = 0.0;
         self.preview = None;
         self.zoom_anchor = None;
         self.last_tap = -1.0;
@@ -385,9 +389,26 @@ impl Game {
             return;
         }
 
+        if self.world().phase == Phase::Relief {
+            let step = (is_key_pressed(KeyCode::W) as i32 - is_key_pressed(KeyCode::S) as i32) as f32;
+            if let Some(spot) = self.world().relief_line_end()
+                && let Some(limit) = self.world().relief_line_distance(spot)
+            {
+                self.relief_distance = (self.relief_distance + 0.25 * step).clamp(0.0, limit);
+            }
+            for (i, key) in [KeyCode::Key1, KeyCode::Key2, KeyCode::Key3].into_iter().enumerate() {
+                if is_key_pressed(key) {
+                    self.choose_relief(i);
+                }
+            }
+        }
+
         let n_clubs = self.world().clubs.len();
 
         if self.world().phase == Phase::Aiming && self.meter.is_none() && self.pending.is_none() {
+            if is_key_pressed(KeyCode::U) && self.world().can_declare_unplayable() {
+                self.pending = Some(RoundInput::DeclareUnplayable);
+            }
             let mut target = self.target;
             let fine = if is_key_down(KeyCode::LeftShift) { 0.2 } else { 1.0 };
             if is_key_down(KeyCode::Left) || is_key_down(KeyCode::A) {
@@ -455,7 +476,17 @@ impl Game {
         let mut steps = 0;
         while self.acc >= DT && steps < MAX_STEPS_PER_FRAME {
             let input = self.pending.take();
+            let was_relief = self.world().phase == Phase::Relief;
+            if input == Some(RoundInput::DeclareUnplayable) {
+                self.scene.rig.recenter();
+            }
             let events = self.step_play(input);
+            if !was_relief && self.world().phase == Phase::Relief {
+                self.relief_distance = self.world().relief_options(0.0)
+                    .and_then(|options| self.world().relief_line_distance(options.line?))
+                    .unwrap_or(0.0);
+                self.gesture = Gesture::Idle;
+            }
             self.audio.emit(&events, &[]);
             for e in events {
                 self.on_event(e);
@@ -525,7 +556,7 @@ impl Game {
                 } else if accuracy > 0.5 {
                     self.toast("Sliced!");
                 }
-                self.pending = Some(swing);
+                self.pending = Some(RoundInput::Swing(swing));
             }
         }
     }
@@ -618,6 +649,10 @@ impl Game {
     }
 
     fn on_pointer(&mut self, ev: Ptr) {
+        if self.world().phase == Phase::Relief {
+            self.on_relief_pointer(ev);
+            return;
+        }
         let lay = self.layout();
         let aiming = self.world().phase == Phase::Aiming && self.pending.is_none();
         match ev {
@@ -630,6 +665,9 @@ impl Game {
                 } else if self.meter.is_some() || lay.swing.contains(x, y) {
                     // While the meter runs, a tap anywhere else counts: big target.
                     self.meter_press();
+                    Gesture::Button
+                } else if aiming && lay.unplayable.contains(x, y) && self.world().can_declare_unplayable() {
+                    self.pending = Some(RoundInput::DeclareUnplayable);
                     Gesture::Button
                 } else if lay.club.contains(x, y) {
                     if aiming {
@@ -685,6 +723,71 @@ impl Game {
         }
     }
 
+    fn choose_relief(&mut self, index: usize) {
+        if self.pending.is_some() {
+            return;
+        }
+        let Some(options) = self.world().relief_options(self.relief_distance) else { return };
+        let choice = match index {
+            0 if options.beside.is_some() => ReliefChoice::DropBeside,
+            1 if options.line.is_some() => ReliefChoice::BackOnLine { distance: self.relief_distance },
+            2 => ReliefChoice::Replay,
+            _ => return,
+        };
+        self.pending = Some(RoundInput::Relief(choice));
+    }
+
+    fn on_relief_pointer(&mut self, ev: Ptr) {
+        let lay = hud::relief_layout(self.display.ui.w, self.display.ui.h);
+        match ev {
+            Ptr::Down(p) => {
+                let (x, y) = self.display.ui.native(p.x, p.y);
+                self.gesture = if lay.sound.contains(x, y) {
+                    self.audio.toggle_mute();
+                    Gesture::Button
+                } else if let Some(i) = lay.choices.iter().position(|r| r.contains(x, y)) {
+                    self.choose_relief(i);
+                    Gesture::Button
+                } else if lay.panel.contains(x, y) {
+                    Gesture::Button
+                } else {
+                    let (x, y) = self.display.world.native(p.x, p.y);
+                    if let Some(offset) = self.scene.relief_drag_offset(self.world(), self.relief_distance, x, y) {
+                        self.move_relief_marker(x, y, offset);
+                        Gesture::ReliefLine { offset }
+                    } else {
+                        Gesture::Tap { start: p, last: p }
+                    }
+                };
+            }
+            Ptr::Move(p) => match self.gesture {
+                Gesture::ReliefLine { offset } => {
+                    let (x, y) = self.display.world.native(p.x, p.y);
+                    self.move_relief_marker(x, y, offset);
+                }
+                Gesture::Tap { start, last }
+                    if (p - start).length() / self.display.ui.scale as f32 > TAP_SLOP =>
+                {
+                    self.pan(p - last);
+                    self.gesture = Gesture::Pan { last: p };
+                }
+                Gesture::Pan { last } => {
+                    self.pan(p - last);
+                    self.gesture = Gesture::Pan { last: p };
+                }
+                _ => {}
+            },
+            Ptr::Up(_) => self.gesture = Gesture::Idle,
+        }
+    }
+
+    fn move_relief_marker(&mut self, x: f32, y: f32, offset: f32) {
+        let at = self.scene.screen_to_ground(self.world(), x, y);
+        if let Some(distance) = self.world().relief_line_distance(at) {
+            self.relief_distance = (distance + offset).max(0.0);
+        }
+    }
+
     fn pan(&mut self, delta: Vec2) {
         let s = self.display.world.scale as f32;
         let world = Self::active_world(&self.round, self.run.as_ref());
@@ -734,7 +837,16 @@ impl Game {
                     golf_sim::Surface::Water => "Splash! +1 stroke",
                     _ => "Into the trees! +1 stroke",
                 });
+                if self.world().phase != Phase::Relief {
+                    self.reset_target();
+                }
+            }
+            Event::Relief(taken) => {
+                self.scene.rig.recenter();
                 self.reset_target();
+                if taken.reason != golf_sim::ReliefReason::OutOfBounds {
+                    self.toast = None;
+                }
             }
             Event::Rest { .. } => self.reset_target(),
             Event::Holed { strokes, .. } => {
@@ -796,6 +908,7 @@ impl Game {
             landing: p.and_then(|p| p.landing),
             tree_contact: p.and_then(|p| p.tree_contact),
             dispersion: p.and_then(|p| p.dispersion.clone()),
+            relief_distance: self.relief_distance,
             toast: self.toast.as_ref().map(|(m, _)| m.clone()),
         }
     }

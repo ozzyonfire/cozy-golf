@@ -9,7 +9,7 @@ use crate::palette::{CREAM, CREAM_DARK, FOREST, GRASS, INK, PUTTING, RED, SAND, 
 use crate::raster::Canvas;
 use crate::{Ui, yards};
 use golf_sim::meter::{Meter, Stage, Window};
-use golf_sim::{Phase, Spin, Surface, V3, World};
+use golf_sim::{Phase, ReliefOptions, ReliefReason, Spin, Surface, V3, World};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Rect {
@@ -52,6 +52,7 @@ pub struct Layout {
     pub sound: Rect,
     /// The swing meter track (above the bottom row, full width).
     pub meter: Rect,
+    pub unplayable: Rect,
 }
 
 const CARD_H: i32 = 31;
@@ -66,6 +67,8 @@ pub(crate) struct State<'a> {
     strokes: u32,
     wind: V3,
     phase: Phase,
+    relief: Option<ReliefOptions>,
+    can_declare_unplayable: bool,
     club: Cow<'a, str>,
     auto_club: bool,
     spin: Spin,
@@ -112,6 +115,8 @@ impl<'a> State<'a> {
             strokes: world.strokes,
             wind: world.wind,
             phase: world.phase,
+            relief: world.relief_options(ui.relief_distance),
+            can_declare_unplayable: ui.meter.is_none() && world.can_declare_unplayable(),
             club: Cow::Borrowed(&ui.club),
             auto_club: ui.auto_club,
             spin: ui.spin,
@@ -132,6 +137,10 @@ impl<'a> State<'a> {
         }
     }
 
+    pub fn showing_relief(&self) -> bool {
+        self.relief.is_some()
+    }
+
     pub fn into_owned(self) -> State<'static> {
         State {
             name: Cow::Owned(self.name.into_owned()),
@@ -145,6 +154,8 @@ impl<'a> State<'a> {
             strokes: self.strokes,
             wind: self.wind,
             phase: self.phase,
+            relief: self.relief,
+            can_declare_unplayable: self.can_declare_unplayable,
             meter: self.meter,
             putting: self.putting,
             window: self.window,
@@ -186,6 +197,7 @@ pub fn layout(w: usize, h: usize, club: &str, show_spin: bool) -> Layout {
         club_scale,
         sound,
         meter: Rect { x: 12, y: meter_y, w: (w - 24).min(260), h: 10 },
+        unplayable: Rect { x: w - 79, y: meter_y - 65, w: 73, h: 23 },
     }
 }
 
@@ -369,10 +381,68 @@ fn lie_badge(c: &mut Canvas, lay: Layout, surface: Surface, slope_rows: [Option<
     }
 }
 
+pub(crate) const RELIEF_COLORS: [crate::Rgba; 3] = [PUTTING[3], YELLOW, CREAM_DARK];
+
+pub struct ReliefLayout {
+    pub panel: Rect,
+    pub choices: [Rect; 3],
+    pub sound: Rect,
+}
+
+pub fn relief_layout(w: usize, h: usize) -> ReliefLayout {
+    let wide = w >= 288 && w > h;
+    let width = if wide { 276 } else { 134 };
+    let height = if wide { 65 } else { 113 };
+    let panel = Rect { x: (w as i32 - width) / 2, y: h as i32 - height - 6, w: width, h: height };
+    let choices = std::array::from_fn(|i| {
+        let i = i as i32;
+        Rect {
+            x: panel.x + 6 + if wide { 88 * i } else { 0 },
+            y: panel.y + 29 + if wide { 0 } else { 23 * i },
+            w: if wide { 86 } else { 122 },
+            h: 22,
+        }
+    });
+    let sound = Rect { x: panel.x + panel.w - 29, y: panel.y + 3, w: 26, h: 24 };
+    ReliefLayout { panel, choices, sound }
+}
+
+fn draw_relief(c: &mut Canvas, options: ReliefOptions, ui: &State<'_>, show_sound: bool) {
+    let lay = relief_layout(c.w, c.h);
+    let r = lay.panel;
+    panel(c, r.x, r.y, r.w, r.h);
+    let title = match options.reason {
+        ReliefReason::Water => "WATER RELIEF",
+        ReliefReason::Unplayable => "UNPLAYABLE",
+        ReliefReason::OutOfBounds => "OUT OF BOUNDS",
+    };
+    font::draw(c, r.x + 8, r.y + 7, title, INK, 1);
+    font::draw(c, r.x + 8, r.y + 17, "+1 STROKE", GRASS[2], 1);
+    if show_sound {
+        sound_button(c, lay.sound, ui.muted);
+    }
+    let labels = ["DROP BESIDE", "BACK ON LINE", "REPLAY"];
+    let enabled = [options.beside.is_some(), options.line.is_some(), true];
+    for (i, button) in lay.choices.into_iter().enumerate() {
+        let Rect { x, y, w, h } = button;
+        let color = if enabled[i] { RELIEF_COLORS[i] } else { CREAM_DARK };
+        c.rect(x, y, w, h, INK);
+        c.rect(x + 1, y + 1, w - 2, h - 2, CREAM);
+        c.rect(x + 3, y + 4, 12, 14, color);
+        font::draw(c, x + 7, y + 8, &format!("{}", i + 1), INK, 1);
+        let ink = if enabled[i] { INK } else { GRASS[1] };
+        font::draw(c, x + 18, y + 8, labels[i], ink, 1);
+    }
+    if options.line.is_some() {
+        let hint = if ui.touch { "DRAG MARKER 2" } else { "DRAG 2 OR USE W/S" };
+        font::draw(c, r.x + 8, r.y + r.h - 10, hint, GRASS[2], 1);
+    }
+}
+
 pub(crate) fn draw(c: &mut Canvas, ui: &State<'_>, show_sound: bool) {
     let w = c.w as i32;
     let lay = layout(c.w, c.h, &ui.club, ui.can_spin && !ui.putting);
-    if show_sound {
+    if show_sound && ui.relief.is_none() {
         sound_button(c, lay.sound, ui.muted);
     }
 
@@ -414,6 +484,18 @@ pub(crate) fn draw(c: &mut Canvas, ui: &State<'_>, show_sound: bool) {
         let len = 4.0 + 5.0 * (strength / 1.5).min(1.0);
         let len = if compact { len.min(6.0) } else { len };
         arrow(c, (x0 + wind_w - 16) as f32, (y0 + 16) as f32, wx / l, wy / l, len);
+    }
+
+    if let Some(options) = ui.relief {
+        draw_relief(c, options, ui, show_sound);
+        return;
+    }
+
+    if ui.can_declare_unplayable {
+        let r = lay.unplayable;
+        panel(c, r.x, r.y, r.w, r.h);
+        let label = if ui.touch { "UNPLAYABLE" } else { "U UNPLAYABLE" };
+        font::draw(c, r.x + (r.w - font::width(label, 1)) / 2, r.y + 9, label, INK, 1);
     }
 
     if ui.phase != Phase::Holed {

@@ -231,10 +231,11 @@ mod tests {
         let clubs = clubs();
         let params = Params {
             par: 3,
+            difficulty: 0.8,
             ..Params::default()
         };
-        let first = generate_checked(31, params, &clubs).unwrap();
-        let again = generate_checked(31, params, &clubs).unwrap();
+        let first = generate_checked(45, params, &clubs).unwrap();
+        let again = generate_checked(45, params, &clubs).unwrap();
         assert!(first.attempts.len() > 1);
         assert_ne!(first.attempts[0].verdict, "ok");
         assert_ne!(first.attempts.last().unwrap().calibrated_par, params.par);

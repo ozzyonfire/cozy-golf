@@ -58,7 +58,7 @@ fn setup(args: &Args) -> Result<(Run, Vec<Pick>), String> {
         .map(|path| {
             let replay: RunReplay = serde_json::from_str(&read(Path::new(path))?)
                 .map_err(|e| format!("{path}: {e}"))?;
-            if replay.version != RunReplay::VERSION {
+            if !matches!(replay.version, RunReplay::VERSION | RunReplay::LEGACY_VERSION) {
                 return Err(format!(
                     "{path}: unsupported run replay version {}",
                     replay.version
@@ -74,6 +74,7 @@ fn setup(args: &Args) -> Result<(Run, Vec<Pick>), String> {
     let mut run = Run::new(seed, &clubs, load_content(args, &clubs)?).map_err(report_diags)?;
     let mut picks = Vec::new();
     if let Some(replay) = replay {
+        run = run.with_legacy_penalties(replay.version == RunReplay::LEGACY_VERSION);
         for (i, input) in replay.inputs.into_iter().enumerate() {
             apply(&mut run, input, &mut picks)
                 .map_err(|e| format!("run replay input {}: {e}", i + 1))?;
@@ -97,6 +98,10 @@ fn choose(run: &mut Run, policy: &str, picks: &mut Vec<Pick>) -> Result<(), Stri
 fn play_hole(run: &mut Run, skill: Skill) -> Result<(), String> {
     let mut bot = Bot::new(skill, run.world().seed);
     while run.phase() == RunPhase::Playing {
+        if let Some(choice) = bot.relief_choice(run.world()) {
+            run.apply(RunInput::Relief(choice))?;
+            continue;
+        }
         let swing = bot
             .next_swing(run.world())
             .ok_or("autoplay found no shot")?;
@@ -157,6 +162,7 @@ fn report(run: &Run, picks: &[Pick], seed: u64) -> serde_json::Value {
         "vs_par": run.total().vs_par(),
         "holes": holes,
         "picks": picks,
+        "relief": run.relief_taken(),
         "relics": run.relics().map(|(u, _)| &u.id).collect::<Vec<_>>(),
     })
 }

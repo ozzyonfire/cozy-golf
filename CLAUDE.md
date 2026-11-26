@@ -24,7 +24,9 @@ in `docs/ENGINE.md`; read it before changing architecture.
    so native and wasm produce identical results and replays stay valid.
 2. **Only `Swing` goes into hole physics.** The round wraps swings in
    `RoundInput::Swing` and takes an explicit `RoundInput::Advance` between
-   holes. All gameplay decisions must be reproducible by the driver.
+   holes. `RoundInput::DeclareUnplayable` and `RoundInput::Relief` (and their
+   run equivalents) carry relief decisions. All gameplay decisions must be
+   reproducible by the driver.
 3. **One renderer.** Everything on screen, HUD included, is drawn by
    `golf_view::Scene` into canvases. Never draw with macroquad, or driver
    screenshots stop matching what players see. Effects (`fx.rs`) are driven only
@@ -185,6 +187,54 @@ Second cut takes 5% off nominal distance and tightens the strike window slightly
   `293x633` / `146x316` for zoomed out / in.
 - Aim framing converts the HUD margins (`FRAME_MARGIN_*` in camera.rs) to
   world canvas pixels at the current zoom to keep the ball clear of the HUD.
+
+## Penalty relief
+
+- Water costs one stroke. The reference is the last horizontal crossing of
+  the water boundary, including crossings while airborne. Drop beside uses
+  the nearest legal drop on a ⅛-tile grid within two tiles (20 yards).
+  Back on line starts at the first available spot on the ray from the cup
+  through the reference and out toward the edge of the course. Move along
+  the ray to choose any playable distance. Requests over hazards snap to
+  nearby playable ground on the same line.
+- Lateral and line drops keep the ball at least as far from the cup as the
+  reference point and clear of water, woods, and trunks. Replay uses the
+  previous shot's exact starting lie. Out of bounds always uses replay
+  with one penalty stroke.
+- In a bunker, thick rough or under a canopy, the UNPLAYABLE button and U
+  open the same panel before starting a swing. The reference is the current
+  ball position. Drop beside prefers a clear lie within ¾ tile. Both drop
+  choices move the ball at least ¼ tile. Confirming any choice costs one
+  stroke.
+- Tap a choice or press 1 (drop beside), 2 (back on line), or 3 (replay).
+  Drag marker 2 or use W/S to move it along the ray, then confirm with the
+  button or 2. Pan to see distant drops. A numbered arrow points toward a
+  drop outside the visible course area.
+- Skipping Stone still skips the first water touchdown each hole. Four
+  Leaf immediately refunds the first hazard shot and returns to the old
+  lie. Declaring unplayable leaves both relics available.
+- Round replay v1, run replay v2 and unversioned hole replays keep immediate
+  stroke and distance, even if the recording ends on a water shot. New
+  round v2, run v3 and hole v2 replays store the relief inputs. Relief has
+  no timer. For a bare legacy shot script, a swing after an unresolved
+  water shot uses replay before taking the swing.
+- A `cargo drive run --shots` JSON array can mix shots with
+  `{"type":"declare_unplayable"}` and
+  `{"type":"relief","choice":"drop_beside"}`. Other choices are
+  `{"type":"relief","choice":"back_on_line","distance":1.5}` and
+  `{"type":"relief","choice":"replay"}`. Distance is in tiles behind the
+  reference and defaults to the first playable drop. Reports include the
+  relief reason, choice, placement and total strokes. Autoplay chooses
+  drop beside when available, then the default line drop, then replay.
+- To stage the panel, end a shot script with water or an unplayable
+  declaration. `--screen relief` checks that the panel is open.
+  `--relief-distance` moves marker 2 in the screenshot.
+
+```sh
+cargo drive run --hole content/holes/03_lily_pond.json \
+  --shot '{"club":"driver","aim_deg":-61,"power":0.55}' \
+  --screen relief --relief-distance 1.5 --touch true --png out/relief.png
+```
 
 ## Trees
 

@@ -3,12 +3,14 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Club, Event, Hole, Phase, Swing, World};
+use crate::{Club, Event, Hole, Phase, ReliefChoice, Swing, World};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RoundInput {
     Swing(Swing),
+    DeclareUnplayable,
+    Relief(ReliefChoice),
     Advance,
 }
 
@@ -22,7 +24,8 @@ pub struct RoundReplay {
 }
 
 impl RoundReplay {
-    pub const VERSION: u32 = 1;
+    pub const LEGACY_VERSION: u32 = 1;
+    pub const VERSION: u32 = 2;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -92,6 +95,11 @@ impl Round {
         })
     }
 
+    pub fn with_legacy_penalties(mut self, legacy: bool) -> Self {
+        self.world = self.world.with_legacy_penalties(legacy);
+        self
+    }
+
     pub fn world(&self) -> &World {
         &self.world
     }
@@ -127,7 +135,8 @@ impl Round {
             }];
         }
         self.index += 1;
-        self.world = world(self.holes[self.index].clone());
+        self.world = world(self.holes[self.index].clone())
+            .with_legacy_penalties(self.world.legacy_penalties);
         self.inputs.push(RoundInput::Advance);
         Vec::new()
     }
@@ -140,6 +149,16 @@ impl Round {
                 let clubs = self.world.clubs.clone();
                 let seed = self.world.seed;
                 return self.advance_with(|hole| World::new(hole, clubs, seed));
+            }
+            Some(input @ (RoundInput::DeclareUnplayable | RoundInput::Relief(_))) => {
+                let events = match input {
+                    RoundInput::Relief(choice) => self.world.take_relief(choice),
+                    _ => self.world.declare_unplayable(),
+                };
+                if !events.iter().any(|e| matches!(e, Event::Rejected { .. })) {
+                    self.inputs.push(input);
+                }
+                return events;
             }
             Some(RoundInput::Swing(swing)) => {
                 if self.world.phase != Phase::Aiming {
