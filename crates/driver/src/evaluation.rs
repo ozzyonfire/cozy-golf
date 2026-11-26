@@ -244,6 +244,9 @@ fn play(mut world: World, skill: Skill, cap: u32, record_shots: bool) -> Trial {
     }
 }
 
+/// Degrees of putt aim error per unit of accuracy timing sigma.
+const PUTT_AIM_DEG_PER_SIGMA: f32 = 25.0;
+
 fn strike(mut swing: Swing, mut meter: Meter, skill: Skill, rng: &mut Rng) -> Swing {
     // Sum of 12 uniform samples, centered to approximate N(0, 1) with unit variance.
     let mut timing_error = |sigma| ((0..12).map(|_| rng.next_f32()).sum::<f32>() - 6.0) * sigma;
@@ -260,6 +263,11 @@ fn strike(mut swing: Swing, mut meter: Meter, skill: Skill, rng: &mut Rng) -> Sw
     if let Some(Outcome::Hit { power, accuracy }) = outcome {
         swing.power = power;
         swing.accuracy = accuracy;
+    }
+    if meter.putt {
+        // Putts are pure, but a player places the target by tap and misreads
+        // some break. Casual skill misses its line by about a degree.
+        swing.aim_deg += timing_error(accuracy_sigma * PUTT_AIM_DEG_PER_SIGMA);
     }
     swing
 }

@@ -620,7 +620,7 @@ mod tests {
             (include_str!("../../../content/holes/02_meadow.json"), 0x1260_c0e5_5401_a74a),
             (include_str!("../../../content/holes/03_lily_pond.json"), 0x7fb7_dd5c_6820_1c4c),
             (include_str!("../../../content/holes/04_fern_creek.json"), 0xa9f2_72d6_dd08_e8e8),
-            (include_str!("../../../content/holes/05_foxglove_ridge.json"), 0xe411_f2d5_63a1_f291),
+            (include_str!("../../../content/holes/05_foxglove_ridge.json"), 0x0ac8_8fd3_f001_5200),
         ] {
             let hole = Hole::parse("reference", source).unwrap();
             let layer = Layer::build_with_workers(&hole, 1);

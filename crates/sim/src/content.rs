@@ -602,6 +602,7 @@ pub enum Relic {
     Mulligan,
     SoftBounce,
     GreenGrip,
+    ShotShaping,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

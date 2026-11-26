@@ -26,7 +26,7 @@ pub const REST_SPEED: f32 = 0.05;
 pub const CUP_RADIUS: f32 = 0.16;
 pub const CUP_MAX_ROLL_SPEED: f32 = 0.65;
 const PUTT_PACE: f32 = 0.04;
-const CUP_ROLL_RADIUS: f32 = 0.0027;
+const CUP_ROLL_RADIUS: f32 = 0.012;
 pub const CUP_MAX_LAND_SPEED: f32 = 2.2;
 /// Safety valve: any shot settles after this many ticks.
 pub const MAX_SHOT_TICKS: u32 = TICK_HZ * 20;
@@ -36,7 +36,13 @@ pub const MISS_AIM_DEG: f32 = 5.5;
 pub const MISS_CURVE: f32 = 1.35;
 /// ...and loses this fraction of club speed.
 pub const MISS_SPEED_LOSS: f32 = 0.12;
-const SIDE_SPIN_CURVE: f32 = 0.9;
+const SIDE_SPIN_CURVE: f32 = 1.2;
+/// Sideways kick on the first bounce, as a fraction of the landing speed.
+const SIDE_SPIN_KICK: f32 = 0.03;
+/// Swallow Feather multiplies how far side spin bends a shot.
+const SHAPING_RELIC_SCALE: f32 = 1.7;
+/// Club speed whose full side spin bends at the base rate (the 5-iron).
+const SHAPE_REFERENCE_SPEED: f32 = 13.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -578,7 +584,13 @@ impl World {
             let loft_grip = (club.launch_deg / 48.0).clamp(0.25, 1.0);
             let grip = lie.spin_grip * loft_grip;
             let spin = s.spin.on_ball();
-            self.spin = Spin { top: spin.top * grip, side: spin.side * grip };
+            // Lofted clubs grip for backspin. Side spin shapes the whole bag
+            // alike, so longer, flatter flights bend the most.
+            let shaping = if self.relic_available(Relic::ShotShaping) { SHAPING_RELIC_SCALE } else { 1.0 };
+            // Faster clubs bend more over their longer flights.
+            let pace = club.speed / SHAPE_REFERENCE_SPEED;
+            let side_grip = lie.spin_grip * shaping * pace * pace;
+            self.spin = Spin { top: spin.top * grip, side: spin.side * side_grip };
             // Model lift from backspin and downward force from topspin.
             self.flight_gravity = GRAVITY * (1.0 + 0.10 * self.spin.top);
             self.curve += SIDE_SPIN_CURVE * self.spin.side;
@@ -718,13 +730,14 @@ impl World {
             }
             v = tangent * keep - normal_part * restitution;
             if self.spin.side != 0.0 {
-                v += n.cross(tangent) * (0.10 * self.spin.side);
+                v += n.cross(tangent) * (SIDE_SPIN_KICK * self.spin.side.clamp(-1.0, 1.0));
             }
             if !self.spin.is_zero() {
-                // Contact uses up most of the spin. Preserve the original miss curve.
-                self.curve -= SIDE_SPIN_CURVE * self.spin.side * 0.75;
+                // Contact uses up most of the spin, and the shape ends with the
+                // flight so the roll stays readable. Preserve the original miss curve.
+                self.curve -= SIDE_SPIN_CURVE * self.spin.side;
                 self.spin.top *= 0.25;
-                self.spin.side *= 0.25;
+                self.spin.side = 0.0;
                 self.flight_gravity = GRAVITY * (1.0 + 0.10 * self.spin.top);
             }
         }
@@ -791,7 +804,7 @@ impl World {
         // Dying putts can fall in off the edge. Fast putts need a cleaner line.
         let paced_speed = math::sqrt(2.0 * Surface::Green.params().roll_friction * PUTT_PACE);
         let slow = (1.0 - speed / paced_speed).clamp(0.0, 1.0);
-        let radius = CUP_ROLL_RADIUS + 0.012 * slow * slow;
+        let radius = CUP_ROLL_RADIUS + 0.02 * slow * slow;
         to_cup.dist_xy(line * t) < radius
     }
 

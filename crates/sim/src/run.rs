@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::content::{ClubTuning, Reward, RunContent, STARTER_CLUBS, Upgrade};
+use crate::content::{ClubTuning, Relic, Reward, RunContent, STARTER_CLUBS, Upgrade};
 use crate::r#gen::{self, Params};
 use crate::rng::Rng;
 use crate::{
@@ -39,12 +39,18 @@ impl RunReplay {
     pub const LEGACY_VERSION: u32 = 2;
     pub const LINEAR_VERSION: u32 = 3;
     pub const ROUTE_VERSION: u32 = 4;
-    pub const VERSION: u32 = 5;
+    pub const ITEM_VERSION: u32 = 5;
+    /// Adds Swallow Feather to the upgrade pool.
+    pub const VERSION: u32 = 6;
 
     pub fn supports(version: u32) -> bool {
         matches!(
             version,
-            Self::LEGACY_VERSION | Self::LINEAR_VERSION | Self::ROUTE_VERSION | Self::VERSION
+            Self::LEGACY_VERSION
+                | Self::LINEAR_VERSION
+                | Self::ROUTE_VERSION
+                | Self::ITEM_VERSION
+                | Self::VERSION
         )
     }
 }
@@ -172,7 +178,7 @@ impl Run {
                 file: "run replay".into(),
                 at: "version".into(),
                 message: format!("unsupported run replay version {version}"),
-                hint: Some("use run replay version 2, 3, 4 or 5".into()),
+                hint: Some("use run replay version 2 to 6".into()),
             }]);
         }
         let mut rng = Rng::new(seed);
@@ -506,15 +512,18 @@ impl Run {
     fn deal(&mut self) {
         let mut pool: Vec<_> = (0..self.content.upgrades.len())
             .filter(|&i| {
-                !matches!(self.content.upgrades[i].reward, Reward::Item { .. })
-                    && !self.acquired.contains(&i)
+                let reward = &self.content.upgrades[i].reward;
+                // Older recordings drew their offers before Swallow Feather existed.
+                let newer = matches!(reward, Reward::Relic { rule: Relic::ShotShaping })
+                    && self.version < RunReplay::VERSION;
+                !matches!(reward, Reward::Item { .. }) && !newer && !self.acquired.contains(&i)
             })
             .collect();
         for _ in 0..3 {
             let slot = (self.offer_rng.next_u64() % pool.len() as u64) as usize;
             self.offers.push(pool.swap_remove(slot));
         }
-        if self.version >= RunReplay::VERSION && self.pouch.len() < POUCH_CAPACITY {
+        if self.version >= RunReplay::ITEM_VERSION && self.pouch.len() < POUCH_CAPACITY {
             let items: Vec<_> = self
                 .content
                 .upgrades
