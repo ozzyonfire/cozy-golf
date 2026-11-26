@@ -107,10 +107,10 @@ cargo cache), plus the wasm build so web breakage shows up before merge.
 binary. Build test binaries for the driver with optimisation (as the sim
 and view already are) or call the run code in-process.
 
-### 8. Half of casual runs don't finish
+### 8. Run balance has no signal
 
-`runsim --picks first` completes 5 of 10 seeds. That may be intended
-difficulty, but it is the only signal we have about run balance. Report
+`runsim --picks first` completed 5 of 10 seeds before the mechanics tuning
+pass and 10 of 10 after it, so the casual bot is now a weak balance signal. Report
 where runs end (hole, reason, acorns) so balance changes can be judged.
 
 ## Agent workflow
@@ -132,7 +132,7 @@ where runs end (hole, reason, acorns) so balance changes can be judged.
 | # | Work | Status |
 |---|---|---|
 | — | `drive` build profile, `scripts/verify.sh`, this doc | done |
-| 4 | `cargo drive feel` + mechanics tuning | in progress |
+| 4 | `cargo drive feel` + mechanics tuning | done (#27) |
 | 1 | Extract `golf-app` from the host | next |
 | 2 | Scripted input and golden input tests | after 1 |
 | 3 | State snapshots, `--wind`, copy-state hotkey | after 1 |
