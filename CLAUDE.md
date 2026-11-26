@@ -130,8 +130,8 @@ Holes are tall (portrait): tee near the bottom, cup near the top.
 Optional `green_speed` is a stimp-like number from 8 to 12. The default of 10
 preserves the original roll. Multiply green and fringe rolling friction by
 `10 / green_speed`, so a higher setting increases roll distance. The driver's
-`run` JSON reports the effective value. The five authored holes use speeds
-from 9 to 11. Replays resolve the hole from its content path, so use the
+`run` JSON reports the effective value. Authored holes use speeds from 9 to
+11.5. Replays resolve the hole from its content path, so use the
 original hole JSON to reproduce a recording made before those settings changed.
 
 Optional `fairway_friction` multiplies fairway rolling friction. Use a value
@@ -149,6 +149,20 @@ rough side of fairway edges. Both follow the smoothed surface boundary and
 use the original surface characters. Fringe rolls slower than green and offers
 an automatic putter within 35 yards, or a lofted chip from farther away.
 Second cut takes 5% off nominal distance and tightens the strike window slightly.
+
+The authored round loads `content/holes/*.json` in filename order. Its last
+three holes give the player different choices around hazards.
+
+- Kingfisher Pool is a short par 3. Backspin checks a tee shot on the fast,
+  sloped green. A flop can stop quickly from the apron between the pond and
+  the cup.
+- Oak Switchback is a par 4 with a broad left fairway and an inside landing
+  area behind the oak stand. A high 8-iron can clear the first crown. A
+  punch can return to the left fairway from under the branches.
+- Otter Creek is a par 5. A long drive opens a 3-wood carry to the green.
+  A shorter drive leaves room to lay up on the near bank. The fairway's
+  second cut and thick rough affect the carry, and the green falls to the
+  right and toward the creek.
 
 ## Screen, camera, input
 
@@ -338,6 +352,8 @@ cargo drive run --hole content/holes/03_lily_pond.json \
 - Each position draws two routes, occasionally three, from its run seed.
   The first uses the original hole seed and a gentler modifier. The other
   routes use alternate seeds. Upgrades and routes use separate seeded draws.
+  Repeated names in the same set of cards get a numeric suffix in card order.
+  Each selected hole uses its original generated name and terrain.
 - Fast Greens sets green speed to 11.5 and Soggy sets fairway rolling friction
   to 1.35 times normal. Each awards one bonus acorn. Golden Hour awards two.
   Breezy strengthens wind, Narrow Fairway narrows the fairway and widens its
