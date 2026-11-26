@@ -17,20 +17,23 @@ pub const DT: f32 = 1.0 / TICK_HZ as f32;
 pub const GRAVITY: f32 = 10.0;
 pub const AIR_DRAG: f32 = 0.12;
 pub const WIND_ACCEL: f32 = 0.8;
+pub const SEEDED_WIND_MAX: f32 = 1.5;
 /// Fraction of slope gravity a rolling (not sliding) ball feels: 5/7.
 pub const ROLL_SLOPE: f32 = 5.0 / 7.0;
 /// Below this into-ground speed a bounce turns into a roll.
-pub const MIN_BOUNCE: f32 = 1.0;
+pub const MIN_BOUNCE: f32 = 0.90;
 pub const REST_SPEED: f32 = 0.05;
 pub const CUP_RADIUS: f32 = 0.16;
-pub const CUP_MAX_ROLL_SPEED: f32 = 2.2;
+pub const CUP_MAX_ROLL_SPEED: f32 = 0.65;
+const PUTT_PACE: f32 = 0.04;
+const CUP_ROLL_RADIUS: f32 = 0.0027;
 pub const CUP_MAX_LAND_SPEED: f32 = 2.2;
 /// Safety valve: any shot settles after this many ticks.
 pub const MAX_SHOT_TICKS: u32 = TICK_HZ * 20;
 /// A full miss (`accuracy` ±1) starts this many degrees off line...
-pub const MISS_AIM_DEG: f32 = 6.0;
+pub const MISS_AIM_DEG: f32 = 5.5;
 /// ...curves further that way in flight (sideways accel, units/s²)...
-pub const MISS_CURVE: f32 = 1.8;
+pub const MISS_CURVE: f32 = 1.35;
 /// ...and loses this fraction of club speed.
 pub const MISS_SPEED_LOSS: f32 = 0.12;
 const SIDE_SPIN_CURVE: f32 = 0.9;
@@ -237,7 +240,7 @@ impl World {
         let wind = hole.wind.unwrap_or_else(|| {
             let mut rng = Rng::new(seed ^ hash_str(&hole.name));
             let a = rng.range(0.0, std::f32::consts::TAU);
-            let s = rng.range(0.0, 1.5);
+            let s = rng.range(0.0, SEEDED_WIND_MAX);
             V3::new(math::cos(a) * s, math::sin(a) * s, 0.0)
         });
         let tee = hole.tee;
@@ -468,11 +471,26 @@ impl World {
     /// Solve for the preview ring's range. Tree impacts can make reach nonmonotonic,
     /// so sample additional power intervals when a probe finds a blocker.
     pub fn power_for(&self, club: &str, aim_deg: f32, dist: f32, spin: Spin, shot_type: ShotType) -> f32 {
+        // A captured putt reports the cup, hiding both its true distance and
+        // how fast it would have gone through. Solve against the free roll.
+        let putter = self.club(club).is_some_and(|c| c.launch_deg == 0.0);
+        let free_roll = putter.then(|| {
+            let mut world = self.clone();
+            world.hole.cup = V3::new(-1.0, -1.0, 0.0);
+            world
+        });
+        let probe = free_roll.as_ref().unwrap_or(self);
+        let cup_distance = self.ball.pos.dist_xy(self.hole.cup);
+        let dist = if putter && dist > 0.0 && (dist - cup_distance).abs() < PUTT_PACE {
+            dist + PUTT_PACE
+        } else {
+            dist
+        };
         let mut swing = Swing { club: club.into(), aim_deg, power: 0.0, accuracy: 0.0, spin, shot_type };
         let mut best = (f32::INFINITY, false, 1.0_f32);
         let mut at = |power: f32| {
             swing.power = power;
-            let (range, tree) = self.probe_aim(&swing).map_or((0.0, None), |(p, tree)| {
+            let (range, tree) = probe.probe_aim(&swing).map_or((0.0, None), |(p, tree)| {
                 (p.dist_xy(self.ball.pos), tree)
             });
             let hit = tree.is_some();
@@ -495,7 +513,7 @@ impl World {
                 if range < dist { lo = mid } else { hi = mid }
             }
             if !blocked {
-                return (lo + hi) * 0.5;
+                return best.2;
             }
         }
         if blocked {
@@ -550,9 +568,10 @@ impl World {
             * (1.0 - MISS_SPEED_LOSS * miss.abs());
         // Positive angles turn clockwise on screen (+x toward +y), i.e. right of the line.
         let aim_error = if is_putter { MISS_AIM_DEG * 0.5 } else { MISS_AIM_DEG };
-        let a = math::rad(s.aim_deg + slope.aim_delta_deg + miss * aim_error * tuning.miss);
+        let direction_miss = if is_putter { miss } else { miss * (0.55 + 0.45 * miss.abs()) };
+        let a = math::rad(s.aim_deg + slope.aim_delta_deg + direction_miss * aim_error * tuning.miss);
         let th = math::rad(loft);
-        self.curve = miss * MISS_CURVE * tuning.miss * lie.miss_curve;
+        self.curve = direction_miss * MISS_CURVE * tuning.miss * lie.miss_curve;
         self.spin = Spin::NONE;
         self.flight_gravity = GRAVITY;
         if !is_putter && !s.spin.is_zero() {
@@ -608,8 +627,16 @@ impl World {
             v.x += rx * self.curve * DT;
             v.y += ry * self.curve * DT;
         }
-        let wind_accel = if self.shot_type == ShotType::Punch { WIND_ACCEL * 0.35 } else { WIND_ACCEL };
+        let mut wind_accel = if self.shot_type == ShotType::Punch { WIND_ACCEL * 0.35 } else { WIND_ACCEL };
         let wind = self.shot_wind();
+        if wind != V3::ZERO {
+            // Faster shots couple more strongly to the air. Relative airflow
+            // is stronger into the wind than it is with the wind at the back.
+            let speed_ratio = h / 8.5;
+            let along = (v.x * wind.x + v.y * wind.y) / h.max(0.01);
+            wind_accel *= (0.45 + 0.55 * speed_ratio * speed_ratio)
+                * (1.0 - 0.22 * along).clamp(0.65, 1.45);
+        }
         v.x += (wind.x * wind_accel - v.x * AIR_DRAG) * DT;
         v.y += (wind.y * wind_accel - v.y * AIR_DRAG) * DT;
         let mut p = self.ball.pos + v * DT;
@@ -647,12 +674,19 @@ impl World {
         if vn < 0.0 {
             let sp = surface.params();
             let normal_part = n * vn;
-            let mut keep = sp.bounce_keep / self.roll_scale.max(1.0);
+            let tangent = v - normal_part;
+            // Shallow, fast landings skip farther across short grass.
+            let skip = if matches!(surface, Surface::Tee | Surface::Fairway) && self.shot_type == ShotType::Normal {
+                ((tangent.len() - 10.0) * 0.010).clamp(0.0, 0.055)
+            } else {
+                0.0
+            };
+            let mut keep = (sp.bounce_keep + skip) / self.roll_scale.max(1.0);
             let mut restitution = sp.restitution;
             match self.shot_type {
                 ShotType::Normal => {}
                 ShotType::Punch => {
-                    keep = (keep * 1.45).min(0.90);
+                    keep *= 1.02;
                     restitution *= 0.65;
                 }
                 ShotType::Flop => {
@@ -672,13 +706,15 @@ impl World {
                 keep *= 1.0 + 0.75 * self.spin.top;
                 restitution *= 1.0 + 0.70 * self.spin.top;
             } else if self.spin.top > 0.0 {
-                keep *= 1.0 + 0.42 * self.spin.top;
+                keep *= 1.0 + 0.16 * self.spin.top;
             }
-            let tangent = v - normal_part;
+            if self.shot_type == ShotType::Punch {
+                keep = keep.min(4.0 / tangent.len().max(0.01));
+            }
             // A clean, strongly spun wedge can pull back on a receptive green.
             if surface == Surface::Green && self.spin.top < -0.78 {
                 let zip = ((-self.spin.top - 0.78) / 0.22).min(1.0);
-                keep -= 0.36 * zip;
+                keep -= 0.15 * zip;
             }
             v = tangent * keep - normal_part * restitution;
             if self.spin.side != 0.0 {
@@ -702,6 +738,7 @@ impl World {
 
     fn roll(&mut self, ev: &mut Vec<Event>) {
         let p = self.ball.pos;
+        let start_speed = self.ball.vel.len_xy();
         let (_, gx, gy) = self.hole.ground_grad(p.x, p.y);
         let friction = self.friction(self.hole.surface_at(p.x, p.y));
 
@@ -719,7 +756,8 @@ impl World {
         }
         let np = self.hole.on_ground(p.x + vx * DT, p.y + vy * DT);
         let vel = V3::new(vx, vy, 0.0);
-        if !self.collide_tree(np, vel, ev) {
+        let hit_tree = self.collide_tree(np, vel, ev);
+        if !hit_tree {
             self.ball.pos = np;
             self.ball.vel = vel;
         }
@@ -730,7 +768,7 @@ impl World {
             return self.penalty(surface, np, ev);
         }
         let speed = self.ball.vel.len_xy();
-        if np.dist_xy(self.hole.cup) < CUP_RADIUS && speed < CUP_MAX_ROLL_SPEED {
+        if !hit_tree && self.captures_roll(p, np, start_speed, speed) {
             return self.holed(ev);
         }
         let (_, gx, gy) = self.hole.ground_grad(np.x, np.y);
@@ -738,6 +776,23 @@ impl World {
         if speed < REST_SPEED && slope_pull < self.friction(surface) {
             self.rest(ev);
         }
+    }
+
+    fn captures_roll(&self, from: V3, to: V3, start_speed: f32, end_speed: f32) -> bool {
+        let line = (to - from).with_z(0.0);
+        let to_cup = (self.hole.cup - from).with_z(0.0);
+        // Use the closest point along the tick so a centered putt does not
+        // skip the cup between updates.
+        let t = (to_cup.dot(line) / line.dot(line).max(1e-12)).clamp(0.0, 1.0);
+        let speed = start_speed + (end_speed - start_speed) * t;
+        if speed >= CUP_MAX_ROLL_SPEED {
+            return false;
+        }
+        // Dying putts can fall in off the edge. Fast putts need a cleaner line.
+        let paced_speed = math::sqrt(2.0 * Surface::Green.params().roll_friction * PUTT_PACE);
+        let slow = (1.0 - speed / paced_speed).clamp(0.0, 1.0);
+        let radius = CUP_ROLL_RADIUS + 0.012 * slow * slow;
+        to_cup.dist_xy(line * t) < radius
     }
 
     fn collide_tree(&mut self, to: V3, velocity: V3, ev: &mut Vec<Event>) -> bool {
@@ -750,21 +805,28 @@ impl World {
         }
         self.ball.pos = at.with_z(at.z.max(ground));
         if kind == TreeHit::Trunk {
-            let n = if at.z >= tree.top() - 0.002 && velocity.z < 0.0 {
-                V3::new(0.0, 0.0, 1.0)
+            let radial = (at - tree.base).with_z(0.0);
+            let normal = if radial.len_xy() > 1e-5 {
+                radial.normalized()
             } else {
-                (at - tree.base).with_z(0.0).normalized()
+                // A vertical hit on the center has no radial direction.
+                V3::new(-1.0, 0.0, 0.0)
             };
-            let into = velocity.dot(n).min(0.0);
-            self.ball.pos += n * 0.002;
-            self.ball.vel = (velocity - n * (1.9 * into)) * 0.24;
+            let clear = (tree.trunk_radius() - radial.len_xy()).max(0.0) + 0.002;
+            self.ball.pos += normal * clear;
+            // The trunk kills forward momentum. Let the ball fall on the
+            // near side with just enough recoil to clear the collision.
+            let recoil = (0.6 + 0.045 * velocity.len()).min(1.1);
+            self.ball.vel = (normal * recoil).with_z(-1.0);
         } else {
             let turn = self.tree_rng.range(-0.60, 0.60);
             let (c, s) = (math::cos(turn), math::sin(turn));
+            let horizontal = velocity.with_z(0.0).normalized();
+            let drift = (0.95 + 0.027 * velocity.len_xy()).min(1.4);
             self.ball.vel = V3::new(
-                (velocity.x * c - velocity.y * s) * 0.51,
-                (velocity.x * s + velocity.y * c) * 0.51,
-                velocity.z.min(-0.75) * 0.55,
+                (horizontal.x * c - horizontal.y * s) * drift,
+                (horizontal.x * s + horizontal.y * c) * drift,
+                velocity.z.min(-2.0),
             );
             // Consume the entry so the next tick starts on the inside.
             self.ball.pos += (to - from).normalized() * 0.001;

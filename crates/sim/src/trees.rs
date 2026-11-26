@@ -51,6 +51,10 @@ pub struct Tree {
 }
 
 impl Tree {
+    pub(crate) fn trunk_radius(self) -> f32 {
+        self.species.dimensions().0
+    }
+
     pub fn top(self) -> f32 {
         self.base.z + self.species.dimensions().3
     }

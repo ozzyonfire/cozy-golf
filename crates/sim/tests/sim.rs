@@ -203,7 +203,7 @@ fn swing_meter_three_taps() {
 fn putting_meter_strikes_on_the_power_tap() {
     use golf_sim::meter::*;
     let mut m = Meter::putt();
-    for _ in 0..33 {
+    for _ in 0..54 {
         assert_eq!(m.advance(1.0 / 60.0), None);
     }
     let Some(Outcome::Hit { power, accuracy }) = m.tap() else { panic!("putt should strike on tap 2") };
@@ -416,7 +416,7 @@ fn lies_change_launch_and_wedges_escape_sand_with_less_loss() {
         ('H', "iron", 0.70),
         ('S', "driver", 0.45),
         ('S', "iron", 0.45),
-        ('S', "wedge", 0.85),
+        ('S', "wedge", 0.72),
         ('G', "driver", 0.65 * 0.65),
         ('G', "putter", 1.0),
     ] {
@@ -432,12 +432,12 @@ fn lies_change_launch_and_wedges_escape_sand_with_less_loss() {
 fn meter_uses_the_lie_for_accuracy_and_timeout() {
     use golf_sim::meter::{FALL_SECS, Outcome, Stage};
     for (tile, sweet, zone) in [
-        ('T', 0.035, 0.16),
-        ('F', 0.035, 0.16),
-        ('R', 0.027, 0.14),
-        ('H', 0.014, 0.09),
-        ('S', 0.024, 0.13),
-        ('G', 0.035, 0.16),
+        ('T', 0.0625, 0.16),
+        ('F', 0.0625, 0.16),
+        ('R', 0.049, 0.14),
+        ('H', 0.039, 0.10),
+        ('S', 0.040, 0.13),
+        ('G', 0.0625, 0.16),
     ] {
         let w = flat_lie(tile);
         let mut m = w.swing_meter(w.club("iron").unwrap(), 0.0, ShotType::Normal);
@@ -600,7 +600,9 @@ fn auto_club_selects_for_distance_and_lie() {
         world.clubs[auto_club(world, target, Spin::NONE, ShotType::Normal).unwrap()].id.clone()
     };
     assert_eq!(pick(&flat_lie('G'), 11.0), "putter");
-    assert_eq!(pick(&flat_lie('S'), 4.0), "sand_wedge");
+    let sand = flat_lie('S');
+    assert_eq!(pick(&sand, sand.reach(&level_swing("sand_wedge")) - 0.01), "sand_wedge");
+    assert_eq!(pick(&sand, 4.0), "gap_wedge");
     let fairway = flat_lie('F');
     for club in fairway.clubs.iter().filter(|club| club.launch_deg > 0.0) {
         let target = fairway.reach(&level_swing(&club.id)) - 0.01;
@@ -725,11 +727,11 @@ fn driver_swing_with_legacy_fields_matches_the_retuned_trace() {
     assert!(serde_json::to_value(&swing).unwrap().get("spin").is_none());
     assert!(serde_json::to_value(&swing).unwrap().get("shot").is_none());
 
-    // Recorded with cargo drive run --trace on Willow Bend with the expanded bag.
+    // Recorded with cargo drive run --trace on Willow Bend after calibration.
     let shot = world.simulate(&swing);
-    assert_eq!(shot.contact(), Some(V3::new(8.388684, 10.201513, 0.5)));
-    assert_eq!(shot.end.ball.pos, V3::new(9.124116, 8.717906, 0.5));
-    assert_eq!(shot.end.tick, 109);
+    assert_eq!(shot.contact(), Some(V3::new(8.246196, 10.034743, 0.5)));
+    assert_eq!(shot.end.ball.pos, V3::new(9.134003, 8.137564, 0.5));
+    assert_eq!(shot.end.tick, 125);
     assert_eq!(shot.end.strokes, 1);
 }
 
@@ -752,7 +754,7 @@ fn wedge_spin_changes_flight_and_rollout_on_a_green() {
         assert!(matches!(shot.events.get(1), Some(Event::Bounce { surface: Surface::Green, .. })));
         shot.end.ball.pos.x - shot.contact().unwrap().x
     };
-    assert!(rollout(&back) < -0.10);
+    assert!((-0.3..0.0).contains(&rollout(&back)));
     assert!(rollout(&none) > 0.0 && rollout(&none) < rollout(&top));
     let apex = |shot: &ShotSim| shot.path.iter().map(|p| p.pos.z).fold(0.0, f32::max);
     assert!(apex(&back) > apex(&none) && apex(&none) > apex(&top));

@@ -5,21 +5,20 @@
     {
       "type": "swing",
       "club": "driver",
-      "aim_deg": -77,
-      "power": 0.9062696
+      "aim_deg": -70.5,
+      "power": 0.85
     },
     {
       "type": "swing",
       "club": "mid_iron",
-      "aim_deg": -111.11711,
-      "power": 0.9562895,
-      "accuracy": -0.7706098
+      "aim_deg": -117.388916,
+      "power": 0.85
     },
     {
       "type": "swing",
       "club": "putter",
-      "aim_deg": -88.49083,
-      "power": 0.95237136
+      "aim_deg": 88.206924,
+      "power": 0.1
     },
     {
       "type": "choose",

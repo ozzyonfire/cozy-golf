@@ -107,8 +107,8 @@ pub fn dispersion(world: &World, swing: &Swing, pure_aim: V3) -> Option<Dispersi
     // Faster clubs are harder to control. Give them a wider timing sample
     // at the same lie, then let the real meter and launch resolve each miss.
     let speed_ratio = club.speed / 13.0;
-    let timing = (speed_ratio * speed_ratio).max(0.55);
-    for cursor in [-0.072, -0.044, 0.0, 0.044, 0.072] {
+    let timing = (speed_ratio * speed_ratio).clamp(0.72, 1.45);
+    for cursor in [-0.104, -0.072, 0.0, 0.072, 0.104] {
         sample.accuracy = window.accuracy_at(cursor * timing);
         for power_error in [-0.035, 0.035] {
             sample.power = (swing.power + power_error).clamp(0.0, 1.0);
