@@ -51,11 +51,11 @@ commands:
   run --screen title|intro|holed|scorecard|summary [--png FILE] [--size WxH | --screen-size WxH] [--zoom min|max|OFFSET] [--muted true]
       Stage a round screen with sample scores. --hole-no N sets the backdrop.
 
-  run --screen runstart|offer|runstatus|runend [--seed N] [--replay FILE] [--png FILE]
+  run --screen runstart|offer|route|runintro|runstatus|runend [--seed N] [--replay FILE] [--png FILE]
       [--size WxH | --screen-size WxH] [--zoom min|max|OFFSET]
       Stage a run screen, optionally using a saved replay.
 
-  runsim [--seed N] [--skill novice|casual|good|perfect] [--picks first|relic|club] [--out FILE]
+  runsim [--seed N] [--skill novice|casual|good|perfect] [--picks first|random|relic|club] [--out FILE]
   runsim --replay FILE
       Autoplay or replay an Acorn Trail run and report scores, offers and picks.
 
@@ -656,7 +656,7 @@ fn stage_ball(world: &mut World, args: &Args) -> Result<(), String> {
 fn cmd_run(args: &Args) -> Result<(), String> {
     if let Some(screen) = args.get("screen").filter(|s| *s != "relief") {
         return match screen {
-            "runstart" | "offer" | "runstatus" | "runend" => run::stage(args, screen),
+            "runstart" | "offer" | "route" | "runintro" | "runstatus" | "runend" => run::stage(args, screen),
             _ => round::stage(args, screen),
         };
     }

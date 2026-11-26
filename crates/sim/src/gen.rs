@@ -4,6 +4,7 @@ use crate::content::{Diagnostic, Hole, HoleFile};
 use crate::math::{cos, sin};
 use crate::noise::value;
 use crate::rng::Rng;
+use crate::run::Modifier;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Params {
@@ -34,6 +35,14 @@ pub fn generate(seed: u64, params: Params) -> Result<Hole, Vec<Diagnostic>> {
 /// Build the editable JSON representation, with the original per-tile height
 /// levels intact. Use `HoleFile::validate` before playing the result.
 pub fn generate_file(seed: u64, params: Params) -> Result<HoleFile, Vec<Diagnostic>> {
+    generate_route(seed, params, None)
+}
+
+pub(crate) fn generate_route(
+    seed: u64,
+    params: Params,
+    modifier: Option<Modifier>,
+) -> Result<HoleFile, Vec<Diagnostic>> {
     let invalid = |at: &str, message: &str, hint: &str| {
         Err(vec![Diagnostic {
             file: "hole generator".into(),
@@ -70,6 +79,8 @@ pub fn generate_file(seed: u64, params: Params) -> Result<HoleFile, Vec<Diagnost
             "use a number from 0 to 1",
         );
     }
+    let narrow = modifier == Some(Modifier::NarrowFairway);
+    let wooded = modifier == Some(Modifier::Wooded);
 
     let span = (w - 1) as f32;
     let mirror = if rng.next_f32() < 0.5 { -1.0 } else { 1.0 };
@@ -114,6 +125,7 @@ pub fn generate_file(seed: u64, params: Params) -> Result<HoleFile, Vec<Diagnost
             };
         2.15 + 0.9 * landing - 0.55 * approach - difficulty * 0.65
             + if params.par > 3 { 0.30 } else { 0.0 }
+            - if narrow { 0.35 } else { 0.0 }
     };
     let green_style = rng.next_u64() % 3;
     let green = Oval {
@@ -313,7 +325,8 @@ pub fn generate_file(seed: u64, params: Params) -> Result<HoleFile, Vec<Diagnost
                 && green_dist > 1.55
                 && tee_dist > 1.9;
 
-            let thick_shoulder = (half_width..half_width + 1.6).contains(&lateral.abs())
+            let shoulder_width = if narrow { 2.5 } else { 1.6 };
+            let thick_shoulder = (half_width..half_width + shoulder_width).contains(&lateral.abs())
                 && y >= cup_y
                 && y < tee_y - 2.0
                 && value(x * 0.35, y * 0.28, rough_seed) > 0.57;
@@ -377,13 +390,19 @@ pub fn generate_file(seed: u64, params: Params) -> Result<HoleFile, Vec<Diagnost
         "Glade"
     };
     let prefix = prefixes[(rng.next_u64() & 7) as usize];
-    let wind = [rng.range(-0.65, 0.65), rng.range(-0.65, 0.65)];
+    let wind_scale = if modifier == Some(Modifier::Breezy) { 1.65 } else { 1.0 };
+    let wind = [rng.range(-0.65, 0.65) * wind_scale, rng.range(-0.65, 0.65) * wind_scale];
     // Guard the inside shoulder of the route. Keep a lane through the
     // fairway and leave the tee, green and forced carry clear.
     let mut trees = Vec::new();
-    for (t, side, species) in [(0.43, mirror, "oak"), (0.69, -mirror, "pine")]
-        .into_iter().take(if long { 2 } else { 1 })
-    {
+    let mut planting = vec![(0.43, mirror, "oak")];
+    if long {
+        planting.push((0.69, -mirror, "pine"));
+    }
+    if wooded {
+        planting.extend([(0.28, -mirror, "blossom"), (0.56, -mirror, "oak")]);
+    }
+    for (t, side, species) in planting {
         let row = mix(tee_y, cup_y, t).round() as usize;
         let shoulder = route_x(t) + side * width(t) * 0.82;
         let tile = |col: usize| surface[row].as_bytes()[col];
@@ -404,7 +423,8 @@ pub fn generate_file(seed: u64, params: Params) -> Result<HoleFile, Vec<Diagnost
         surface,
         height,
         wind: Some(wind),
-        green_speed: None,
+        green_speed: (modifier == Some(Modifier::FastGreens)).then_some(11.5),
+        fairway_friction: (modifier == Some(Modifier::Soggy)).then_some(1.35),
         trees,
     })
 }
@@ -459,6 +479,34 @@ fn spline(points: [f32; 4], t: f32) -> f32 {
 mod tests {
     use super::*;
     use crate::Surface;
+
+    #[test]
+    fn modifiers_change_the_generated_hole_config() {
+        let seed = 731;
+        let params = Params::default();
+        let file = |modifier| generate_route(seed, params, modifier).unwrap();
+        let base = file(None);
+        let hole = |modifier| file(Some(modifier)).validate("route").unwrap();
+        let normal = base.validate("base").unwrap();
+        let wind = hole(Modifier::Breezy).wind.unwrap();
+        assert_eq!(wind, normal.wind.unwrap() * 1.65);
+        assert_eq!(hole(Modifier::FastGreens).green_speed(), 11.5);
+        let soggy = hole(Modifier::Soggy);
+        assert_eq!(soggy.friction_scale(Surface::Fairway), 1.35);
+        assert_eq!(soggy.friction_scale(Surface::Rough), 1.0);
+
+        let tiles = |file: &HoleFile, tile| {
+            file.surface.iter().flat_map(|row| row.bytes()).filter(|&c| c == tile).count()
+        };
+        let narrow = file(Some(Modifier::NarrowFairway));
+        assert!(tiles(&narrow, b'F') < tiles(&base, b'F'));
+        assert!(tiles(&narrow, b'H') > tiles(&base, b'H'));
+        assert!(hole(Modifier::Wooded).trees().len() > normal.trees().len());
+        assert_eq!(
+            serde_json::to_value(file(Some(Modifier::GoldenHour))).unwrap(),
+            serde_json::to_value(base).unwrap()
+        );
+    }
 
     #[test]
     fn seed_reproduces_editable_content_and_hole() {

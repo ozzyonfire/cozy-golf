@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use golf_driver::evaluation::{Bot, Skill};
 use golf_sim::content::{Reward, RunContent, parse_run_content};
+use golf_sim::rng::Rng;
 use golf_sim::run::{Run, RunInput, RunPhase, RunReplay};
 use golf_sim::{Club, Swing};
 use golf_view::run::Screen;
@@ -58,7 +59,7 @@ fn setup(args: &Args) -> Result<(Run, Vec<Pick>), String> {
         .map(|path| {
             let replay: RunReplay = serde_json::from_str(&read(Path::new(path))?)
                 .map_err(|e| format!("{path}: {e}"))?;
-            if !matches!(replay.version, RunReplay::VERSION | RunReplay::LEGACY_VERSION) {
+            if !RunReplay::supports(replay.version) {
                 return Err(format!(
                     "{path}: unsupported run replay version {}",
                     replay.version
@@ -71,10 +72,11 @@ fn setup(args: &Args) -> Result<(Run, Vec<Pick>), String> {
         .as_ref()
         .map_or_else(|| args.num("seed", 1), |r| Ok(r.seed))?;
     let clubs = load_clubs(args)?;
-    let mut run = Run::new(seed, &clubs, load_content(args, &clubs)?).map_err(report_diags)?;
+    let version = replay.as_ref().map_or(RunReplay::VERSION, |r| r.version);
+    let mut run = Run::with_version(seed, &clubs, load_content(args, &clubs)?, version)
+        .map_err(report_diags)?;
     let mut picks = Vec::new();
     if let Some(replay) = replay {
-        run = run.with_legacy_penalties(replay.version == RunReplay::LEGACY_VERSION);
         for (i, input) in replay.inputs.into_iter().enumerate() {
             apply(&mut run, input, &mut picks)
                 .map_err(|e| format!("run replay input {}: {e}", i + 1))?;
@@ -83,16 +85,29 @@ fn setup(args: &Args) -> Result<(Run, Vec<Pick>), String> {
     Ok((run, picks))
 }
 
-fn choose(run: &mut Run, policy: &str, picks: &mut Vec<Pick>) -> Result<(), String> {
-    let index = run
-        .offers()
-        .position(|u| match (&u.reward, policy) {
-            (Reward::Relic { .. }, "relic") | (Reward::Club { .. }, "club") => true,
-            _ => false,
-        })
-        .unwrap_or(0);
-    apply(run, RunInput::Choose { index }, picks)?;
-    run.apply(RunInput::Advance)
+fn choose(run: &mut Run, policy: &str, picks: &mut Vec<Pick>, rng: &mut Rng) -> Result<(), String> {
+    let index = if policy == "random" {
+        (rng.next_u64() % run.offers().len() as u64) as usize
+    } else {
+        run.offers()
+            .position(|u| {
+                matches!(
+                    (&u.reward, policy),
+                    (Reward::Relic { .. }, "relic") | (Reward::Club { .. }, "club")
+                )
+            })
+            .unwrap_or(0)
+    };
+    apply(run, RunInput::Choose { index }, picks)
+}
+
+fn choose_route(run: &mut Run, policy: &str, rng: &mut Rng) -> Result<(), String> {
+    let index = if policy == "random" {
+        (rng.next_u64() % run.routes().len() as u64) as usize
+    } else {
+        0
+    };
+    run.apply(RunInput::ChooseRoute { index })
 }
 
 fn play_hole(run: &mut Run, skill: Skill) -> Result<(), String> {
@@ -112,16 +127,18 @@ fn play_hole(run: &mut Run, skill: Skill) -> Result<(), String> {
 
 pub fn simulate(args: &Args) -> Result<(), String> {
     let policy = args.get("picks").unwrap_or("first");
-    if !matches!(policy, "first" | "relic" | "club") {
-        return Err("--picks must be first, relic or club".into());
+    if !matches!(policy, "first" | "random" | "relic" | "club") {
+        return Err("--picks must be first, random, relic or club".into());
     }
     let skill = args.get("skill").unwrap_or("perfect").parse::<Skill>()?;
     let (mut run, mut picks) = setup(args)?;
     if args.get("replay").is_none() {
+        let mut rng = Rng::new(run.world().seed ^ 0x524F_5554_4550_4943);
         while !run.is_finished() {
             play_hole(&mut run, skill)?;
             if run.phase() == RunPhase::Offer {
-                choose(&mut run, policy, &mut picks)?;
+                choose(&mut run, policy, &mut picks, &mut rng)?;
+                choose_route(&mut run, policy, &mut rng)?;
             }
         }
     }
@@ -141,6 +158,7 @@ fn report(run: &Run, picks: &[Pick], seed: u64) -> serde_json::Value {
         .zip(run.hole_seeds())
         .enumerate()
         .map(|(i, (s, seed))| {
+            let route = run.route_picks().iter().find(|pick| pick.hole == i + 1);
             json!({
                 "hole": i + 1,
                 "seed": seed,
@@ -149,6 +167,7 @@ fn report(run: &Run, picks: &[Pick], seed: u64) -> serde_json::Value {
                 "strokes": s.strokes.or_else(|| (i == run.index()).then_some(run.world().strokes)),
                 "holed": s.strokes.is_some(),
                 "reached": i <= run.index(),
+                "modifier": route.map(|pick| pick.route.modifier),
             })
         })
         .collect();
@@ -162,6 +181,7 @@ fn report(run: &Run, picks: &[Pick], seed: u64) -> serde_json::Value {
         "vs_par": run.total().vs_par(),
         "holes": holes,
         "picks": picks,
+        "routes": run.route_picks(),
         "relief": run.relief_taken(),
         "relics": run.relics().map(|(u, _)| &u.id).collect::<Vec<_>>(),
     })
@@ -171,14 +191,20 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
     let screen = match name {
         "runstart" => Some(Screen::Start),
         "offer" => Some(Screen::Offer),
+        "route" => Some(Screen::Route),
+        "runintro" => Some(Screen::Intro),
         "runend" => Some(Screen::End),
         _ => None,
     };
     let (mut run, mut picks) = setup(args)?;
     if args.get("replay").is_none() && screen != Some(Screen::Start) {
+        let mut rng = Rng::new(0);
         play_hole(&mut run, Skill::Perfect)?;
         if screen != Some(Screen::Offer) && run.phase() == RunPhase::Offer {
-            choose(&mut run, "relic", &mut picks)?;
+            choose(&mut run, "relic", &mut picks, &mut rng)?;
+        }
+        if screen != Some(Screen::Route) && run.phase() == RunPhase::Route {
+            choose_route(&mut run, "first", &mut rng)?;
         }
         if screen == Some(Screen::End) {
             while run.phase() == RunPhase::Playing {
@@ -196,6 +222,8 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
     let valid = match screen {
         Some(Screen::Start) => run.replay().inputs.is_empty(),
         Some(Screen::Offer) => run.phase() == RunPhase::Offer,
+        Some(Screen::Route) => run.phase() == RunPhase::Route,
+        Some(Screen::Intro) => run.phase() == RunPhase::Playing && run.world().strokes == 0,
         Some(Screen::End) => run.is_finished(),
         None => run.phase() == RunPhase::Playing,
     };
@@ -209,7 +237,13 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
         let (mut scene, display) = new_scene(args)?;
         let mut course = Canvas::new(display.world.w, display.world.h, golf_view::palette::INK);
         if let Some(screen) = screen {
-            scene.render_run(&run, screen, &mut course, display.ui);
+            scene.render_run(
+                &run,
+                screen,
+                args.get("touch") == Some("true"),
+                &mut course,
+                display.ui,
+            );
         } else {
             let mut ui = ui_for(run.world(), args, None);
             ui.hole_no = run.index() + 1;
@@ -224,6 +258,7 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
     let mut summary = report(&run, &picks, run.replay().seed);
     summary["screen"] = json!(name);
     summary["offers"] = json!(run.offers().map(|u| &u.id).collect::<Vec<_>>());
+    summary["route_options"] = json!(run.routes().collect::<Vec<_>>());
     print_json(&summary);
     Ok(())
 }

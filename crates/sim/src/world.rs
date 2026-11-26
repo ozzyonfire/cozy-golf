@@ -700,11 +700,7 @@ impl World {
             Surface::Green if self.relic_available(Relic::GreenGrip) => 1.45,
             _ => 1.0,
         };
-        let green_scale = match surface {
-            Surface::Green | Surface::Fringe => self.hole.green_friction_scale(),
-            _ => 1.0,
-        };
-        surface.params().roll_friction * self.roll_scale * scale * green_scale
+        surface.params().roll_friction * self.roll_scale * scale * self.hole.friction_scale(surface)
     }
 
     fn rest(&mut self, ev: &mut Vec<Event>) {

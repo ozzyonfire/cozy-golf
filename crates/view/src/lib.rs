@@ -435,11 +435,12 @@ impl Scene {
         &mut self,
         run: &golf_sim::run::Run,
         screen: run::Screen,
+        touch: bool,
         out: &mut Canvas,
         layer: display::Layer,
     ) -> bool {
         self.render_world(run.world(), &Ui::idle(run.world()), out);
-        self.update_overlay(layer, Overlay::RunMenu(run::Menu::new(run, screen)))
+        self.update_overlay(layer, Overlay::RunMenu(run::Menu::new(run, screen, touch)))
     }
 
     pub fn render_run_play(
@@ -451,7 +452,10 @@ impl Scene {
     ) -> bool {
         self.render_world(run.world(), ui, out);
         let state = if ui.hud {
-            Overlay::RunHud { hud: hud::State::new(run.world(), ui), status: run::Status::new(run) }
+            Overlay::RunHud {
+                hud: hud::State::new(run.world(), ui).with_modifier(run.modifier()),
+                status: run::Status::new(run),
+            }
         } else {
             Overlay::Hidden
         };
