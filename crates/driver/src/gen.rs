@@ -211,19 +211,34 @@ mod tests {
     #[test]
     fn gate_finds_finishable_holes_across_all_layouts() {
         let clubs = clubs();
-        for par in 3..=5 {
-            let params = Params {
-                par,
-                ..Params::default()
-            };
-            for seed in 20..=23 {
-                let checked = generate_checked(seed, params, &clubs).unwrap();
-                let accepted = checked.accepted.expect("finishable candidate");
-                let final_attempt = checked.attempts.last().unwrap();
-                assert!(final_attempt.casual_at_target_par.unfinished_pct <= 10.0);
-                assert_eq!(accepted.world.hole.par, final_attempt.calibrated_par);
+        // Twelve independent generations: run them on all cores so this
+        // test doesn't dominate `cargo test --workspace`.
+        std::thread::scope(|scope| {
+            let cases: Vec<_> = (3..=5)
+                .flat_map(|par| (20..=23).map(move |seed| (par, seed)))
+                .map(|(par, seed)| {
+                    let clubs = &clubs;
+                    let check = move || {
+                        let params = Params {
+                            par,
+                            ..Params::default()
+                        };
+                        let checked = generate_checked(seed, params, clubs).unwrap();
+                        let accepted = checked.accepted.expect("finishable candidate");
+                        let final_attempt = checked.attempts.last().unwrap();
+                        assert!(final_attempt.casual_at_target_par.unfinished_pct <= 10.0);
+                        assert_eq!(accepted.world.hole.par, final_attempt.calibrated_par);
+                    };
+                    (par, seed, scope.spawn(check))
+                })
+                .collect();
+            for (par, seed, case) in cases {
+                if let Err(panic) = case.join() {
+                    eprintln!("par {par} seed {seed} failed");
+                    std::panic::resume_unwind(panic);
+                }
             }
-        }
+        });
     }
 
     #[test]
@@ -234,8 +249,11 @@ mod tests {
             difficulty: 0.8,
             ..Params::default()
         };
-        let first = generate_checked(0, params, &clubs).unwrap();
-        let again = generate_checked(0, params, &clubs).unwrap();
+        let (first, again) = std::thread::scope(|scope| {
+            let again = scope.spawn(|| generate_checked(0, params, &clubs).unwrap());
+            let first = generate_checked(0, params, &clubs).unwrap();
+            (first, again.join().unwrap())
+        });
         assert!(first.attempts.len() > 1);
         assert_ne!(first.attempts[0].verdict, "ok");
         assert_ne!(first.attempts.last().unwrap().calibrated_par, params.par);
