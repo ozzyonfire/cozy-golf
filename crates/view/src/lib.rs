@@ -471,7 +471,12 @@ impl Scene {
                 }
             }
         } else {
-            for p in ui.preview.iter().skip(3).take_while(|p| p.airborne).step_by(3) {
+            // The ball stays airborne through bounces, so stop the flight dots
+            // at the first contact (the ring) instead of at the first roll.
+            let start = ui.preview[0].pos;
+            let carry = ui.landing.map_or(f32::INFINITY, |p| p.dist_xy(start) - 0.2);
+            let flight = ui.preview.iter().skip(3).take_while(|p| p.airborne && p.pos.dist_xy(start) < carry);
+            for p in flight.step_by(3) {
                 mark(out, p.pos);
             }
         }
