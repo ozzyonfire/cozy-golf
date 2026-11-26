@@ -107,6 +107,8 @@ pub struct Ui {
     pub dispersion: Option<Dispersion>,
     pub toast: Option<String>,
     pub relief_distance: f32,
+    pub pouch: Vec<run::PouchItem>,
+    pub pouch_focus: Option<usize>,
 }
 
 /// Presentation scale for distances: world units (tiles) to yards.
@@ -134,6 +136,8 @@ impl Ui {
             target_power: 0.0,
             meter: None,
             preview: Vec::new(),
+            pouch: Vec::new(),
+            pouch_focus: None,
             landing: None,
             tree_contact: None,
             dispersion: None,
@@ -516,7 +520,20 @@ impl Scene {
             out.rect_blend(x, y + height, width, 1, INK, if putt { 0.55 } else { 0.4 });
             out.rect(x, y, width, height, WHITE);
         };
-        if putt {
+        if world.shot_item() == Some(golf_sim::content::ItemEffect::LaserLine) {
+            // Sample in screen space so the slow end of the roll stays legible.
+            let mut last = ui.preview.first().map(|p| cam.project(p.pos));
+            for dot in ui.preview.iter().skip(1) {
+                let p = cam.project(dot.pos);
+                if last.is_none_or(|(x, y)| (p.0 - x).hypot(p.1 - y) >= 6.0) {
+                    mark(out, dot.pos);
+                    last = Some(p);
+                }
+            }
+            if let Some(end) = ui.preview.last() {
+                mark(out, end.pos);
+            }
+        } else if putt {
             for dot in &ui.preview {
                 mark(out, dot.pos);
             }
@@ -572,6 +589,15 @@ impl Scene {
             out.rect_blend(lx - 2, ly - 2, lw + 4, 9, INK, 0.55);
             font::draw(out, lx, ly, &label, WHITE, 1);
         }
+    }
+}
+
+/// A regular putt previews part of its roll; Laser Line keeps the full sim path.
+pub fn preview_path(world: &World, putter: bool, path: Vec<PathPoint>) -> Vec<PathPoint> {
+    if putter && world.shot_item() != Some(golf_sim::content::ItemEffect::LaserLine) {
+        putt_preview(&path)
+    } else {
+        path
     }
 }
 

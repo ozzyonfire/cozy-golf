@@ -138,6 +138,7 @@ impl World {
         };
         if pending.reason == ReliefReason::Unplayable {
             self.strokes += 1;
+            self.previous_shot = None;
         }
         vec![self.finish_relief(pending.reason, choice, at)]
     }

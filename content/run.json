@@ -9,6 +9,11 @@
     {"id":"wind_ribbon","name":"Wind Ribbon","description":"Halves the effect of wind","reward":{"type":"relic","rule":"calm_wind"}},
     {"id":"four_leaf","name":"Four Leaf","description":"One free hazard retry per hole","reward":{"type":"relic","rule":"mulligan"}},
     {"id":"dewdrop","name":"Dewdrop","description":"A softer first bounce on turf","reward":{"type":"relic","rule":"soft_bounce"}},
-    {"id":"moss_marble","name":"Moss Marble","description":"Putts roll slower on the green","reward":{"type":"relic","rule":"green_grip"}}
+    {"id":"moss_marble","name":"Moss Marble","description":"Putts roll slower on the green","reward":{"type":"relic","rule":"green_grip"}},
+    {"id":"mulligan_acorn","name":"Mulligan Acorn","description":"Undo your last shot for free","reward":{"type":"item","effect":"mulligan"}},
+    {"id":"still_air","name":"Still Air","description":"No wind on your next shot","reward":{"type":"item","effect":"still_air"}},
+    {"id":"laser_line","name":"Laser Line","description":"See the full flight and roll","reward":{"type":"item","effect":"laser_line"}},
+    {"id":"sand_rake","name":"Sand Rake","description":"Play sand like fairway once","reward":{"type":"item","effect":"sand_rake"}},
+    {"id":"lucky_tee","name":"Lucky Tee","description":"Play rough like fairway once","reward":{"type":"item","effect":"lucky_tee"}}
   ]
 }

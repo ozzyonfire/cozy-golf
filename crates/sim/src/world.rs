@@ -2,7 +2,7 @@
 //! Same hole + clubs + seed + inputs ⇒ same result, on every platform.
 
 use crate::relief::{Pending, ReliefChoice, ReliefOptions, ReliefReason, ReliefTaken};
-use crate::content::{Club, ClubTuning, Hole, Relic, Surface};
+use crate::content::{Club, ClubTuning, Hole, ItemEffect, Relic, Surface};
 use crate::lie::{Stance, StanceSlope};
 use crate::math::{self, V3};
 use crate::meter::Meter;
@@ -164,6 +164,16 @@ pub struct World {
     pub(crate) relief: Option<Pending>,
     pub(crate) legacy_penalties: bool,
     water_entry: Option<V3>,
+    shot_item: Option<ItemEffect>,
+    pub(crate) previous_shot: Option<ShotStart>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ShotStart {
+    at: V3,
+    strokes: u32,
+    water_skip_used: bool,
+    mulligan_used: bool,
 }
 
 /// Machine-readable view of the state, for the driver / tests / agents.
@@ -256,6 +266,8 @@ impl World {
             relief: None,
             legacy_penalties: false,
             water_entry: None,
+            shot_item: None,
+            previous_shot: None,
         }
     }
 
@@ -295,8 +307,55 @@ impl World {
         self.hole.surface_at(self.ball.pos.x, self.ball.pos.y)
     }
 
+    pub fn shot_item(&self) -> Option<ItemEffect> {
+        self.shot_item
+    }
+
+    pub fn shot_wind(&self) -> V3 {
+        if self.shot_item == Some(ItemEffect::StillAir) { V3::ZERO } else { self.wind }
+    }
+
+    pub fn can_use_item(&self, effect: ItemEffect) -> Result<(), &'static str> {
+        if self.phase != Phase::Aiming {
+            return Err("Wait until the ball is ready");
+        }
+        if self.shot_item.is_some() {
+            return Err("An item is already active");
+        }
+        match effect {
+            ItemEffect::Mulligan if self.previous_shot.is_none() => Err("Take a shot first"),
+            ItemEffect::SandRake if self.surface() != Surface::Sand => Err("Use from sand"),
+            ItemEffect::LuckyTee if !matches!(self.surface(), Surface::Rough | Surface::SecondCut | Surface::ThickRough) => Err("Use from rough"),
+            _ => Ok(()),
+        }
+    }
+
+    /// Apply a validated inventory action outside the physics tick.
+    pub fn use_item(&mut self, effect: ItemEffect) -> Result<(), &'static str> {
+        self.can_use_item(effect)?;
+        if effect == ItemEffect::Mulligan {
+            if let Some(start) = self.previous_shot.take() {
+                self.ball = Ball { pos: start.at, vel: V3::ZERO, airborne: false };
+                self.last_rest = start.at;
+                self.strokes = start.strokes;
+                self.water_skip_used = start.water_skip_used;
+                self.mulligan_used = start.mulligan_used;
+                self.water_entry = None;
+                self.shot_ticks = 0;
+                self.curve = 0.0;
+            }
+        } else {
+            self.shot_item = Some(effect);
+        }
+        Ok(())
+    }
+
     pub fn stance(&self, loft: f32, aim_deg: f32, shot_type: ShotType) -> Stance {
-        let surface = self.surface();
+        let surface = match (self.shot_item, self.surface()) {
+            (Some(ItemEffect::SandRake), Surface::Sand)
+            | (Some(ItemEffect::LuckyTee), Surface::Rough | Surface::SecondCut | Surface::ThickRough) => Surface::Fairway,
+            (_, surface) => surface,
+        };
         let (_, gx, gy) = self.hole.ground_grad(self.ball.pos.x, self.ball.pos.y);
         let slope = StanceSlope::from_gradient(gx, gy, aim_deg);
         let shot_type = shot_type.for_loft(loft);
@@ -327,7 +386,7 @@ impl World {
             par: self.hole.par,
             ball: self.ball,
             surface: self.surface(),
-            wind: self.wind,
+            wind: self.shot_wind(),
             dist_to_cup: self.ball.pos.dist_xy(self.hole.cup),
             relief: self.relief_options(self.default_relief_distance()),
         }
@@ -351,6 +410,9 @@ impl World {
                     self.fly(&mut ev);
                 } else {
                     self.roll(&mut ev);
+                }
+                if self.phase != Phase::Moving {
+                    self.shot_item = None;
                 }
             }
             Phase::Relief | Phase::Holed => {}
@@ -455,6 +517,12 @@ impl World {
         }
         let tuning = self.tuning.iter().find(|(id, _)| *id == club.id)
             .map_or_else(ClubTuning::default, |(_, tuning)| *tuning);
+        self.previous_shot = Some(ShotStart {
+            at: self.ball.pos,
+            strokes: self.strokes,
+            water_skip_used: self.water_skip_used,
+            mulligan_used: self.mulligan_used,
+        });
         self.soft_bounce_used = false;
         let miss = s.accuracy.clamp(-1.0, 1.0);
         let is_putter = club.launch_deg == 0.0;
@@ -526,8 +594,9 @@ impl World {
             v.y += ry * self.curve * DT;
         }
         let wind_accel = if self.shot_type == ShotType::Punch { WIND_ACCEL * 0.35 } else { WIND_ACCEL };
-        v.x += (self.wind.x * wind_accel - v.x * AIR_DRAG) * DT;
-        v.y += (self.wind.y * wind_accel - v.y * AIR_DRAG) * DT;
+        let wind = self.shot_wind();
+        v.x += (wind.x * wind_accel - v.x * AIR_DRAG) * DT;
+        v.y += (wind.y * wind_accel - v.y * AIR_DRAG) * DT;
         let mut p = self.ball.pos + v * DT;
         let ground = self.hole.ground(p.x, p.y);
         if self.collide_tree(p, v, ev) {
@@ -818,6 +887,92 @@ mod tests {
 
     fn shot(club: &str, power: f32) -> Swing {
         Swing { club: club.into(), aim_deg: 0.0, power, accuracy: 0.0, spin: Spin::NONE, shot_type: ShotType::Normal }
+    }
+
+    #[test]
+    fn still_air_matches_calm_flight_for_one_accepted_swing() {
+        let row = "FTFFFFFFFFFFFFFFFFFFFFFFG";
+        let mut wind = fixture(row, [0.0, 1.2], vec![]);
+        let calm = fixture(row, [0.0, 0.0], vec![]);
+        let swing = shot("iron", 0.55);
+        assert_ne!(wind.simulate(&swing).end.ball.pos, calm.simulate(&swing).end.ball.pos);
+        wind.use_item(ItemEffect::StillAir).unwrap();
+        assert_eq!(wind.shot_wind(), V3::ZERO);
+        assert!(wind.use_item(ItemEffect::LaserLine).is_err());
+        wind.step(Some(&shot("no_such_club", 1.0)));
+        assert_eq!(wind.shot_item(), Some(ItemEffect::StillAir));
+        let predicted = wind.simulate(&swing);
+        assert_eq!(predicted.end.ball.pos, calm.simulate(&swing).end.ball.pos);
+        wind.step(Some(&swing));
+        while wind.phase == Phase::Moving {
+            wind.step(None);
+        }
+        assert_eq!(wind.ball.pos, predicted.end.ball.pos);
+        assert_eq!(wind.shot_item(), None);
+        assert_eq!(wind.shot_wind().y, 1.2);
+    }
+
+    #[test]
+    fn laser_line_changes_preview_state_without_changing_physics() {
+        let row = "FTFFFFFFFFFFFFFFFFFFFFFFG";
+        let mut world = fixture(row, [0.0, 0.4], vec![]);
+        let swing = shot("iron", 0.55);
+        let ordinary = world.simulate(&swing);
+        world.use_item(ItemEffect::LaserLine).unwrap();
+        let laser = world.simulate(&swing);
+        assert_eq!(world.shot_item(), Some(ItemEffect::LaserLine));
+        assert_eq!(laser.end.shot_item(), None);
+        assert_eq!(laser.aim_point(), ordinary.aim_point());
+        assert!(laser.path.iter().map(|p| p.pos).eq(ordinary.path.iter().map(|p| p.pos)));
+    }
+
+    #[test]
+    fn lie_items_use_fairway_launch_and_keep_the_actual_terrain() {
+        for (row, surface, effect) in [
+            ("FTSSSSSFFFFFFFFG", Surface::Sand, ItemEffect::SandRake),
+            ("FTHHHHHFFFFFFFFG", Surface::ThickRough, ItemEffect::LuckyTee),
+        ] {
+            let mut world = fixture(row, [0.0, 0.0], vec![]);
+            assert!(world.use_item(effect).is_err());
+            world.ball.pos = world.hole.on_ground(4.5, 1.5);
+            let mut fairway = fixture("FTFFFFFFFFFFFFFG", [0.0, 0.0], vec![]);
+            fairway.ball.pos = world.ball.pos;
+            assert_eq!(world.surface(), surface);
+            let swing = shot("iron", 0.7);
+            let loft = world.club(&swing.club).unwrap().launch_deg;
+            assert_ne!(world.stance(loft, 0.0, ShotType::Normal), fairway.stance(loft, 0.0, ShotType::Normal));
+            world.use_item(effect).unwrap();
+            assert_eq!(world.stance(loft, 0.0, ShotType::Normal), fairway.stance(loft, 0.0, ShotType::Normal));
+            let predicted = world.simulate(&swing);
+            world.step(Some(&swing));
+            fairway.step(Some(&swing));
+            assert_eq!(world.ball.vel, fairway.ball.vel);
+            assert_eq!(world.surface(), surface);
+            while world.phase == Phase::Moving {
+                world.step(None);
+            }
+            assert_eq!(world.ball.pos, predicted.end.ball.pos);
+            assert_eq!(world.shot_item(), None);
+        }
+    }
+
+    #[test]
+    fn mulligan_undoes_a_hazard_shot_and_its_penalty_from_the_original_lie() {
+        let mut world = fixture("FTFWWFFFG", [0.0, 0.0], vec![]);
+        let origin = world.ball.pos;
+        assert!(world.use_item(ItemEffect::Mulligan).is_err());
+        let swing = shot("putter", 1.0);
+        let mut rested = world.simulate(&swing).end;
+        assert_eq!(rested.phase, Phase::Relief);
+        assert!(rested.use_item(ItemEffect::Mulligan).is_err());
+        rested.take_relief(ReliefChoice::DropBeside);
+        assert_eq!(rested.strokes, 2);
+        rested.use_item(ItemEffect::Mulligan).unwrap();
+        assert_eq!(rested.ball.pos, origin);
+        assert_eq!(rested.phase, Phase::Aiming);
+        assert_eq!(rested.strokes, 0);
+        assert!(rested.use_item(ItemEffect::Mulligan).is_err());
+        assert_eq!(rested.simulate(&swing).end.ball.pos, world.simulate(&swing).end.ball.pos);
     }
 
     fn tree_world() -> World {

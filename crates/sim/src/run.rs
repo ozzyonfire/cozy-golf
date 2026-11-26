@@ -13,6 +13,7 @@ use crate::{
 pub const HOLES: usize = 9;
 pub const START_ACORNS: u32 = 10;
 pub const MAX_ACORNS: u32 = 13;
+pub const POUCH_CAPACITY: usize = 2;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -21,6 +22,7 @@ pub enum RunInput {
     DeclareUnplayable,
     Relief(ReliefChoice),
     Choose { index: usize },
+    UseItem { slot: usize },
     ChooseRoute { index: usize },
     Advance,
 }
@@ -36,12 +38,13 @@ pub struct RunReplay {
 impl RunReplay {
     pub const LEGACY_VERSION: u32 = 2;
     pub const LINEAR_VERSION: u32 = 3;
-    pub const VERSION: u32 = 4;
+    pub const ROUTE_VERSION: u32 = 4;
+    pub const VERSION: u32 = 5;
 
     pub fn supports(version: u32) -> bool {
         matches!(
             version,
-            Self::LEGACY_VERSION | Self::LINEAR_VERSION | Self::VERSION
+            Self::LEGACY_VERSION | Self::LINEAR_VERSION | Self::ROUTE_VERSION | Self::VERSION
         )
     }
 }
@@ -125,6 +128,13 @@ pub enum RunPhase {
     AcornsSpent,
 }
 
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct ItemChange {
+    pub hole: usize,
+    pub id: String,
+    pub slot: usize,
+}
+
 pub struct Run {
     seed: u64,
     version: u32,
@@ -136,6 +146,9 @@ pub struct Run {
     content: RunContent,
     starters: Vec<Club>,
     acquired: Vec<usize>,
+    pouch: Vec<usize>,
+    items_gained: Vec<ItemChange>,
+    items_used: Vec<ItemChange>,
     offers: Vec<usize>,
     routes: Vec<Route>,
     route_picks: Vec<RoutePick>,
@@ -159,7 +172,7 @@ impl Run {
                 file: "run replay".into(),
                 at: "version".into(),
                 message: format!("unsupported run replay version {version}"),
-                hint: Some("use run replay version 2, 3 or 4".into()),
+                hint: Some("use run replay version 2, 3, 4 or 5".into()),
             }]);
         }
         let mut rng = Rng::new(seed);
@@ -198,6 +211,9 @@ impl Run {
             input: Vec::new(),
             relief_taken: Vec::new(),
             acquired: Vec::new(),
+            pouch: Vec::new(),
+            items_gained: Vec::new(),
+            items_used: Vec::new(),
             offers: Vec::new(),
             routes: Vec::new(),
             route_picks: Vec::new(),
@@ -254,6 +270,18 @@ impl Run {
         self.offers.iter().map(|&i| &self.content.upgrades[i])
     }
 
+    pub fn pouch(&self) -> impl ExactSizeIterator<Item = &Upgrade> {
+        self.pouch.iter().map(|&i| &self.content.upgrades[i])
+    }
+
+    pub fn items_gained(&self) -> &[ItemChange] {
+        &self.items_gained
+    }
+
+    pub fn items_used(&self) -> &[ItemChange] {
+        &self.items_used
+    }
+
     pub fn acquired(&self) -> impl Iterator<Item = &Upgrade> {
         self.acquired.iter().map(|&i| &self.content.upgrades[i])
     }
@@ -302,7 +330,7 @@ impl Run {
                 if self.phase != RunPhase::Offer || *index >= self.offers.len() {
                     return rejected("choose one of the three current offers");
                 }
-                self.phase = if self.version >= RunReplay::VERSION {
+                self.phase = if self.version >= RunReplay::ROUTE_VERSION {
                     let next = self.index() + 1;
                     self.routes = match route_options(self.hole_seeds[next], next) {
                         Ok(routes) => routes,
@@ -320,7 +348,18 @@ impl Run {
                 } else {
                     RunPhase::Ready
                 };
-                self.acquired.push(self.offers[*index]);
+                let card = self.offers[*index];
+                let upgrade = &self.content.upgrades[card];
+                if matches!(upgrade.reward, Reward::Item { .. }) {
+                    self.items_gained.push(ItemChange {
+                        hole: self.round.index() + 1,
+                        id: upgrade.id.clone(),
+                        slot: self.pouch.len(),
+                    });
+                    self.pouch.push(card);
+                } else {
+                    self.acquired.push(card);
+                }
                 self.offers.clear();
                 self.input.push(RunInput::Choose { index: *index });
                 return Vec::new();
@@ -348,6 +387,26 @@ impl Run {
                 return self.advance(RunInput::Advance);
             }
             Some(_) if self.phase != RunPhase::Playing => return rejected("no hole is in play"),
+            Some(RunInput::UseItem { slot }) => {
+                let Some(&card) = self.pouch.get(*slot) else {
+                    return rejected("No item in that slot");
+                };
+                let upgrade = &self.content.upgrades[card];
+                let Reward::Item { effect } = upgrade.reward else {
+                    return rejected("That slot does not contain a consumable");
+                };
+                if let Err(reason) = self.round.use_item(effect) {
+                    return rejected(reason);
+                }
+                self.pouch.remove(*slot);
+                self.items_used.push(ItemChange {
+                    hole: self.round.index() + 1,
+                    id: upgrade.id.clone(),
+                    slot: *slot,
+                });
+                self.input.push(RunInput::UseItem { slot: *slot });
+                return Vec::new();
+            }
             Some(RunInput::Swing(swing)) => Some(RoundInput::Swing(swing.clone())),
             Some(RunInput::DeclareUnplayable) => Some(RoundInput::DeclareUnplayable),
             Some(RunInput::Relief(choice)) => Some(RoundInput::Relief(*choice)),
@@ -433,6 +492,7 @@ impl Run {
                     ));
                 }
                 Reward::Relic { rule } => relics.push(*rule),
+                Reward::Item { .. } => {}
             }
         }
         (clubs, tuning, relics)
@@ -440,11 +500,29 @@ impl Run {
 
     fn deal(&mut self) {
         let mut pool: Vec<_> = (0..self.content.upgrades.len())
-            .filter(|i| !self.acquired.contains(i))
+            .filter(|&i| {
+                !matches!(self.content.upgrades[i].reward, Reward::Item { .. })
+                    && !self.acquired.contains(&i)
+            })
             .collect();
         for _ in 0..3 {
             let slot = (self.offer_rng.next_u64() % pool.len() as u64) as usize;
             self.offers.push(pool.swap_remove(slot));
+        }
+        if self.version >= RunReplay::VERSION && self.pouch.len() < POUCH_CAPACITY {
+            let items: Vec<_> = self
+                .content
+                .upgrades
+                .iter()
+                .enumerate()
+                .filter(|(_, card)| matches!(card.reward, Reward::Item { .. }))
+                .map(|(i, _)| i)
+                .collect();
+            if !items.is_empty() {
+                // Preserve the upgrade draw and keep item offers independent of route picks.
+                let mut rng = Rng::new(self.seed ^ 0x504F_5543_48 ^ self.index() as u64);
+                self.offers[2] = items[(rng.next_u64() % items.len() as u64) as usize];
+            }
         }
     }
 }
@@ -764,6 +842,90 @@ mod tests {
             assert_eq!(run.replay().version, version);
             assert_eq!(run.replay().inputs, saved.inputs);
         }
+    }
+
+    #[test]
+    fn a_full_pouch_deals_permanent_rewards() {
+        let (clubs, data) = content();
+        let mut run = Run::new(17, &clubs, data).unwrap();
+        for _ in 0..POUCH_CAPACITY {
+            run.phase = RunPhase::Offer;
+            run.deal();
+            assert!(matches!(
+                run.offers().nth(2).unwrap().reward,
+                Reward::Item { .. }
+            ));
+            run.apply(RunInput::Choose { index: 2 }).unwrap();
+        }
+        assert_eq!(run.pouch().len(), POUCH_CAPACITY);
+        run.deal();
+        assert!(
+            run.offers()
+                .all(|card| !matches!(card.reward, Reward::Item { .. }))
+        );
+    }
+
+    #[test]
+    fn routed_v4_replay_keeps_its_third_upgrade_and_route() {
+        let (clubs, data) = content();
+        let saved: RunReplay =
+            serde_json::from_str(include_str!("../tests/fixtures/routed-run.json")).unwrap();
+        let mut run = Run::with_version(saved.seed, &clubs, data, saved.version).unwrap();
+        for input in &saved.inputs {
+            if matches!(input, RunInput::Choose { .. }) {
+                assert!(run.offers().map(|u| u.id.as_str()).eq([
+                    "spin_wedge",
+                    "moss_marble",
+                    "four_leaf"
+                ]));
+            }
+            run.apply(input.clone()).unwrap();
+        }
+        assert_eq!(run.replay(), saved);
+        assert_eq!(run.phase(), RunPhase::Playing);
+        assert_eq!(run.scores()[0].strokes, Some(3));
+        assert_eq!(run.acorns(), 10);
+        assert_eq!(run.world().seed, 13_819_372_491_320_860_226);
+        assert_eq!(run.world().hole.name, "Birch Pool");
+        assert_eq!(run.modifier(), Some(Modifier::GoldenHour));
+        assert!(run.world().relic_available(crate::content::Relic::Mulligan));
+        assert_eq!(run.pouch().len(), 0);
+    }
+
+    #[test]
+    fn item_offers_and_slot_uses_replay_without_consuming_rejected_inputs() {
+        use crate::content::ItemEffect;
+        let (clubs, mut data) = content();
+        data.upgrades.retain(|card| !matches!(card.reward, Reward::Item { effect } if effect != ItemEffect::StillAir));
+        let route = linear_replay();
+        let mut run = Run::new(route.seed, &clubs, data.clone()).unwrap();
+        let use_item = RunInput::UseItem { slot: 0 };
+        assert!(run.apply(use_item.clone()).is_err());
+        for input in route.inputs.into_iter().take(3) {
+            run.apply(input).unwrap();
+        }
+        assert_eq!(run.offers().nth(2).unwrap().id, "still_air");
+        run.apply(RunInput::Choose { index: 2 }).unwrap();
+        assert!(run.apply(use_item.clone()).is_err());
+        run.apply(RunInput::ChooseRoute { index: 0 }).unwrap();
+        run.apply(use_item.clone()).unwrap();
+        assert_eq!(run.world().shot_item(), Some(ItemEffect::StillAir));
+        assert!(run.apply(use_item).is_err());
+        run.apply(putt(0.0)).unwrap();
+        assert_eq!(run.world().shot_item(), None);
+        let saved: RunReplay =
+            serde_json::from_str(&serde_json::to_string(&run.replay()).unwrap()).unwrap();
+        let mut replay = Run::with_version(saved.seed, &clubs, data, saved.version).unwrap();
+        for input in &saved.inputs {
+            replay.apply(input.clone()).unwrap();
+        }
+        assert_eq!(saved.inputs.len(), 7);
+        assert_eq!(replay.replay(), saved);
+        assert_eq!(run.items_gained(), replay.items_gained());
+        assert_eq!(run.items_used(), replay.items_used());
+        assert_eq!(run.world().ball.pos, replay.world().ball.pos);
+        assert_eq!(run.world().strokes, replay.world().strokes);
+        assert_eq!(run.acorns(), replay.acorns());
     }
 
     #[test]

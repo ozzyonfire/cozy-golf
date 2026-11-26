@@ -55,6 +55,7 @@ pub struct Layout {
     /// The swing meter track (above the bottom row, full width).
     pub meter: Rect,
     pub unplayable: Rect,
+    pub pouch: [Rect; golf_sim::run::POUCH_CAPACITY],
 }
 
 impl Layout {
@@ -97,6 +98,9 @@ pub(crate) struct State<'a> {
     touch: bool,
     muted: bool,
     toast: Option<Cow<'a, str>>,
+    pouch: Cow<'a, [crate::run::PouchItem]>,
+    pouch_focus: Option<usize>,
+    active_item: Option<golf_sim::content::ItemEffect>,
 }
 
 impl<'a> State<'a> {
@@ -128,7 +132,7 @@ impl<'a> State<'a> {
             green_speed: stance.filter(|s| s.surface == Surface::Green).map(|_| hole.green_speed()),
             pin: yards(world.ball.pos.dist_xy(hole.cup)),
             strokes: world.strokes,
-            wind: world.wind,
+            wind: world.shot_wind(),
             phase: world.phase,
             relief: world.relief_options(ui.relief_distance),
             can_declare_unplayable: ui.meter.is_none() && world.can_declare_unplayable(),
@@ -150,6 +154,9 @@ impl<'a> State<'a> {
             touch: ui.touch,
             muted: ui.muted,
             toast: ui.toast.as_deref().map(Cow::Borrowed),
+            pouch: Cow::Borrowed(&ui.pouch),
+            pouch_focus: ui.pouch_focus,
+            active_item: world.shot_item(),
         }
     }
 
@@ -171,6 +178,9 @@ impl<'a> State<'a> {
             shot_type: self.shot_type,
             can_spin: self.can_spin,
             toast: self.toast.map(|s| Cow::Owned(s.into_owned())),
+            pouch: Cow::Owned(self.pouch.into_owned()),
+            pouch_focus: self.pouch_focus,
+            active_item: self.active_item,
             par: self.par,
             modifier: self.modifier,
             green_speed: self.green_speed,
@@ -239,6 +249,9 @@ pub fn layout(w: usize, h: usize, club: &str, show_shot_controls: bool) -> Layou
         sound,
         meter: Rect { x: 12, y: meter_y, w: (w - 24).min(260), h: 10 },
         unplayable: Rect { x: w - 79, y: meter_y - 65, w: 73, h: 23 },
+        pouch: std::array::from_fn(|i| Rect {
+            x: 6 + i as i32 * 31, y: meter_y - 67, w: 28, h: 24,
+        }),
     }
 }
 
@@ -510,6 +523,52 @@ pub(crate) fn top_card_gap(world: &World, width: i32) -> Option<(i32, i32)> {
     (hole_card + WIND_W + 18 <= width).then_some((6 + hole_card + 2, width - WIND_W - 6))
 }
 
+fn draw_pouch(c: &mut Canvas, lay: Layout, ui: &State<'_>) {
+    if ui.phase != Phase::Aiming || ui.meter.is_some() {
+        return;
+    }
+    for (i, (slot, item)) in lay.pouch.into_iter().zip(ui.pouch.iter()).enumerate() {
+        panel(c, slot.x, slot.y, slot.w, slot.h);
+        if ui.pouch_focus == Some(i) {
+            c.rect(slot.x + 2, slot.y + 2, slot.w - 4, slot.h - 5, SAND[3]);
+        }
+        let x = slot.x + if ui.touch { 14 } else { 11 };
+        crate::run::icon(c, &item.id, x, slot.y + 11);
+        if item.unavailable.is_some() {
+            c.rect_blend(x - 5, slot.y + 6, 11, 11, SAND[4], 0.6);
+        }
+        if !ui.touch {
+            font::draw(c, slot.x + 19, slot.y + 9, ["J", "K"][i], INK, 1);
+        }
+    }
+    if let Some((i, item)) = ui.pouch_focus.and_then(|i| ui.pouch.get(i).map(|item| (i, item))) {
+        let slot = lay.pouch[0];
+        let name = item.name.to_uppercase();
+        let info = item.unavailable.unwrap_or(&item.description).to_uppercase();
+        let confirm = if item.unavailable.is_some() {
+            ""
+        } else if ui.touch {
+            "TAP AGAIN TO USE"
+        } else {
+            ["J OR CLICK TO USE", "K OR CLICK TO USE"][i]
+        };
+        let width = [name.as_str(), info.as_str(), confirm].into_iter()
+            .map(|label| font::width(label, 1)).max().unwrap_or(0) + 12;
+        let height = if confirm.is_empty() { 22 } else { 31 };
+        let y = slot.y - height - 3;
+        panel(c, slot.x, y, width, height);
+        font::draw(c, slot.x + 6, y + 4, &name, INK, 1);
+        font::draw(c, slot.x + 6, y + 12, &info, INK, 1);
+        font::draw(c, slot.x + 6, y + 21, confirm, GRASS[2], 1);
+    } else if let Some(effect) = ui.active_item {
+        let x = 6 + ui.pouch.len() as i32 * 31;
+        let label = crate::run::active_item_label(effect);
+        let y = lay.pouch[0].y - 18;
+        panel(c, x, y, font::width(label, 1) + 12, 15);
+        font::draw(c, x + 6, y + 5, label, GRASS[2], 1);
+    }
+}
+
 pub(crate) fn draw(c: &mut Canvas, ui: &State<'_>, show_sound: bool) {
     let w = c.w as i32;
     let lay = layout(c.w, c.h, &ui.club, ui.can_spin && !ui.putting);
@@ -624,6 +683,8 @@ pub(crate) fn draw(c: &mut Canvas, ui: &State<'_>, show_sound: bool) {
         }
 
     }
+
+    draw_pouch(c, lay, ui);
 
     // Toast.
     if let Some(msg) = &ui.toast {
