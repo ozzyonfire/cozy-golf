@@ -199,7 +199,7 @@ impl Bot {
             let retry = self.last_plan.as_ref()
                 .filter(|(origin, _)| *origin == position)
                 .map(|(_, swing)| swing);
-            let swing = plan(world, retry)?;
+            let swing = plan(world, retry, self.skill.timing_sigma().0)?;
             self.last_plan = Some((position, swing.clone()));
             let meter = world.swing_meter(world.club(&swing.club)?, swing.aim_deg, swing.shot_type);
             Some(strike(swing, meter, self.skill, &mut self.timing))
@@ -249,8 +249,10 @@ fn strike(mut swing: Swing, mut meter: Meter, skill: Skill, rng: &mut Rng) -> Sw
     let mut timing_error = |sigma| ((0..12).map(|_| rng.next_f32()).sum::<f32>() - 6.0) * sigma;
     let (power_sigma, accuracy_sigma) = skill.timing_sigma();
     // A late full-power tap sees the cursor on its way back down.
-    let lock = (swing.power + timing_error(power_sigma)).max(0.0);
-    meter.advance(lock * RISE_SECS);
+    let rise = meter.rise_secs();
+    let error = timing_error(power_sigma) * (RISE_SECS / rise);
+    let lock = (swing.power + error).max(0.0);
+    meter.advance(lock * rise);
     let putted = meter.tap();
     // Zero cursor is the sweet line. A late tap can run out for a full slice.
     let elapsed = (meter.cursor + timing_error(accuracy_sigma)).max(0.0);
@@ -262,7 +264,7 @@ fn strike(mut swing: Swing, mut meter: Meter, skill: Skill, rng: &mut Rng) -> Sw
     swing
 }
 
-fn plan(world: &World, retry: Option<&Swing>) -> Option<Swing> {
+fn plan(world: &World, retry: Option<&Swing>, power_margin: f32) -> Option<Swing> {
     let position = world.ball.pos;
     let base = world.aim_to_cup_deg();
     let distance = position.dist_xy(world.hole.cup);
@@ -286,13 +288,19 @@ fn plan(world: &World, retry: Option<&Swing>) -> Option<Swing> {
         if !on_green && distance > 3.5 && world.clubs.iter().any(|club| club.launch_deg > 0.0) {
             continue;
         }
-        // Read the break from a few nearby lines and aim to roll just past the cup.
-        for offset in [0.0, -8.0, 8.0, -16.0, 16.0, -28.0, 28.0] {
-            let aim_deg = base + offset;
+        let mut free_roll = world.clone();
+        free_roll.hole.cup = V3::new(-1.0, -1.0, 0.0);
+        let line = (world.hole.cup - position).with_z(0.0).normalized();
+        let cup = world.hole.cup;
+        let cross = V3::new(-line.y, line.x, 0.0);
+        let mut aim_deg = base;
+        // Read the break from the path at the cup. Coarse fixed angles
+        // leave gaps on fast or sloping greens, even on a pure stroke.
+        for _ in 0..6 {
             let swing = Swing {
                 club: putter.id.clone(),
                 aim_deg,
-                power: world.power_for(&putter.id, aim_deg, distance + 0.20, golf_sim::Spin::NONE, golf_sim::ShotType::Normal),
+                power: world.power_for(&putter.id, aim_deg, distance, golf_sim::Spin::NONE, golf_sim::ShotType::Normal),
                 accuracy: 0.0,
                 spin: golf_sim::Spin::NONE,
                 shot_type: golf_sim::ShotType::Normal,
@@ -302,7 +310,19 @@ fn plan(world: &World, retry: Option<&Swing>) -> Option<Swing> {
             if preview.end.phase == Phase::Holed && risk == 0.0 {
                 return Some(swing);
             }
-            consider(&mut best, swing, &preview, risk);
+            let roll = free_roll.simulate(&swing);
+            let at_cup = roll.path.windows(2).find_map(|pair| {
+                let a = (pair[0].pos - cup).dot(line);
+                let b = (pair[1].pos - cup).dot(line);
+                (a <= 0.0 && b > 0.0).then(|| pair[0].pos + (pair[1].pos - pair[0].pos) * (-a / (b - a)))
+            }).unwrap_or(roll.end.ball.pos);
+            let error = (at_cup - cup).dot(cross);
+            consider(&mut best, swing, &preview, risk, world, 0.0);
+            let correction = math::deg(math::atan2(error, distance)).clamp(-25.0, 25.0);
+            if correction.abs() < 0.02 {
+                break;
+            }
+            aim_deg -= correction;
         }
     }
     // Stick with a putt that leaves a tap-in. A long or severely sloped lie
@@ -333,14 +353,21 @@ fn plan(world: &World, retry: Option<&Swing>) -> Option<Swing> {
                 };
                 let risk = retry_cost(&swing) + if on_green { 0.9 } else { offset.abs() * 0.012 };
                 let preview = world.simulate(&swing);
-                consider(&mut best, swing, &preview, risk);
+                consider(&mut best, swing, &preview, risk, world, power_margin);
             }
         }
     }
     best.map(|(_, swing)| swing)
 }
 
-fn consider(best: &mut Option<(f32, Swing)>, swing: Swing, preview: &ShotSim, risk: f32) {
+fn consider(
+    best: &mut Option<(f32, Swing)>,
+    swing: Swing,
+    preview: &ShotSim,
+    risk: f32,
+    world: &World,
+    power_margin: f32,
+) {
     let end = &preview.end;
     let rest = end.ball.pos;
     let lie = end.hole.surface_at(rest.x, rest.y);
@@ -354,11 +381,18 @@ fn consider(best: &mut Option<(f32, Swing)>, swing: Swing, preview: &ShotSim, ri
         Surface::Sand => 2.0,
         _ => 5.0,
     };
-    let penalty = preview
-        .events
-        .iter()
-        .any(|event| matches!(event, Event::Penalty { .. }));
-    let score = rest.dist_xy(end.hole.cup) + lie_cost + risk + if penalty { 100.0 } else { 0.0 };
+    let penalized = |shot: &ShotSim| shot.events.iter().any(|event| matches!(event, Event::Penalty { .. }));
+    let mut score = rest.dist_xy(end.hole.cup) + lie_cost + risk + if penalized(preview) { 100.0 } else { 0.0 };
+    if power_margin > 0.0 && best.as_ref().is_none_or(|(lowest, _)| score < *lowest) {
+        // Prefer a little clearance over water and OB when a normal power
+        // tap error could turn the best pure shot into a penalty.
+        for error in [-power_margin, power_margin] {
+            let power = (swing.power + error).clamp(0.0, 1.0);
+            if power != swing.power && penalized(&world.simulate(&Swing { power, ..swing.clone() })) {
+                score += 3.0;
+            }
+        }
+    }
     if best.as_ref().is_none_or(|(lowest, _)| score < *lowest) {
         *best = Some((score, swing));
     }

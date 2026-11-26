@@ -648,10 +648,10 @@ mod tests {
                     original.hole_seeds[index]
                 }
             );
-            let winning = (1..=20).map(|p| putt(p as f32 / 20.0)).find(|input| {
-                matches!(input, RunInput::Swing(s) if original.world().simulate(s).end.phase == Phase::Holed)
-            }).unwrap();
-            original.apply(winning).unwrap();
+            let world = original.world();
+            let distance = world.ball.pos.dist_xy(world.hole.cup);
+            let power = world.power_for("putter", 0.0, distance, crate::Spin::NONE, crate::ShotType::Normal);
+            original.apply(putt(power)).unwrap();
             assert_eq!(original.scores()[index].strokes, Some(1));
             if index + 1 < HOLES {
                 assert_eq!(original.phase(), RunPhase::Offer);

@@ -42,14 +42,9 @@ fn putt(aim_deg: f32, power: f32) -> RoundInput {
 fn hole_out(round: &mut Round) {
     let world = round.world();
     let aim = world.aim_to_cup_deg();
-    let input = (1..=20)
-        .map(|p| putt(aim, p as f32 / 20.0))
-        .find(|input| match input {
-            RoundInput::Swing(swing) => world.simulate(swing).end.phase == Phase::Holed,
-            _ => false,
-        })
-        .expect("fixture admits a single putt");
-    let events = settle(round, input);
+    let distance = world.ball.pos.dist_xy(world.hole.cup);
+    let power = world.power_for("putter", aim, distance, golf_sim::Spin::NONE, golf_sim::ShotType::Normal);
+    let events = settle(round, putt(aim, power));
     assert!(
         matches!(events.last(), Some(Event::Holed { .. })),
         "{events:?}"

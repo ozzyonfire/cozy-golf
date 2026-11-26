@@ -16,6 +16,8 @@
 
 /// Seconds for the cursor to rise from 0 to full power.
 pub const RISE_SECS: f32 = 1.1;
+/// Putts use a slower sweep so the same tap error costs less power.
+pub const PUTT_RISE_SECS: f32 = 1.8;
 /// Seconds per unit of meter for the fall after power is locked.
 pub const FALL_SECS: f32 = 0.8;
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -27,11 +29,12 @@ pub struct Window {
 }
 
 impl Window {
-    pub const STANDARD: Self = Self { zone: 0.16, sweet: 0.035 };
+    pub const STANDARD: Self = Self { zone: 0.16, sweet: 0.0625 };
 
     /// Negative (hook) when early, positive (slice) when late.
     pub fn accuracy_at(self, cursor: f32) -> f32 {
-        if cursor.abs() <= self.sweet { 0.0 } else { (-cursor / self.zone).clamp(-1.0, 1.0) }
+        let miss = ((cursor.abs() - self.sweet) / (self.zone - self.sweet)).clamp(0.0, 1.0);
+        -cursor.signum() * miss
     }
 }
 
@@ -89,11 +92,16 @@ impl Meter {
         }
     }
 
+    pub fn rise_secs(&self) -> f32 {
+        if self.putt { PUTT_RISE_SECS } else { RISE_SECS }
+    }
+
     /// Advance by `dt` seconds. Returns an outcome if the meter ran out.
     pub fn advance(&mut self, dt: f32) -> Option<Outcome> {
+        let rise = self.rise_secs();
         match self.stage {
             Stage::Rising => {
-                self.cursor += dt / RISE_SECS;
+                self.cursor += dt / rise;
                 if self.cursor >= 1.0 {
                     self.cursor = 2.0 - self.cursor;
                     self.stage = Stage::Falling;
@@ -101,7 +109,7 @@ impl Meter {
                 None
             }
             Stage::Falling => {
-                self.cursor -= dt / RISE_SECS;
+                self.cursor -= dt / rise;
                 (self.cursor <= 0.0).then_some(Outcome::Cancelled)
             }
             Stage::Locked { power } => {

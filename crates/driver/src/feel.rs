@@ -5,7 +5,7 @@ use golf_sim::{
     Club, Event, Hole, Phase, ShotType, Spin, Surface, Swing, V3, World,
     meter::{FALL_SECS, Window},
     trees::TreeHit,
-    world::CUP_MAX_ROLL_SPEED,
+    world::{CUP_MAX_ROLL_SPEED, SEEDED_WIND_MAX},
 };
 use golf_view::YARDS_PER_UNIT as YD;
 use serde::Serialize;
@@ -250,7 +250,7 @@ fn measure(clubs: &[Club]) -> serde_json::Value {
     }
 
     // Median of the same seeded magnitude range World::new uses (0..1.5).
-    let typical_wind = 0.75;
+    let typical_wind = SEEDED_WIND_MAX * 0.5;
     let mut wind = Vec::new();
     eprintln!("WIND  landing drift / carry change (yd), magnitude {typical_wind}");
     for club in ["mid_iron", "driver"] {
@@ -351,8 +351,11 @@ fn measure(clubs: &[Club]) -> serde_json::Value {
     );
     place(&mut slope, 3.15, 9.02);
     let mut putt = swing("putter");
-    putt.power = slope.power_for(&putt.club, 0.0, 0.5, Spin::NONE, ShotType::Normal);
     let origin = slope.ball.pos;
+    let distant_cup = slope.hole.cup;
+    slope.hole.cup = slope.hole.on_ground(origin.x + 0.5, origin.y);
+    putt.power = slope.power_for(&putt.club, 0.0, 0.5, Spin::NONE, ShotType::Normal);
+    slope.hole.cup = distant_cup;
     let (_, _, side_grade) = slope.hole.ground_grad(origin.x + 0.25, origin.y);
     let sim = slope.simulate(&putt);
     let break_at_cup = sim
@@ -442,4 +445,148 @@ fn measure(clubs: &[Club]) -> serde_json::Value {
             "break_5yd": break_yd, "lip_out_threshold_yd": lip_out_yd},
         "lies": lies, "trees": trees,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stock_bag_stays_in_the_calibrated_ranges() {
+        let clubs =
+            golf_sim::parse_clubs("clubs.json", include_str!("../../../content/clubs.json"))
+                .unwrap();
+        let report = measure(&clubs);
+        let number = |value: &serde_json::Value| value.as_f64().unwrap();
+        let range = |label: &str, value: &serde_json::Value, lo: f64, hi: f64| {
+            let value = number(value);
+            assert!(
+                (lo..=hi).contains(&value),
+                "{label}: {value:.3} outside {lo}–{hi}"
+            );
+        };
+
+        let flights = report["flight"].as_array().unwrap();
+        for club in clubs.iter().filter(|club| club.launch_deg > 0.0) {
+            let flight = |condition| {
+                &flights
+                    .iter()
+                    .find(|row| {
+                        row["club"] == club.id
+                            && row["shot"] == "normal"
+                            && row["condition"] == condition
+                    })
+                    .unwrap()["metrics"]
+            };
+            let (lo, hi) = match club.id.as_str() {
+                "driver" | "3_wood" => (18.0, 28.0),
+                "iron" | "mid_iron" => (12.0, 20.0),
+                _ => (5.0, 12.0),
+            };
+            range(&club.id, &flight("fairway")["roll_pct"], lo, hi);
+            let added_roll = number(&flight("fairway_topspin")["roll_yd"])
+                - number(&flight("fairway")["roll_yd"]);
+            assert!(
+                (0.2..=6.0).contains(&added_roll),
+                "{} added {added_roll} yd",
+                club.id
+            );
+            if club.launch_deg >= 40.0 {
+                range(&club.id, &flight("green_backspin")["roll_yd"], -3.0, 0.0);
+            }
+            if club.id == "mid_iron" {
+                range("8-iron on green", &flight("green")["roll_yd"], 3.0, 6.0);
+            }
+        }
+
+        let wind = report["wind"]["samples"].as_array().unwrap();
+        for (club, lo, hi) in [("mid_iron", 2.0, 5.0), ("driver", 5.0, 10.0)] {
+            let sample = |direction: &str| {
+                wind.iter()
+                    .find(|row| row["club"] == club && row["direction"] == direction)
+                    .unwrap()
+            };
+            range(club, &sample("cross")["lateral_yd"], lo, hi);
+            let head = number(&sample("head")["carry_change_yd"]);
+            let tail = number(&sample("tail")["carry_change_yd"]);
+            assert!(
+                -head > tail && tail > 0.0,
+                "{club}: head {head} yd, tail {tail} yd"
+            );
+        }
+
+        for row in report["meter"]["windows"].as_array().unwrap() {
+            let lie = row["lie"].as_str().unwrap();
+            let (lo, hi) = match lie {
+                "standard" => (90.0, 110.0),
+                "rough" => (70.0, 85.0),
+                "thick_rough" => (55.0, 70.0),
+                _ => continue,
+            };
+            range(lie, &row["pure_ms"], lo, hi);
+        }
+        let misses = report["meter"]["misses"].as_array().unwrap();
+        let miss = |club, accuracy| {
+            &misses
+                .iter()
+                .find(|row| row["club"] == club && row["accuracy"] == accuracy)
+                .unwrap()["finish_yd"]
+        };
+        range("8-iron near miss", miss("mid_iron", 0.25), 1.0, 5.0);
+        range("driver full miss", miss("driver", 1.0), 12.0, 25.0);
+
+        let putting = &report["putting"];
+        let mut previous = 100.0;
+        for (row, (lo, hi)) in putting["distances"].as_array().unwrap().iter().zip([
+            (95.0, 100.0),
+            (60.0, 80.0),
+            (42.0, 58.0),
+            (25.0, 45.0),
+            (10.0, 35.0),
+        ]) {
+            range("putting make %", &row["make_pct"], lo, hi);
+            let makes = number(&row["make_pct"]);
+            assert!(makes <= previous);
+            previous = makes;
+            range("putting pace", &row["finish_past_cup_yd"], 0.3, 0.5);
+        }
+        range("break at 5 yd", &putting["break_5yd"], 0.1, 0.4);
+        range(
+            "lip-out threshold",
+            &putting["lip_out_threshold_yd"],
+            1.0,
+            2.5,
+        );
+
+        let mut green = fixture(&clubs, |_, _| 'G', |_, _| '0', &[], 1);
+        let origin = green.ball.pos;
+        green.hole.cup = green.hole.on_ground(origin.x + 0.5, origin.y);
+        let mut putt = swing("putter");
+        putt.power = green.power_for(&putt.club, 0.0, 0.5, Spin::NONE, ShotType::Normal);
+        assert_eq!(green.simulate(&putt).end.phase, Phase::Holed);
+        putt.power = green.power_for(&putt.club, 0.0, 0.72, Spin::NONE, ShotType::Normal);
+        let fast = green.simulate(&putt).end;
+        assert_eq!(fast.phase, Phase::Aiming);
+        assert!(fast.ball.pos.x > green.hole.cup.x);
+
+        for row in report["lies"].as_array().unwrap() {
+            let lie = row["lie"].as_str().unwrap();
+            let (lo, hi) = match (lie, row["club"].as_str().unwrap()) {
+                ("rough", _) => (82.0, 88.0),
+                ("thick_rough", _) => (67.0, 73.0),
+                ("sand", "sand_wedge") => (80.0, 90.0),
+                ("sand", _) => (40.0, 65.0),
+                _ => continue,
+            };
+            range(lie, &row["fairway_pct"], lo, hi);
+        }
+
+        for row in report["trees"].as_array().unwrap() {
+            let kind = row["kind"].as_str().unwrap();
+            let hi = if kind == "trunk" { 3.0 } else { 7.0 };
+            for sample in row["samples"].as_array().unwrap() {
+                range(kind, &sample["finish_from_contact_yd"], 0.0, hi);
+            }
+        }
+    }
 }

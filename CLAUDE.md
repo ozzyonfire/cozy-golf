@@ -42,6 +42,7 @@ in `docs/ENGINE.md`; read it before changing architecture.
 
 ```sh
 cargo drive validate                                   # content check, compiler-style errors
+cargo drive feel                                       # deterministic calibration JSON and table
 cargo test -p golf-sim                                 # determinism, settling, diagnostics
 cargo drive run --hole content/holes/01_willow_bend.json \
   --shot '{"club":"driver","power":0.9}' --png out/a.png      # JSON report + screenshot
@@ -98,24 +99,26 @@ carry order. Use these IDs in shots, previews, and `cargo drive best --club ID`.
 
 | ID | Club | Approx. pure full-power carry |
 | --- | --- | ---: |
-| `putter` | Putter | 0 yd |
-| `lob_wedge` | Lob Wedge | 22 yd |
-| `sand_wedge` | Sand Wedge | 41 yd |
-| `gap_wedge` | Gap Wedge | 61 yd |
-| `wedge` | Pitching Wedge | 82 yd |
-| `mid_iron` | 8-Iron | 100 yd |
-| `iron` | 5-Iron | 117 yd |
-| `3_wood` | 3-Wood | 134 yd |
-| `driver` | Driver | 155 yd |
+| `putter` | Putter | 0.0 yd |
+| `lob_wedge` | Lob Wedge | 22.0 yd |
+| `sand_wedge` | Sand Wedge | 40.8 yd |
+| `gap_wedge` | Gap Wedge | 61.4 yd |
+| `wedge` | Pitching Wedge | 81.8 yd |
+| `mid_iron` | 8-Iron | 100.0 yd |
+| `iron` | 5-Iron | 117.0 yd |
+| `3_wood` | 3-Wood | 134.0 yd |
+| `driver` | Driver | 154.6 yd |
 
 The table measures the first bounce on level fairway without wind or spin.
 Acorn Trail starts with the whole bag and appends earned variants. Steady Iron
 still upgrades `iron` and Spin Wedge still upgrades `wedge`.
 
-The original IDs still resolve. Recordings made with the old `driver` speed
-use the new carry for `driver` and `long_driver`, which can also change where
-later shots start or when a run reaches the next offer. Replay with the
-original clubs and run content via `--content` to reproduce those rounds.
+Recordings replay their saved swings with the current physics and content.
+Changes to rollout, lies, wind, trees, or cup capture can move a later shot's
+starting position or change when a run reaches an offer. Use `--content` to
+point the driver at the original clubs and run content, and use the original
+hole JSON where applicable. To reproduce the old physics as well, run the
+driver from the original revision.
 
 ## Content format (holes)
 
@@ -255,7 +258,9 @@ three holes give the player different choices around hazards.
   cursor rises 0→1 and bounces back (back at 0 = cancelled); tap 2 locks power
   (the ink notch marks the target's power); the cursor falls toward the white
   sweet line; tap 3 sets `accuracy` (early = hook, late = slice, inside
-  the sweet band = pure; leaving the zone = full slice).
+  the sweet band = pure; leaving the zone = full slice). The pure band lasts
+  100 ms on flat fairway, 78 ms in rough, and 62 ms in thick rough. Putts
+  have a 1.8-second power sweep and strike on the power tap.
 - Lie: the HUD shows the surface under the ball. Rough and thick rough reduce
   nominal distance (15% and 30%) and narrow the meter window. Thick rough also
   increases miss curve. The sand wedge has the widest bunker strike window
@@ -341,9 +346,10 @@ cargo drive run --hole content/holes/03_lily_pond.json \
 - `sim/src/trees.rs` places and indexes trunks and crowns. The renderer draws
   those same trees using the existing species sprites. Balls below the crown
   sort by world y and balls above it draw over the tree.
-- A trunk reflects the ball and absorbs most of its speed. A canopy deflects
-  the ball with shot-seeded randomness, slows it and sends it down. A shot
-  above the crown or below its branches clears the foliage.
+- A trunk stops forward travel and drops the ball near the point of impact
+  with a small recoil. A canopy deflects the ball with shot-seeded randomness
+  and drops it under or just beyond the crown. A shot above the crown or
+  below its branches clears the foliage.
 - High-loft swings from under branches lose speed and have their apex capped.
   A low-loft shot can get out under the branches. The shot preview and actual
   shot share tree contacts, and the driver reports each `tree` event.

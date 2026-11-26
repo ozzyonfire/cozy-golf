@@ -121,18 +121,18 @@ impl Surface {
             Self::SecondCut => Lie {
                 distance: 0.95,
                 spin_grip: 0.85,
-                window: Window { sweet: 0.032, zone: 0.15 },
+                window: Window { sweet: 0.056, zone: 0.15 },
                 ..CLEAN
             },
             Self::Rough => Lie {
                 distance: 0.85,
                 spin_grip: 0.60,
-                window: Window { sweet: 0.027, zone: 0.14 },
+                window: Window { sweet: 0.049, zone: 0.14 },
                 ..CLEAN
             },
             Self::ThickRough => Lie {
                 distance: 0.70,
-                window: Window { sweet: 0.014, zone: 0.09 },
+                window: Window { sweet: 0.039, zone: 0.10 },
                 miss_curve: 1.45,
                 spin_grip: 0.30,
                 ..CLEAN
@@ -143,8 +143,8 @@ impl Surface {
                 let escape = (1.0 - (loft - 56.0).abs() / 4.0).max(0.0);
                 Lie {
                     spin_grip: 0.40,
-                    distance: 0.45 + 0.40 * ((loft - 24.0) / (45.0 - 24.0)).clamp(0.0, 1.0) + 0.18 * escape,
-                    window: Window { sweet: 0.024 + 0.010 * escape, zone: 0.13 + 0.03 * escape },
+                    distance: 0.45 + 0.27 * ((loft - 24.0) / (45.0 - 24.0)).clamp(0.0, 1.0) + 0.12 * escape,
+                    window: Window { sweet: 0.040 + 0.017 * escape, zone: 0.13 + 0.03 * escape },
                     ..CLEAN
                 }
             }

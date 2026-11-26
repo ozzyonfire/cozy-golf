@@ -234,8 +234,8 @@ mod tests {
             difficulty: 0.8,
             ..Params::default()
         };
-        let first = generate_checked(42, params, &clubs).unwrap();
-        let again = generate_checked(42, params, &clubs).unwrap();
+        let first = generate_checked(43, params, &clubs).unwrap();
+        let again = generate_checked(43, params, &clubs).unwrap();
         assert!(first.attempts.len() > 1);
         assert_ne!(first.attempts[0].verdict, "ok");
         assert_ne!(first.attempts.last().unwrap().calibrated_par, params.par);
