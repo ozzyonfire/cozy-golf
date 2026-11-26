@@ -424,21 +424,30 @@ mod tests {
     #[test]
     fn same_seed_repeats_the_distribution_and_first_trial() {
         let world = fixture(42);
-        let first = evaluate(&world, Skill::Casual, DEFAULT_TRIALS, DEFAULT_MAX_STROKES);
-        let again = evaluate(&world, Skill::Casual, DEFAULT_TRIALS, DEFAULT_MAX_STROKES);
+        // Independent evaluations: run them side by side to keep the suite quick.
+        let (first, again, other) = std::thread::scope(|scope| {
+            let casual = || evaluate(&world, Skill::Casual, DEFAULT_TRIALS, DEFAULT_MAX_STROKES);
+            let again = scope.spawn(casual);
+            let other = scope.spawn(|| evaluate_casual(&fixture(43)));
+            (casual(), again.join().unwrap(), other.join().unwrap())
+        });
         assert_eq!(first.distribution, again.distribution);
         assert_eq!(first.first_trial.shots.len(), again.first_trial.shots.len());
         for (a, b) in first.first_trial.shots.iter().zip(&again.first_trial.shots) {
             assert_eq!(a.swing, b.swing);
         }
-        assert_ne!(first.distribution, evaluate_casual(&fixture(43)));
+        assert_ne!(first.distribution, other);
     }
 
     #[test]
     fn casual_scores_worse_than_perfect_on_average() {
         let world = fixture(42);
-        let perfect = evaluate(&world, Skill::Perfect, DEFAULT_TRIALS, DEFAULT_MAX_STROKES);
-        assert!(evaluate_casual(&world).mean > perfect.distribution.mean);
+        let (perfect, casual) = std::thread::scope(|scope| {
+            let casual = scope.spawn(|| evaluate_casual(&world));
+            let perfect = evaluate(&world, Skill::Perfect, DEFAULT_TRIALS, DEFAULT_MAX_STROKES);
+            (perfect, casual.join().unwrap())
+        });
+        assert!(casual.mean > perfect.distribution.mean);
         assert!(
             perfect
                 .first_trial
