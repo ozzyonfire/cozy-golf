@@ -66,7 +66,7 @@ commands:
       Brute-force search for the best next shot (after any --shots).
 
   bench --hole FILE [--frames N] [--size WxH | --screen-size WxH] [--zoom min|max|OFFSET]
-      Time terrain build + per-frame render (sim preview included).
+      Time terrain build + per-frame render (sim preview included). Stage a lie with --ball x,y.
 
   art [--png FILE] [--scale N]
       Render every sprite on a labelled sheet (default out/art.png).
@@ -418,10 +418,11 @@ fn ui_for(world: &World, args: &Args, club: Option<&str>) -> Ui {
     let mut ui = Ui::idle(world);
     ui.hud = args.get("hud") != Some("false");
     ui.muted = args.get("muted") == Some("true");
-    ui.help = ui.hud;
+    ui.help = ui.hud && world.strokes == 0 && world.surface() == Surface::Tee;
     ui.touch = args.get("touch").is_some_and(|v| v != "false");
     if let Some(c) = club.and_then(|id| world.club(id)) {
         ui.club = c.name.clone();
+        ui.putter = c.launch_deg == 0.0;
     }
     ui
 }
@@ -429,6 +430,7 @@ fn ui_for(world: &World, args: &Args, club: Option<&str>) -> Ui {
 fn set_preview(world: &World, ui: &mut Ui, swing: Swing, automatic: bool) {
     ui.auto_club = automatic;
     let club = world.club(&swing.club);
+    ui.putter = club.is_some_and(|c| c.launch_deg == 0.0);
     ui.club = club.map(|club| club.name.clone()).unwrap_or_default();
     ui.shot_type = club.map_or(ShotType::Normal, |c| swing.shot_type.for_loft(c.launch_deg));
     ui.aim_deg = swing.aim_deg;
@@ -439,14 +441,48 @@ fn set_preview(world: &World, ui: &mut Ui, swing: Swing, automatic: bool) {
     ui.landing = sim.aim_point();
     ui.tree_contact = sim.tree_contact();
     ui.dispersion = ui.landing.and_then(|at| dispersion(world, &pure, at));
-    ui.preview = sim.path;
+    ui.preview = if ui.putter { golf_view::putt_preview(&sim.path) } else { sim.path };
 }
 
-fn render_frame(scene: &mut Scene, display: &Display, world: &World, ui: &Ui) -> Canvas {
+fn render_frame(scene: &mut Scene, display: &Display, world: &World, ui: &Ui, sample_step: usize) -> Canvas {
     let mut course = Canvas::new(display.world.w, display.world.h, golf_view::palette::SKY[0]);
     scene.render_world(world, ui, &mut course);
     scene.render_ui(world, ui, display.ui);
-    display.composite(&course, scene.ui_canvas())
+    display.composite_sampled(&course, scene.ui_canvas(), sample_step)
+}
+
+fn putting_display(display: Display, args: &Args, world: &World) -> Display {
+    if args.get("zoom").is_some() {
+        return display;
+    }
+    if args.get("screen-size").is_some() {
+        let zoom = golf_view::Rig::putting_zoom(world, &display);
+        let dpi = args.get("dpi").and_then(|s| s.parse().ok());
+        Display::for_screen(display.w, display.h, zoom, dpi)
+    } else {
+        // Stage the zoom on a virtual 2× screen and pin the HUD to the
+        // requested native viewport. The final PNG keeps that viewport size.
+        let (w, h) = (display.w * 2, display.h * 2);
+        let mut base = Display::new(w, h, 2 - golf_view::native_size(w as f32, h as f32).2 as i32);
+        base.ui = golf_view::display::Layer { w: display.w, h: display.h, scale: 2, x: 0, y: 0 };
+        let mut zoomed = Display::new(w, h, golf_view::Rig::putting_zoom(world, &base));
+        zoomed.ui = base.ui;
+        zoomed
+    }
+}
+
+fn configure_run_view(scene: &mut Scene, base: Display, args: &Args, world: &World, ui: &Ui) -> Display {
+    let putting = golf_view::Rig::putting_framing(world, ui.putter);
+    let display = if putting { putting_display(base, args, world) } else { base };
+    let changed = scene.viewport() != (display.world.w, display.world.h);
+    scene.set_display(&display);
+    scene.rig.set_putting(world, putting, changed);
+    display
+}
+
+fn render_run_frame(scene: &mut Scene, base: Display, args: &Args, world: &World, ui: &Ui) -> Canvas {
+    let display = configure_run_view(scene, base, args, world, ui);
+    render_frame(scene, &display, world, ui, display.w / base.w)
 }
 
 fn write_frame_png(args: &Args, path: &Path, frame: Canvas) -> Result<(), String> {
@@ -515,9 +551,9 @@ impl Recorder {
     fn active(&self) -> bool {
         self.dir.is_some() || self.sheet.is_some()
     }
-    fn capture(&mut self, scene: &mut Scene, world: &World, ui: &Ui) {
+    fn capture(&mut self, scene: &mut Scene, args: &Args, world: &World, ui: &Ui) {
         self.n += 1;
-        let frame = render_frame(scene, &self.display, world, ui);
+        let frame = render_run_frame(scene, self.display, args, world, ui);
         if let Some(dir) = &self.dir {
             let scaled = (self.scale > 1).then(|| frame.upscaled(self.scale));
             let path = dir.join(format!("{:04}.png", self.n));
@@ -602,14 +638,7 @@ fn record_cues(timeline: &mut Option<Vec<serde_json::Value>>, tick: u64, events:
     }
 }
 
-fn cmd_run(args: &Args) -> Result<(), String> {
-    if let Some(screen) = args.get("screen").filter(|s| *s != "relief") {
-        return match screen {
-            "runstart" | "offer" | "runstatus" | "runend" => run::stage(args, screen),
-            _ => round::stage(args, screen),
-        };
-    }
-    let (mut world, shots) = setup(args)?;
+fn stage_ball(world: &mut World, args: &Args) -> Result<(), String> {
     if let Some(position) = args.get("ball") {
         let (x, y) = position.split_once(',')
             .and_then(|(x, y)| Some((x.trim().parse::<f32>().ok()?, y.trim().parse::<f32>().ok()?)))
@@ -621,6 +650,18 @@ fn cmd_run(args: &Args) -> Result<(), String> {
         world.ball.pos = world.hole.on_ground(x, y);
         world.last_rest = world.ball.pos;
     }
+    Ok(())
+}
+
+fn cmd_run(args: &Args) -> Result<(), String> {
+    if let Some(screen) = args.get("screen").filter(|s| *s != "relief") {
+        return match screen {
+            "runstart" | "offer" | "runstatus" | "runend" => run::stage(args, screen),
+            _ => round::stage(args, screen),
+        };
+    }
+    let (mut world, shots) = setup(args)?;
+    stage_ball(&mut world, args)?;
     let (mut scene, display) = new_scene(args)?;
     let mut rec = Recorder {
         dir: args.get("frames").map(PathBuf::from),
@@ -668,7 +709,7 @@ fn cmd_run(args: &Args) -> Result<(), String> {
                 let mut ui = ui_for(w, args, club);
                 ui.aim_deg = aim_deg;
                 ui.auto_club = automatic;
-                rec.capture(&mut scene, w, &ui);
+                rec.capture(&mut scene, args, w, &ui);
             }
         };
         if !replay_events.is_empty() {
@@ -705,7 +746,7 @@ fn cmd_run(args: &Args) -> Result<(), String> {
         record_cues(&mut sfx, world.tick, &ev);
         if rec.active() && world.tick % rec.every == 0 {
             let ui = ui_for(&world, args, club.as_deref());
-            rec.capture(&mut scene, &world, &ui);
+            rec.capture(&mut scene, args, &world, &ui);
         }
     }
     if let Some(e) = rec.failure.take() {
@@ -745,13 +786,14 @@ fn cmd_run(args: &Args) -> Result<(), String> {
             let loft = world.clubs.iter().find(|c| c.name == ui.club).map(|c| c.launch_deg);
             ui.meter = Some(parse_meter(m, &world, loft, ui.aim_deg, ui.shot_type)?);
         }
-        let frame = render_frame(&mut scene, &display, &world, &ui);
+        let frame = render_run_frame(&mut scene, display, args, &world, &ui);
         write_frame_png(args, Path::new(f), frame)?;
     }
 
     #[derive(Serialize)]
     struct Out<'a> {
         hole: &'a str,
+        green_speed: f32,
         seed: u64,
         wind: V3,
         auto_club: Option<&'a str>,
@@ -766,6 +808,7 @@ fn cmd_run(args: &Args) -> Result<(), String> {
     }
     print_json(&Out {
         hole: &world.hole.name,
+        green_speed: world.hole.green_speed(),
         seed: world.seed,
         wind: world.wind,
         auto_club: suggested,
@@ -823,7 +866,8 @@ fn cmd_best(args: &Args) -> Result<(), String> {
 
 /// Frame-cost budget check: render N frames of the idle hole with the aim preview.
 fn cmd_bench(args: &Args) -> Result<(), String> {
-    let (world, _) = setup(args)?;
+    let (mut world, _) = setup(args)?;
+    stage_ball(&mut world, args)?;
     let n: u32 = args.num("frames", 300)?;
     let (mut scene, display) = new_scene(args)?;
     let mut ui = ui_for(&world, args, None);
@@ -847,6 +891,8 @@ fn cmd_bench(args: &Args) -> Result<(), String> {
         set_preview(&w, &mut ui, swing, true);
     }
     let sim_ms = t_sim.elapsed().as_secs_f64() * 1000.0;
+    let display = configure_run_view(&mut scene, display, args, &w, &ui);
+    let mut canvas = Canvas::new(display.world.w, display.world.h, golf_view::palette::INK);
     let t1 = std::time::Instant::now();
     for _ in 0..n {
         let ev = w.step(None);

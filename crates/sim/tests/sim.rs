@@ -39,6 +39,67 @@ fn same_seed_same_inputs_same_result() {
     assert_eq!(run(), run());
 }
 
+fn flat_putting_world(speed: Option<f32>) -> Result<World, Vec<Diagnostic>> {
+    let mut src = serde_json::json!({
+        "name": "Putting practice",
+        "par": 3,
+        "tee": [0, 0],
+        "cup": [9, 1],
+        "surface": ["TGGGGGGGGG", "GGGGGGGGGG", "GGGGGGGGGG"],
+        "height": ["0000000000", "0000000000", "0000000000"],
+        "wind": [0, 0]
+    });
+    if let Some(speed) = speed {
+        src["green_speed"] = serde_json::json!(speed);
+    }
+    let hole = Hole::parse("putting.json", &src.to_string())?;
+    let mut world = World::new(hole, clubs(), 42);
+    world.ball.pos = world.hole.on_ground(2.5, 2.0);
+    Ok(world)
+}
+
+#[test]
+fn faster_greens_roll_farther_and_replay_exactly() {
+    let putt = Swing {
+        club: "putter".into(),
+        aim_deg: 0.0,
+        power: 0.65,
+        accuracy: 0.0,
+        spin: Spin::NONE,
+        shot_type: ShotType::Normal,
+    };
+    let roll = |speed| {
+        let mut world = flat_putting_world(speed).unwrap();
+        let preview = world.simulate(&putt);
+        world.step(Some(&putt));
+        for point in &preview.path[1..] {
+            assert_eq!(world.phase, Phase::Moving);
+            world.step(None);
+            assert_eq!(world.ball.pos, point.pos);
+            assert_eq!(world.surface(), Surface::Green);
+        }
+        assert_eq!(world.phase, Phase::Aiming);
+        assert_eq!(world.tick, preview.end.tick);
+        (world.ball.pos, world.tick)
+    };
+    let slow = roll(Some(8.0));
+    let default = roll(None);
+    let fast = roll(Some(12.0));
+    assert!(slow.0.x < default.0.x && default.0.x < fast.0.x);
+    assert_eq!(default, roll(Some(10.0)));
+    assert_eq!(fast, roll(Some(12.0)));
+}
+
+#[test]
+fn invalid_green_speed_has_a_located_diagnostic() {
+    for speed in [7.9, 12.1] {
+        let diags = flat_putting_world(Some(speed)).unwrap_err();
+        let message = diags[0].to_string();
+        assert!(message.contains("putting.json:green_speed: error"), "{message}");
+        assert!(message.contains("use a value from 8 to 12"), "{message}");
+    }
+}
+
 #[test]
 fn every_shot_settles() {
     let w = World::new(hole("02_meadow.json"), clubs(), 1);

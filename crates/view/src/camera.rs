@@ -9,8 +9,8 @@
 //! frame) so driver frames match the game: it frames ball + cup while aiming,
 //! follows the ball in flight, and yields to manual panning until the next swing.
 
-use crate::{P, TILE, Z_PX};
-use golf_sim::{Event, Hole, Phase, V3, World};
+use crate::{P, TILE, Z_PX, display::Display, scale_range};
+use golf_sim::{Event, Hole, Phase, Surface, V3, World};
 
 /// World → screen: screen = top(p) + (ox, oy). Offsets are whole pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -86,13 +86,14 @@ pub struct Rig {
     /// True while the player has panned by hand; cleared by the next swing.
     pub manual: bool,
     snapped: bool,
+    putting: bool,
     view: (f32, f32),
     ui_to_world: f32,
 }
 
 impl Default for Rig {
     fn default() -> Self {
-        Rig { centre: (0.0, 0.0), manual: false, snapped: false, view: (crate::W as f32, crate::H as f32), ui_to_world: 1.0 }
+        Rig { centre: (0.0, 0.0), manual: false, snapped: false, putting: false, view: (crate::W as f32, crate::H as f32), ui_to_world: 1.0 }
     }
 }
 
@@ -109,6 +110,37 @@ impl Rig {
     pub fn set_viewport(&mut self, w: usize, h: usize, ui_to_world: f32) {
         self.view = (w as f32, h as f32);
         self.ui_to_world = ui_to_world;
+    }
+
+    pub fn putting_framing(world: &World, putter: bool) -> bool {
+        putter && matches!(world.phase, Phase::Aiming | Phase::Moving)
+            && world.surface() == Surface::Green
+    }
+
+    /// Largest integer zoom that gives both ball and cup room inside the fixed HUD.
+    pub fn putting_zoom(world: &World, base: &Display) -> i32 {
+        let (ball, cup) = (top(world.ball.pos), top(world.hole.cup));
+        let hud_scale = base.ui.scale as f32;
+        let room_x = base.w as f32 - (2.0 * FRAME_MARGIN_X + 2.0) * hud_scale;
+        let room_y = base.h as f32 - (FRAME_MARGIN_TOP + FRAME_MARGIN_BOTTOM + 2.0) * hud_scale;
+        let (_, max) = scale_range(base.w as f32, base.h as f32);
+        let fits = |scale: u32| {
+            let scale = scale as f32;
+            (ball.0 - cup.0).abs() * scale <= room_x
+                && (ball.1 - cup.1).abs() * scale <= room_y
+        };
+        let scale = (base.world.scale..=max).rev().find(|&s| fits(s)).unwrap_or(base.world.scale);
+        base.zoom() + (scale - base.world.scale) as i32
+    }
+
+    pub fn set_putting(&mut self, world: &World, putting: bool, viewport_changed: bool) {
+        if self.putting != putting || (putting && viewport_changed) {
+            let left_green = self.putting && !Self::putting_framing(world, true);
+            self.putting = putting;
+            if !self.manual || left_green {
+                self.snap(world);
+            }
+        }
     }
 
     pub fn viewport(&self) -> (usize, usize) {
@@ -128,6 +160,11 @@ impl Rig {
     fn target(&self, world: &World, bounds: &Bounds) -> (f32, f32) {
         let ball = top(world.ball.pos);
         let cup = top(world.hole.cup);
+        if self.putting && Self::putting_framing(world, true) {
+            let x = (ball.0 + cup.0) * 0.5;
+            let y = (ball.1 + cup.1 + (FRAME_MARGIN_BOTTOM - FRAME_MARGIN_TOP) * self.ui_to_world) * 0.5;
+            return self.keep_ball_clear((x, y), ball);
+        }
         match world.phase {
             Phase::Moving => self.clamp(ball, bounds),
             Phase::Holed => self.clamp(cup, bounds),
@@ -168,7 +205,7 @@ impl Rig {
             self.manual = false;
         }
         let b = Bounds::of(&world.hole);
-        if world.phase == Phase::Relief && !self.manual {
+        if !self.manual && (world.phase == Phase::Relief || (self.putting && Self::putting_framing(world, true))) {
             self.centre = self.target(world, &b);
             self.snapped = true;
             return;
@@ -200,6 +237,7 @@ impl Rig {
     }
 
     pub fn unsnap(&mut self) {
+        self.putting = false;
         self.snapped = false;
         self.manual = false;
     }

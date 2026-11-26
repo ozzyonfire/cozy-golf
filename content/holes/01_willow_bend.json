@@ -1,6 +1,7 @@
 {
   "name": "Willow Bend",
   "par": 3,
+  "green_speed": 9,
   "tee": [3, 20],
   "cup": [10, 3],
   "trees": [[7.35, 11.6, "oak"]],

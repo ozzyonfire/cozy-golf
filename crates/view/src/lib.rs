@@ -91,6 +91,7 @@ pub struct Ui {
     pub hole_no: usize,
     pub club: String,
     pub auto_club: bool,
+    pub putter: bool,
     pub spin: golf_sim::Spin,
     pub shot_type: golf_sim::ShotType,
     pub aim_deg: f32,
@@ -98,7 +99,7 @@ pub struct Ui {
     pub target_power: f32,
     /// The swing meter while a swing is in progress.
     pub meter: Option<Meter>,
-    /// Simulated preview of the intended (pure) shot at `target_power`.
+    /// Pure strike path, or pre-spaced dots along the first part of a putt.
     pub preview: Vec<PathPoint>,
     /// Where that shot first meets the ground (`ShotSim::contact`): the ring.
     pub landing: Option<V3>,
@@ -126,6 +127,7 @@ impl Ui {
             hole_no: 1,
             club: world.clubs.first().map(|c| c.name.clone()).unwrap_or_default(),
             auto_club: false,
+            putter: world.clubs.first().is_some_and(|c| c.launch_deg == 0.0),
             spin: golf_sim::Spin::NONE,
             shot_type: golf_sim::ShotType::Normal,
             aim_deg: world.aim_to_cup_deg(),
@@ -304,9 +306,9 @@ impl Scene {
         let golfer_screen = (gp.0 + if facing_right { -5.0 } else { 5.0 }, gp.1 - 1.0);
 
         // Ground decals.
-        if world.phase == Phase::Aiming
-            && hole.surface_at(ball.x, ball.y) == Surface::Green
-            && world.clubs.iter().any(|club| club.name == ui.club && club.launch_deg == 0.0)
+        if matches!(world.phase, Phase::Aiming | Phase::Moving)
+            && !world.ball.airborne
+            && world.surface() == Surface::Green
         {
             self.draw_green_read(out, &cam, world);
         }
@@ -471,16 +473,22 @@ impl Scene {
                     }
                     let t = ((world.tick + (i * 11 + j * 17 + offset) as u64) % 52) as f32 / 52.0;
                     let downhill = V3::new(-gx, -gy, 0.0) * (1.0 / grade);
-                    let speed = (grade * 2.0).clamp(0.15, 0.40);
+                    let speed = (grade * 2.8).clamp(0.22, 0.52);
                     let head = V3::new(x, y, 0.0) + downhill * ((t - 0.5) * speed);
-                    let tail = head - downhill * 0.09;
+                    let mid = head - downhill * 0.07;
+                    let tail = head - downhill * 0.14;
                     if hole.surface_at(head.x, head.y) != Surface::Green
+                        || hole.surface_at(mid.x, mid.y) != Surface::Green
                         || hole.surface_at(tail.x, tail.y) != Surface::Green
                     {
                         continue;
                     }
-                    let alpha = math::sin(t * std::f32::consts::PI) * 0.80;
-                    for (p, color, opacity) in [(tail, palette::PUTTING[0], 0.58), (head, palette::PUTTING[4], 1.0)] {
+                    let alpha = 0.2 + math::sin(t * std::f32::consts::PI) * 0.72;
+                    for (p, color, opacity) in [
+                        (tail, palette::PUTTING[0], 0.64),
+                        (mid, palette::PUTTING[3], 0.75),
+                        (head, palette::PUTTING[4], 1.0),
+                    ] {
                         let (px, py) = snap(cam.project(hole.on_ground(p.x, p.y)));
                         out.blend(px as i32, py as i32, color, alpha * opacity);
                     }
@@ -490,40 +498,41 @@ impl Scene {
     }
 
     fn draw_preview(&self, out: &mut Canvas, cam: &Camera, ui: &Ui, world: &World) {
-        if world.phase != Phase::Aiming || ui.preview.len() < 2 {
+        if world.phase != Phase::Aiming {
             return;
         }
         if let Some(dispersion) = &ui.dispersion {
             draw_dispersion(out, cam, dispersion);
         }
-        let putt = !ui.preview.iter().any(|p| p.airborne);
+        let putt = ui.putter;
         let mark = |out: &mut Canvas, p: V3| {
             let (x, y) = snap(cam.project(p + V3::new(0.0, 0.0, BALL_LIFT)));
             let (x, y) = (x as i32, y as i32);
             out.rect_blend(x, y + 1, 2, 1, INK, if putt { 0.5 } else { 0.4 });
             out.rect(x, y, 2, 1, WHITE);
         };
-        let punch = ui.shot_type == golf_sim::ShotType::Punch;
-        if putt || punch {
-            let start = ui.preview[0].pos;
-            let mut last = start;
-            let trail_limit = if punch { f32::INFINITY } else { 2.25 };
-            let limit = ui.landing.map_or(trail_limit, |p| (p.dist_xy(start) - 0.23).min(trail_limit));
-            let spacing = if punch { 0.32 } else { 0.20 };
-            for p in ui.preview.iter().skip(1).take_while(|p| p.pos.dist_xy(start) < limit) {
-                if p.pos.dist_xy(last) >= spacing {
-                    mark(out, p.pos);
-                    last = p.pos;
-                }
+        if putt {
+            for dot in &ui.preview {
+                mark(out, dot.pos);
             }
-        } else {
-            // The ball stays airborne through bounces, so stop the flight dots
-            // at the first contact (the ring) instead of at the first roll.
-            let start = ui.preview[0].pos;
-            let carry = ui.landing.map_or(f32::INFINITY, |p| p.dist_xy(start) - 0.2);
-            let flight = ui.preview.iter().skip(3).take_while(|p| p.airborne && p.pos.dist_xy(start) < carry);
-            for p in flight.step_by(3) {
-                mark(out, p.pos);
+        } else if let Some(first) = ui.preview.first() {
+            let start = first.pos;
+            if ui.shot_type == golf_sim::ShotType::Punch {
+                let mut last = start;
+                let limit = ui.landing.map_or(f32::INFINITY, |p| p.dist_xy(start) - 0.23);
+                for p in ui.preview.iter().skip(1).take_while(|p| p.pos.dist_xy(start) < limit) {
+                    if p.pos.dist_xy(last) >= 0.32 {
+                        mark(out, p.pos);
+                        last = p.pos;
+                    }
+                }
+            } else {
+                // Stop the flight dots at first contact, before any bounces.
+                let carry = ui.landing.map_or(f32::INFINITY, |p| p.dist_xy(start) - 0.2);
+                let flight = ui.preview.iter().skip(3).take_while(|p| p.airborne && p.pos.dist_xy(start) < carry);
+                for p in flight.step_by(3) {
+                    mark(out, p.pos);
+                }
             }
         }
         if let Some(land) = ui.landing {
@@ -542,6 +551,30 @@ impl Scene {
             font::draw(out, lx, ly, &label, WHITE, 1);
         }
     }
+}
+
+/// Keep only the dots in the first 40% of the simulated roll, spaced by distance.
+pub fn putt_preview(path: &[PathPoint]) -> Vec<PathPoint> {
+    let distance = |pair: &[PathPoint]| pair[0].pos.dist_xy(pair[1].pos);
+    let limit = path.windows(2).map(distance).sum::<f32>() * 0.4;
+    let mut dots = Vec::new();
+    let mut travelled = 0.0;
+    let mut next = 0.12_f32.min(limit);
+    for pair in path.windows(2) {
+        let len = distance(pair);
+        let end = travelled + len;
+        while len > 0.0 && next <= end && next <= limit {
+            let start = pair[0].pos;
+            let pos = start + (pair[1].pos - start) * ((next - travelled) / len);
+            dots.push(PathPoint { pos, airborne: false });
+            next += 0.18;
+        }
+        if end >= limit {
+            break;
+        }
+        travelled = end;
+    }
+    dots
 }
 
 const RELIEF_MARKER_OFFSETS: [(i32, i32); 3] = [(-12, 7), (12, 7), (0, -14)];

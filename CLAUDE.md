@@ -59,6 +59,9 @@ cargo drive run --hole ... --png out/a.png --preview '{"club":"driver","power":0
   --meter '{"cursor":0.05,"power":0.7}' --toast "Birdie!" [--crop ...] [--hud false]   # stage any UI state
 cargo drive run --hole content/holes/01_willow_bend.json --ball 7.5,11.5 \
   --preview '{"club":"iron","power":0.7}' --png out/lie.png   # stage thick rough
+cargo drive run --hole content/holes/01_willow_bend.json --ball 9.55,4.55 \
+  --preview '{"club":"putter","power":0.7}' --size 195x422 --scale 1 --touch true \
+  --png out/putt.png                                   # stage a putting close-up
 cargo drive art                                        # every sprite on a labelled sheet
 cargo drive bench --hole ...                           # ms per frame vs budget
 ```
@@ -89,6 +92,13 @@ ponds are water tiles set lower than their banks (depth shading uses this).
 `tee`/`cup` are `[column, row]`. Optional `wind: [x, y]`, otherwise it's rolled
 from the seed. Row 0 is the top of the screen, +x runs right, +y runs down.
 Holes are tall (portrait): tee near the bottom, cup near the top.
+
+Optional `green_speed` is a stimp-like number from 8 to 12. The default of 10
+preserves the original roll. Multiply green and fringe rolling friction by
+`10 / green_speed`, so a higher setting increases roll distance. The driver's
+`run` JSON reports the effective value. The five authored holes use speeds
+from 9 to 11. Replays resolve the hole from its content path, so use the
+original hole JSON to reproduce a recording made before those settings changed.
 
 Optional `trees: [[7.35, 11.6, "oak"], ...]` places trunks at continuous
 world coordinates. The centre of tile `[7, 11]` is `[7.5, 11.5]`.
@@ -130,6 +140,9 @@ Second cut takes 5% off nominal distance and tightens the strike window slightly
 - The terrain is cached for the whole map (`camera::Bounds`); `camera::Rig`
   picks the viewport per sim tick (deterministic): frame ball+cup while aiming,
   follow the ball in flight, and allow manual pan until the next swing.
+  With the putter selected on the green, the rig picks a closer integer zoom
+  that fits ball and cup between the HUD controls. Manual pan and zoom still
+  work. Leaving the green or holing restores the regular zoom.
   The view stays within the map bounds unless aim framing needs extra space
   to clear the fixed HUD.
 - Input (`game`): one pointer for touch + mouse (mouse ignored once a touch is
@@ -155,7 +168,7 @@ Second cut takes 5% off nominal distance and tightens the strike window slightly
 - The ring is the *target*. The game solves the power whose pure strike
   reaches it (`World::power_for`, bisection with additional power samples when blocked) and caches the
   preview keyed on club, shot type, aim, distance, ball, hole fingerprint,
-  wind, stance and spin. The ring is drawn at `ShotSim::aim_point()`, with
+  wind, green speed, stance and spin. The ring is drawn at `ShotSim::aim_point()`, with
   distance in yards (`YARDS_PER_UNIT` = 10), or TRUNK/CANOPY at an obstacle.
   Normal and flop shots aim for first contact. Punches and putts aim for the
   end of the roll unless they encounter a hazard or tree. The hole card
@@ -174,6 +187,10 @@ Second cut takes 5% off nominal distance and tightens the strike window slightly
   current lie, slope, wind, spin and bag upgrades. It is cached with the pure shot
   preview and hidden for putts and while the ball moves. Driver `run` reports
   the outline and its width and depth in tiles.
+- Putts show evenly spaced dots along the first 40% of the simulated pure
+  roll, measured along the path. The dots are cached with the preview.
+  On the green, downhill grain follows the same height gradient as rolling
+  physics, and the hole card shows the green speed.
 - Three-tap meter (`sim/src/meter.rs`, pure, host passes dt): tap 1 starts,
   cursor rises 0→1 and bounces back (back at 0 = cancelled); tap 2 locks power
   (the ink notch marks the target's power); the cursor falls toward the white

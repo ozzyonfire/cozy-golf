@@ -69,6 +69,73 @@ fn camera_never_leaves_the_map_when_panning() {
 }
 
 #[test]
+fn putting_closeup_fits_ball_and_cup_and_yields_to_manual_pan() {
+    use golf_sim::{Phase, Surface};
+    use golf_view::{Rig, display::Display};
+
+    let mut world = world();
+    world.ball.pos = world.hole.on_ground(9.55, 4.55);
+    assert_eq!(world.surface(), Surface::Green);
+    assert!(Rig::putting_framing(&world, true));
+    assert!(!Rig::putting_framing(&world, false));
+    for (w, h) in [(1170, 2532), (960, 540)] {
+        let base = Display::new(w, h, 0);
+        let zoom = Rig::putting_zoom(&world, &base);
+        assert!(zoom > 0);
+        let display = Display::new(w, h, zoom);
+        let mut scene = Scene::new();
+        scene.set_display(&display);
+        scene.rig.set_putting(&world, true, true);
+        for point in [world.ball.pos, world.hole.cup] {
+            let (x, y) = scene.world_to_screen(point);
+            let scale = display.world.scale as f32;
+            let (x, y) = display.ui.native(
+                display.world.x as f32 + x * scale,
+                display.world.y as f32 + y * scale,
+            );
+            assert!(x >= 36.0 && x <= base.ui.w as f32 - 36.0, "{x}");
+            assert!(y >= 64.0 && y <= base.ui.h as f32 - 122.0, "{y}");
+        }
+        let automatic = scene.rig.camera();
+        scene.rig.pan(&world, 100.0, 0.0);
+        let manual = scene.rig.camera();
+        assert_ne!(manual, automatic);
+        scene.rig.on_step(&world, &[]);
+        assert_eq!(scene.rig.camera(), manual);
+        scene.rig.recenter();
+        scene.rig.on_step(&world, &[]);
+        assert_eq!(scene.rig.camera(), automatic);
+
+        scene.rig.pan(&world, 100.0, 0.0);
+        world.phase = Phase::Holed;
+        assert!(!Rig::putting_framing(&world, true));
+        scene.set_display(&base);
+        scene.rig.set_putting(&world, false, true);
+        let mut normal = Scene::new();
+        normal.set_display(&base);
+        normal.rig.snap(&world);
+        assert_eq!(scene.rig.camera(), normal.rig.camera());
+        assert!(!scene.rig.manual);
+        world.phase = Phase::Aiming;
+    }
+    world.ball.pos = world.hole.tee;
+    assert!(!Rig::putting_framing(&world, true));
+}
+
+#[test]
+fn putt_dots_follow_the_initial_fraction_of_a_bending_path() {
+    use golf_sim::{PathPoint, V3};
+
+    let path = [(0.0, 0.0), (1.0, 0.0), (1.0, 3.0)]
+        .map(|(x, y)| PathPoint { pos: V3::new(x, y, 0.0), airborne: false });
+    let dots = golf_view::putt_preview(&path);
+    assert!(dots.iter().any(|p| p.pos.x < 1.0 && p.pos.y == 0.0));
+    let last = dots.last().unwrap().pos;
+    assert_eq!(last.x, 1.0);
+    assert!(last.y > 0.4 && last.y <= 0.6);
+}
+
+#[test]
 fn zoom_keeps_the_hud_in_place_and_reuses_its_pixels() {
     use golf_view::{Ui, display::Display};
 

@@ -404,6 +404,7 @@ pub fn generate_file(seed: u64, params: Params) -> Result<HoleFile, Vec<Diagnost
         surface,
         height,
         wind: Some(wind),
+        green_speed: None,
         trees,
     })
 }

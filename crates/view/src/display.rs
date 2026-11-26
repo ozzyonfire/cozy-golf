@@ -79,14 +79,22 @@ impl Display {
     }
 
     pub fn composite(&self, world: &Canvas, ui: &Canvas) -> Canvas {
-        let mut out = Canvas::new(self.w, self.h, Rgba(0, 0, 0, 255));
+        self.composite_sampled(world, ui, 1)
+    }
+
+    /// Composite at one output pixel per `step` physical pixels.
+    pub fn composite_sampled(&self, world: &Canvas, ui: &Canvas, step: usize) -> Canvas {
+        let (w, h) = (self.w / step, self.h / step);
+        let mut out = Canvas::new(w, h, Rgba(0, 0, 0, 255));
         for (layer, canvas) in [(self.world, world), (self.ui, ui)] {
             debug_assert_eq!((layer.w, layer.h), (canvas.w, canvas.h));
             let scale = layer.scale as usize;
-            for (y, row) in out.px.chunks_exact_mut(self.w * 4).enumerate() {
+            for (y, row) in out.px.chunks_exact_mut(w * 4).enumerate() {
+                let y = y * step + step / 2;
                 let sy = (y as i32 - layer.y) as usize / scale;
                 let source = &canvas.px[sy * canvas.w * 4..][..canvas.w * 4];
                 for (x, dst) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    let x = x * step + step / 2;
                     let sx = (x as i32 - layer.x) as usize / scale;
                     let src = &source[sx * 4..][..4];
                     match src[3] {
