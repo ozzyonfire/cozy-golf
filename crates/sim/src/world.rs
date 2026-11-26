@@ -445,6 +445,21 @@ impl World {
         None
     }
 
+    /// Distance to the aim contact, and whether a tree, water or out of
+    /// bounds cut the shot short rather than the ground.
+    pub(crate) fn probe_blocked(&self, swing: &Swing) -> Option<(f32, bool)> {
+        let mut probe = self.clone();
+        probe.step(Some(swing));
+        while probe.phase == Phase::Moving {
+            let events = probe.step(None);
+            if let Some((at, tree)) = aim_contact(&events, probe.hole.cup, probe.shot_type) {
+                let hazard = events.iter().any(|e| matches!(e, Event::Penalty { .. }));
+                return Some((at.dist_xy(self.ball.pos), tree.is_some() || hazard));
+            }
+        }
+        None
+    }
+
     /// Horizontal distance to the preview ring.
     pub fn reach(&self, swing: &Swing) -> f32 {
         self.probe_aim(swing).map_or(0.0, |(p, _)| p.dist_xy(self.ball.pos))

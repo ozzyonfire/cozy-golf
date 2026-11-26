@@ -632,7 +632,7 @@ fn auto_club_uses_the_players_bag_and_variant_reach() {
 }
 
 #[test]
-fn manual_club_sticks_until_target_moves_or_the_next_shot() {
+fn club_is_auto_once_per_shot_and_moving_the_target_keeps_it() {
     use golf_sim::aim::{ClubSelection, Target};
     let world = flat_lie('F');
     let target = Target { aim_deg: 359.0, distance: 4.0 };
@@ -640,22 +640,35 @@ fn manual_club_sticks_until_target_moves_or_the_next_shot() {
     let mut selection = ClubSelection::default();
     selection.reset(&world, target, Spin::NONE, ShotType::Normal);
     assert_eq!(world.clubs[selection.index()].id, "sand_wedge");
-    selection.override_with(driver, target);
-    for distance in [4.2, 4.4, 4.6] {
-        selection.retarget(&world, Target { aim_deg: 1.0, distance }, Spin::NONE, ShotType::Normal);
-        assert_eq!(world.clubs[selection.index()].id, "driver");
-        assert!(!selection.is_auto());
-    }
-    selection.retarget(&world, Target { distance: 4.8, ..target }, Spin::NONE, ShotType::Normal);
     assert!(selection.is_auto());
-    assert_eq!(world.clubs[selection.index()].id, "gap_wedge");
-    selection.override_with(driver, target);
-    selection.retarget(&world, Target { aim_deg: 15.0, ..target }, Spin::NONE, ShotType::Normal);
-    assert!(selection.is_auto());
-    selection.override_with(driver, target);
+    selection.override_with(driver);
+    assert!(!selection.is_auto());
+    assert_eq!(world.clubs[selection.index()].id, "driver");
     selection.reset(&world, target, Spin::NONE, ShotType::Normal);
     assert!(selection.is_auto());
     assert_eq!(world.clubs[selection.index()].id, "sand_wedge");
+}
+
+#[test]
+fn auto_club_steps_through_the_bag_in_order_on_every_authored_hole() {
+    use golf_sim::aim::{Target, auto_club};
+    // Obstacles along the line to the cup used to reorder the bag, so a
+    // 10-yard target could pick a 5-iron. Picks must never get weaker as
+    // the target gets longer.
+    let strength = |c: &Club| c.speed * c.speed * (2.0 * c.launch_deg.to_radians()).sin();
+    for entry in std::fs::read_dir(content_dir().join("holes")).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        let world = World::new(hole(&name), clubs(), 7);
+        let aim = world.aim_to_cup_deg();
+        let mut last = 0.0_f32;
+        for yards in (10..=200).step_by(5) {
+            let target = Target { aim_deg: aim, distance: yards as f32 / 10.0 };
+            let club = &world.clubs[auto_club(&world, target, Spin::NONE, ShotType::Normal).unwrap()];
+            let s = strength(club);
+            assert!(s >= last - 1e-3, "{name}: {yards} yd picked {} after a stronger club", club.id);
+            last = s;
+        }
+    }
 }
 
 #[test]
