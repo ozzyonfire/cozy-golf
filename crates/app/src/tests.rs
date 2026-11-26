@@ -96,6 +96,17 @@ fn three_meter_taps_swing_and_the_ball_moves() {
 }
 
 #[test]
+fn a_putt_shows_no_strike_toast() {
+    let mut app = willow();
+    app.stage_ball(9.55, 4.55).unwrap();
+    app.render();
+    assert_eq!(app.club().id, "putter");
+    script(&mut app, r#"[{"tap": "swing"}, {"wait": 0.3}, {"tap": "swing"}, {"wait": 0.1}]"#);
+    assert_eq!(app.world().strokes, 1, "the putt was struck");
+    assert_eq!(app.toast_text(), None, "putts are always pure: no strike toast");
+}
+
+#[test]
 fn relief_panel_opens_and_a_choice_is_confirmed() {
     let mut app = hole("03_lily_pond.json", include_str!("../../../content/holes/03_lily_pond.json"));
     let swing = Swing { club: "driver".into(), aim_deg: -61.0, power: 0.55, accuracy: 0.0, spin: Spin::NONE, shot_type: ShotType::Normal };

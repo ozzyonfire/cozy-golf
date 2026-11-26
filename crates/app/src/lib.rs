@@ -602,7 +602,8 @@ impl App {
     }
 
     fn finish_swing(&mut self, out: Outcome) {
-        self.meter = None;
+        // Putts are always pure, so they get no strike-quality toast.
+        let putt = self.meter.take().is_some_and(|m| m.putt);
         match out {
             Outcome::Cancelled => self.toast("Swing cancelled"),
             Outcome::Hit { power, accuracy } => {
@@ -616,12 +617,15 @@ impl App {
                     spin: self.spin,
                     shot_type: self.shot_type,
                 };
-                if accuracy == 0.0 {
-                    self.toast("Pure!");
-                } else if accuracy < -0.5 {
-                    self.toast("Hooked!");
-                } else if accuracy > 0.5 {
-                    self.toast("Sliced!");
+                let strike = match accuracy {
+                    _ if putt => None,
+                    0.0 => Some("Pure!"),
+                    a if a < -0.5 => Some("Hooked!"),
+                    a if a > 0.5 => Some("Sliced!"),
+                    _ => None,
+                };
+                if let Some(strike) = strike {
+                    self.toast(strike);
                 }
                 self.pending = Some(RoundInput::Swing(swing));
             }
