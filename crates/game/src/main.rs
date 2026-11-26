@@ -457,8 +457,7 @@ impl Game {
         }
         match &mut self.meter {
             None => {
-                let putt = self.world().clubs.get(self.club_idx).is_some_and(|c| c.launch_deg == 0.0);
-                self.meter = Some(if putt { Meter::putt() } else { Meter::start() });
+                self.meter = Some(self.world().swing_meter(self.club()));
                 self.audio.emit(&[], &[UiTransition::MeterStarted]);
             }
             Some(m) => {

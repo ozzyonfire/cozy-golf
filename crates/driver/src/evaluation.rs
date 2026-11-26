@@ -181,10 +181,9 @@ impl Bot {
                 .next()
                 .map(|best| best.swing)
         } else {
-            plan(world).map(|swing| {
-                let putt = world.club(&swing.club).is_some_and(|c| c.launch_deg == 0.0);
-                strike(swing, putt, self.skill, &mut self.timing)
-            })
+            let swing = plan(world)?;
+            let meter = world.swing_meter(world.club(&swing.club)?);
+            Some(strike(swing, meter, self.skill, &mut self.timing))
         }
     }
 }
@@ -215,11 +214,10 @@ fn play(mut world: World, skill: Skill, cap: u32, record_shots: bool) -> Trial {
     }
 }
 
-fn strike(mut swing: Swing, putt: bool, skill: Skill, rng: &mut Rng) -> Swing {
+fn strike(mut swing: Swing, mut meter: Meter, skill: Skill, rng: &mut Rng) -> Swing {
     // Sum of 12 uniform samples, centered to approximate N(0, 1) with unit variance.
     let mut timing_error = |sigma| ((0..12).map(|_| rng.next_f32()).sum::<f32>() - 6.0) * sigma;
     let (power_sigma, accuracy_sigma) = skill.timing_sigma();
-    let mut meter = if putt { Meter::putt() } else { Meter::start() };
     // A late full-power tap sees the cursor on its way back down.
     let lock = (swing.power + timing_error(power_sigma)).max(0.0);
     meter.advance(lock * RISE_SECS);
@@ -238,7 +236,8 @@ fn plan(world: &World) -> Option<Swing> {
     let position = world.ball.pos;
     let base = world.aim_to_cup_deg();
     let distance = position.dist_xy(world.hole.cup);
-    let on_green = world.hole.surface_at(position.x, position.y) == Surface::Green;
+    let surface = world.surface();
+    let on_green = surface == Surface::Green;
     let mut best: Option<(f32, Swing)> = None;
 
     for putter in world.clubs.iter().filter(|club| club.launch_deg == 0.0) {
@@ -271,16 +270,9 @@ fn plan(world: &World) -> Option<Swing> {
     // carry plus expected rollout gives an initial power for the intended target.
     // A slightly shorter or longer preview checks for terrain and wind effects.
     for club in world.clubs.iter().filter(|club| club.launch_deg > 0.0) {
-        let loft = if on_green {
-            club.launch_deg.max(38.0)
-        } else {
-            club.launch_deg
-        };
-        let speed = if on_green {
-            club.speed * 0.65
-        } else {
-            club.speed
-        };
+        let lie = surface.lie(club.launch_deg);
+        let loft = lie.launch_angle(club.launch_deg);
+        let speed = lie.launch_speed(club.speed);
         let range = speed * speed * math::sin(2.0 * math::rad(loft)) / GRAVITY;
         let power = math::sqrt(distance / range).min(1.0);
         for offset in [0.0, -13.0, 13.0, -26.0, 26.0] {
@@ -308,6 +300,7 @@ fn consider(best: &mut Option<(f32, Swing)>, swing: Swing, preview: &ShotSim, ri
         Surface::Green => 0.0,
         Surface::Tee | Surface::Fairway => 0.4,
         Surface::Rough => 1.0,
+        Surface::ThickRough => 1.7,
         Surface::Sand => 2.0,
         _ => 5.0,
     };

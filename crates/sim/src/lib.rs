@@ -6,6 +6,7 @@
 
 pub mod content;
 pub mod r#gen;
+pub mod lie;
 pub mod math;
 pub mod meter;
 pub mod noise;

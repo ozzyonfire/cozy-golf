@@ -32,6 +32,7 @@ commands:
       while the ball moves, --contact tiles those frames into one sheet
       (--crop x,y,w,h zooms ×3 on a native-pixel region; also applies to --png), --trace writes one JSON snapshot per tick.
       --sfx includes a timeline of shot audio cues at their sim ticks.
+      --ball x,y starts the ball at a playable world position for staging a lie.
       Final-frame staging: --preview SHOT (aim arc, ring, meter notch), --toast TEXT,
       --meter '{\"cursor\":0.6}' or '{\"cursor\":0.05,\"power\":0.7}' (swing meter),
       --hud false, --muted true, --touch true (touch hints). --size WxH sets the native
@@ -179,7 +180,7 @@ impl From<&Swing> for ShotSpec {
 /// `--meter '{"cursor":0.6}'` (waiting for the power tap) or
 /// `--meter '{"cursor":0.05,"power":0.7}'` (power set, waiting for accuracy),
 /// `--meter '{"cursor":0.4,"putt":true}'` (two-tap putting meter).
-fn parse_meter(v: &str) -> Result<golf_sim::meter::Meter, String> {
+fn parse_meter(v: &str, world: &World, loft: Option<f32>) -> Result<golf_sim::meter::Meter, String> {
     use golf_sim::meter::{Meter, Stage};
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -187,11 +188,16 @@ fn parse_meter(v: &str) -> Result<golf_sim::meter::Meter, String> {
         cursor: f32,
         power: Option<f32>,
         #[serde(default)]
-        putt: bool,
+        putt: Option<bool>,
     }
     let m: M = serde_json::from_str(v).map_err(|e| format!("--meter: {e} (expected {{\"cursor\": 0.6, \"power\"?: 0.7, \"putt\"?: true}})"))?;
     let stage = m.power.map_or(Stage::Rising, |power| Stage::Locked { power });
-    Ok(Meter { cursor: m.cursor, stage, putt: m.putt })
+    let meter = if m.putt.unwrap_or(loft == Some(0.0)) {
+        Meter::putt()
+    } else {
+        Meter::start_with(world.surface().lie(loft.unwrap_or(0.0)).window)
+    };
+    Ok(Meter { cursor: m.cursor, stage, ..meter })
 }
 
 /// Same format the game writes to replays/.
@@ -205,6 +211,7 @@ struct Replay {
 #[derive(Serialize)]
 struct ShotReport {
     swing: Swing,
+    lie: Surface,
     events: Vec<Event>,
     rest: V3,
     surface: Surface,
@@ -214,6 +221,7 @@ struct ShotReport {
 
 fn play(world: &mut World, spec: &ShotSpec, on_tick: &mut dyn FnMut(&World, &[Event])) -> ShotReport {
     let swing = spec.resolve(world);
+    let lie = world.surface();
     let mut events = world.step(Some(&swing));
     on_tick(world, &events);
     while world.phase == Phase::Moving {
@@ -221,8 +229,7 @@ fn play(world: &mut World, spec: &ShotSpec, on_tick: &mut dyn FnMut(&World, &[Ev
         on_tick(world, &ev);
         events.extend(ev);
     }
-    let rest = world.ball.pos;
-    ShotReport { swing, events, rest, surface: world.hole.surface_at(rest.x, rest.y), strokes: world.strokes, phase: world.phase }
+    ShotReport { swing, lie, events, rest: world.ball.pos, surface: world.surface(), strokes: world.strokes, phase: world.phase }
 }
 
 fn parse_shots(args: &Args) -> Result<Vec<ShotSpec>, String> {
@@ -486,6 +493,17 @@ fn cmd_run(args: &Args) -> Result<(), String> {
         };
     }
     let (mut world, shots) = setup(args)?;
+    if let Some(position) = args.get("ball") {
+        let (x, y) = position.split_once(',')
+            .and_then(|(x, y)| Some((x.trim().parse::<f32>().ok()?, y.trim().parse::<f32>().ok()?)))
+            .filter(|(x, y)| x.is_finite() && y.is_finite())
+            .ok_or("--ball: expected finite world coordinates x,y")?;
+        if world.hole.surface_at(x, y).params().hazard {
+            return Err("--ball: choose a playable position inside the hole".into());
+        }
+        world.ball.pos = world.hole.on_ground(x, y);
+        world.last_rest = world.ball.pos;
+    }
     let (mut scene, display) = new_scene(args)?;
     let mut rec = Recorder {
         dir: args.get("frames").map(PathBuf::from),
@@ -563,7 +581,8 @@ fn cmd_run(args: &Args) -> Result<(), String> {
             ui.toast = Some(t.to_string());
         }
         if let Some(m) = args.get("meter") {
-            ui.meter = Some(parse_meter(m)?);
+            let loft = world.clubs.iter().find(|c| c.name == ui.club).map(|c| c.launch_deg);
+            ui.meter = Some(parse_meter(m, &world, loft)?);
         }
         let frame = render_frame(&mut scene, &display, &world, &ui);
         write_frame_png(args, Path::new(f), frame)?;

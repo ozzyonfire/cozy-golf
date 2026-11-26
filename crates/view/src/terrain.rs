@@ -524,6 +524,7 @@ fn top_pixel(hole: &Hole, surfaces: &TileSurfaces, light: &TileLight, sun: V3, p
         Surface::Fairway => (&GRASS, 3.0 + if stripe.rem_euclid(2) == 0 { 0.5 } else { 0.0 }),
         Surface::Tee => (&GRASS, 4.0 + if checker.rem_euclid(2) == 0 { 0.5 } else { 0.0 }),
         Surface::Rough => (&GRASS, 2.0 + patch().clamp(-0.6, 0.9)),
+        Surface::ThickRough => (&GRASS, 1.0 + patch().clamp(-0.5, 0.5)),
         Surface::Green => (&PUTTING, 2.0 + if checker.rem_euclid(2) == 0 { 0.5 } else { 0.0 }),
         Surface::Sand => (&SAND, 3.0),
         Surface::OutOfBounds => (&FOREST, 2.0 + patch().clamp(-0.8, 0.6)),
@@ -531,6 +532,7 @@ fn top_pixel(hole: &Hole, surfaces: &TileSurfaces, light: &TileLight, sun: V3, p
     };
     idx += lit;
     idx += match s {
+        Surface::ThickRough => grass_blades(p),
         Surface::Rough if hsh < 0.10 => 1.0,
         Surface::Rough if hsh > 0.91 => -1.0,
         Surface::Sand if hsh < 0.07 => -1.0,
@@ -547,7 +549,7 @@ fn top_pixel(hole: &Hole, surfaces: &TileSurfaces, light: &TileLight, sun: V3, p
             idx -= 1.3;
             r
         }
-        Surface::Green if near(bit(Surface::Fairway) | bit(Surface::Rough), EDGE) => {
+        Surface::Green if near(bit(Surface::Fairway) | bit(Surface::Rough) | bit(Surface::ThickRough), EDGE) => {
             idx -= 0.7;
             r
         }
@@ -566,6 +568,21 @@ fn top_pixel(hole: &Hole, surfaces: &TileSurfaces, light: &TileLight, sun: V3, p
         _ => r,
     };
     (ramp(r, idx, x, y), Kind::Land, 0.0)
+}
+
+/// Taller, narrow blades anchored in world space so they stay put across camera moves.
+fn grass_blades(p: V3) -> f32 {
+    let (gx, gy) = (p.x * 5.0, p.y * 4.0);
+    let (i, j) = (gx as i32, gy as i32);
+    let r = hash01(i, j, 44);
+    let (u, v) = (gx - i as f32, gy - j as f32);
+    let blade = 0.18 + r * 0.48 + v * if r < 0.5 { 0.22 } else { -0.16 };
+    let side = u - blade;
+    if r < 0.82 && v > 0.12 + r * 0.28 && v < 0.88 {
+        if side.abs() < 0.10 { return 0.9; }
+        if side > 0.10 && side < 0.24 { return -0.7; }
+    }
+    0.0
 }
 
 fn skirt_pixel(below: f32, p: V3, x: i32, y: i32) -> Rgba {
@@ -617,11 +634,11 @@ mod tests {
     fn authored_terrain_pixels_match_reference() {
         // Reference hashes for the authored layouts below.
         for (source, expected) in [
-            (include_str!("../../../content/holes/01_willow_bend.json"), 0xbbeb_15f9_71d3_71e0),
-            (include_str!("../../../content/holes/02_meadow.json"), 0x5a6b_ddcf_129d_acb7),
-            (include_str!("../../../content/holes/03_lily_pond.json"), 0x8068_172e_8a2d_a416),
-            (include_str!("../../../content/holes/04_fern_creek.json"), 0x35c5_2b44_61ad_3fb0),
-            (include_str!("../../../content/holes/05_foxglove_ridge.json"), 0xbc46_bfcf_3a13_8e26),
+            (include_str!("../../../content/holes/01_willow_bend.json"), 0xd429_c19c_1b3e_fe29),
+            (include_str!("../../../content/holes/02_meadow.json"), 0x0cd8_9d54_479e_d163),
+            (include_str!("../../../content/holes/03_lily_pond.json"), 0xe8f1_f0fd_64e3_2d6d),
+            (include_str!("../../../content/holes/04_fern_creek.json"), 0x3608_e9d2_8c92_c15a),
+            (include_str!("../../../content/holes/05_foxglove_ridge.json"), 0x6b3b_3fa9_0cc9_d0a1),
         ] {
             let hole = Hole::parse("reference", source).unwrap();
             let layer = Layer::build_with_workers(&hole, 1);

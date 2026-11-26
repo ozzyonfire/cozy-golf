@@ -240,6 +240,7 @@ pub fn generate_file(seed: u64, params: Params) -> Result<HoleFile, Vec<Diagnost
     let green_level = rng.range(3.0, 5.0);
     let slope = if rng.next_f32() < 0.5 { -1.0 } else { 1.0 };
     let green_crossfall = rng.next_f32() < 0.5;
+    let rough_seed = (seed ^ (seed >> 32)) as u32 ^ 67;
     let mut surface = Vec::with_capacity(h);
     let mut height = Vec::with_capacity(h);
     for row in 0..h {
@@ -282,6 +283,12 @@ pub fn generate_file(seed: u64, params: Params) -> Result<HoleFile, Vec<Diagnost
             let forest_edge = x < left_belt || span - x < right_belt;
             let copse = first_grove.distance(x, y) <= 1.0
                 || second_grove.as_ref().is_some_and(|grove| grove.distance(x, y) <= 1.0);
+            let guard_dist = guard.distance(x, y);
+            let bunker_dist = if long && !split {
+                landing_bunker.distance(x, y)
+            } else {
+                f32::INFINITY
+            };
             let in_woods = row == 0
                 || row == h - 1
                 || ((forest_edge || copse)
@@ -289,8 +296,8 @@ pub fn generate_file(seed: u64, params: Params) -> Result<HoleFile, Vec<Diagnost
                     && green_dist > 2.65
                     && tee_dist > 3.4
                     && pond_dist > 1.95
-                    && guard.distance(x, y) > 1.9
-                    && (!long || split || landing_bunker.distance(x, y) > 1.35));
+                    && guard_dist > 1.9
+                    && bunker_dist > 1.35);
             let carry_line = t + mirror * lateral * 0.25 / (tee_y - cup_y);
             let rough_break = carries
                 .iter()
@@ -306,6 +313,12 @@ pub fn generate_file(seed: u64, params: Params) -> Result<HoleFile, Vec<Diagnost
                 && green_dist > 1.55
                 && tee_dist > 1.9;
 
+            let thick_shoulder = (half_width..half_width + 1.6).contains(&lateral.abs())
+                && y >= cup_y
+                && y < tee_y - 2.0
+                && value(x * 0.35, y * 0.28, rough_seed) > 0.57;
+            let hazard_fringe = pond_dist < 1.45 || guard_dist < 1.50 || bunker_dist < 1.45;
+
             let tile = if in_woods {
                 '#'
             } else if tee_dist <= 1.0 {
@@ -314,12 +327,12 @@ pub fn generate_file(seed: u64, params: Params) -> Result<HoleFile, Vec<Diagnost
                 'G'
             } else if in_water {
                 'W'
-            } else if guard.distance(x, y) <= 1.0
-                || (long && !split && landing_bunker.distance(x, y) <= 1.0 && lateral.abs() > 1.2)
-            {
+            } else if guard_dist <= 1.0 || (bunker_dist <= 1.0 && lateral.abs() > 1.2) {
                 'S'
             } else if on_fairway {
                 'F'
+            } else if tee_dist > 1.8 && green_dist > 1.35 && (hazard_fringe || thick_shoulder) {
+                'H'
             } else {
                 'R'
             };

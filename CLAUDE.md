@@ -55,6 +55,8 @@ cargo drive run --hole ... --shot ... --contact out/s.png --every 5 --settle 40 
   [--crop x,y,w,h]                                     # motion as one sheet; crop zooms ×3
 cargo drive run --hole ... --png out/a.png --preview '{"club":"driver","power":0.8}' \
   --meter '{"cursor":0.05,"power":0.7}' --toast "Birdie!" [--crop ...] [--hud false]   # stage any UI state
+cargo drive run --hole content/holes/01_willow_bend.json --ball 7.5,11.5 \
+  --preview '{"club":"iron","power":0.7}' --png out/lie.png   # stage thick rough
 cargo drive art                                        # every sprite on a labelled sheet
 cargo drive bench --hole ...                           # ms per frame vs budget
 ```
@@ -70,9 +72,9 @@ PNGs (Read tool) to check visuals. After tuning physics or editing a hole, run
 
 ## Content format (holes)
 
-`surface` rows: `T` tee, `F` fairway, `R` rough, `G` green, `S` sand,
-`W` water, `#` out of bounds (trees). `height` rows: digits 0-9 (¼ tile each),
-same shape. Corners average neighbouring tiles, so terrain is smooth slopes;
+`surface` rows: `T` tee, `F` fairway, `R` rough, `H` thick rough,
+`G` green, `S` sand, `W` water, `#` out of bounds (trees).
+`height` rows use digits 0-9 (¼ tile each) and have the same shape. Corners average neighbouring tiles, so terrain is smooth slopes;
 ponds are water tiles set lower than their banks (depth shading uses this).
 `tee`/`cup` are `[column, row]`. Optional `wind: [x, y]`, otherwise it's rolled
 from the seed. Row 0 is the top of the screen, +x runs right, +y runs down.
@@ -126,7 +128,13 @@ Holes are tall (portrait): tee near the bottom, cup near the top.
   cursor rises 0→1 and bounces back (back at 0 = cancelled); tap 2 locks power
   (the ink notch marks the target's power); the cursor falls toward the white
   sweet line; tap 3 sets `accuracy` (early = hook, late = slice, inside
-  `SWEET` = pure; leaving the zone = full slice).
+  the sweet band = pure; leaving the zone = full slice).
+- Lie: the HUD shows the surface under the ball. Rough and thick rough reduce
+  nominal distance (15% and 30%) and narrow the meter window. Thick rough also
+  increases miss curve. Use high loft to escape bunkers. Lie effects are tuned
+  together in `crates/sim/src/lie.rs` and run through the same launch for actual shots
+  and previews. Putts still use the two-tap meter. Driver `run` reports the
+  starting `lie` and ending `surface` of each shot.
 - In the sim a miss turns the launch by `MISS_AIM_DEG`, curves the flight
   sideways (`World::curve`, `MISS_CURVE`) and loses `MISS_SPEED_LOSS` speed.
 - Check layouts headlessly: default size is portrait (`--touch true` for touch

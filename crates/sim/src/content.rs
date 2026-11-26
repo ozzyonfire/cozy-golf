@@ -75,6 +75,7 @@ pub enum Surface {
     Sand,
     Water,
     OutOfBounds,
+    ThickRough,
 }
 
 pub struct SurfaceParams {
@@ -89,7 +90,7 @@ pub struct SurfaceParams {
 }
 
 pub const SURFACE_LEGEND: &str =
-    "T tee, F fairway, R rough, G green, S sand, W water, # out of bounds (trees)";
+    "T tee, F fairway, R rough, H thick rough, G green, S sand, W water, # out of bounds (trees)";
 
 impl Surface {
     pub fn from_char(c: char) -> Option<Surface> {
@@ -97,6 +98,7 @@ impl Surface {
             'T' => Surface::Tee,
             'F' => Surface::Fairway,
             'R' => Surface::Rough,
+            'H' => Surface::ThickRough,
             'G' => Surface::Green,
             'S' => Surface::Sand,
             'W' => Surface::Water,
@@ -115,6 +117,7 @@ impl Surface {
         match self {
             Surface::Tee | Surface::Fairway => p(0.30, 0.55, 2.2),
             Surface::Rough => p(0.15, 0.35, 4.5),
+            Surface::ThickRough => p(0.10, 0.25, 6.0),
             Surface::Green => p(0.22, 0.46, 1.25),
             Surface::Sand => p(0.05, 0.10, 9.0),
             Surface::Water | Surface::OutOfBounds => SurfaceParams { hazard: true, ..p(0.0, 0.0, 99.0) },
