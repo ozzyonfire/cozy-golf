@@ -774,7 +774,7 @@ fn cmd_run(args: &Args) -> Result<(), String> {
         let swing = Swing { club: club.into(), aim_deg: target.aim_deg, power, accuracy: 0.0, spin, shot_type };
         set_preview(&world, &mut ui, swing, true);
     }
-    ui.relief_distance = args.num("relief-distance", 0.0)?;
+    ui.relief_distance = args.num("relief-distance", ui.relief_distance)?;
     if !ui.relief_distance.is_finite() || ui.relief_distance < 0.0 {
         return Err("--relief-distance must be finite and nonnegative".into());
     }

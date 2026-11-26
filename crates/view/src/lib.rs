@@ -138,7 +138,7 @@ impl Ui {
             tree_contact: None,
             dispersion: None,
             toast: None,
-            relief_distance: 0.0,
+            relief_distance: world.default_relief_distance(),
         }
     }
 }
@@ -283,6 +283,7 @@ impl Scene {
         if !self.rig.is_snapped() {
             self.rig.snap(world);
         }
+        self.rig.frame_landing(world, ui);
         let cam = self.fx.camera(self.rig.camera(), world.tick);
         self.prepare_terrain(hole);
         let layer = self.terrain.as_ref().unwrap();
@@ -475,23 +476,22 @@ impl Scene {
                     let downhill = V3::new(-gx, -gy, 0.0) * (1.0 / grade);
                     let speed = (grade * 2.8).clamp(0.22, 0.52);
                     let head = V3::new(x, y, 0.0) + downhill * ((t - 0.5) * speed);
-                    let mid = head - downhill * 0.07;
-                    let tail = head - downhill * 0.14;
+                    let mid = head - downhill * 0.09;
+                    let tail = head - downhill * 0.17;
                     if hole.surface_at(head.x, head.y) != Surface::Green
                         || hole.surface_at(mid.x, mid.y) != Surface::Green
                         || hole.surface_at(tail.x, tail.y) != Surface::Green
                     {
                         continue;
                     }
-                    let alpha = 0.2 + math::sin(t * std::f32::consts::PI) * 0.72;
-                    for (p, color, opacity) in [
-                        (tail, palette::PUTTING[0], 0.64),
-                        (mid, palette::PUTTING[3], 0.75),
-                        (head, palette::PUTTING[4], 1.0),
-                    ] {
-                        let (px, py) = snap(cam.project(hole.on_ground(p.x, p.y)));
-                        out.blend(px as i32, py as i32, color, alpha * opacity);
-                    }
+                    let alpha = 0.72 + math::sin(t * std::f32::consts::PI) * 0.24;
+                    let project = |p: V3| snap(cam.project(hole.on_ground(p.x, p.y)));
+                    let (tx, ty) = project(tail);
+                    let (mx, my) = project(mid);
+                    let (hx, hy) = project(head);
+                    out.blend(tx as i32, ty as i32, palette::PUTTING[0], alpha * 0.75);
+                    out.blend(mx as i32, my as i32, palette::PUTTING[0], alpha * 0.55);
+                    out.rect_blend(hx as i32, hy as i32, 2, if grade >= 0.075 { 2 } else { 1 }, palette::PUTTING[4], alpha);
                 }
             }
         }
@@ -508,8 +508,9 @@ impl Scene {
         let mark = |out: &mut Canvas, p: V3| {
             let (x, y) = snap(cam.project(p + V3::new(0.0, 0.0, BALL_LIFT)));
             let (x, y) = (x as i32, y as i32);
-            out.rect_blend(x, y + 1, 2, 1, INK, if putt { 0.5 } else { 0.4 });
-            out.rect(x, y, 2, 1, WHITE);
+            let (width, height) = if putt { (3, 2) } else { (2, 1) };
+            out.rect_blend(x, y + height, width, 1, INK, if putt { 0.55 } else { 0.4 });
+            out.rect(x, y, width, height, WHITE);
         };
         if putt {
             for dot in &ui.preview {
@@ -536,9 +537,26 @@ impl Scene {
             }
         }
         if let Some(land) = ui.landing {
-            let c = snap(cam.project(land));
-            out.ellipse_ring(c, 5.0, 4.0, WHITE, 0.9);
-            out.ellipse_ring((c.0, c.1 + 1.0), 5.0, 4.0, INK, 0.25);
+            let (x, y) = snap(cam.project(land));
+            let (left, top, right, bottom) = self.rig.landing_limits(ui.hud);
+            let c = (x.clamp(left, right), y.clamp(top.ceil(), bottom.ceil().max(top.ceil())));
+            if c == (x, y) {
+                out.ellipse_ring(c, 5.0, 4.0, WHITE, 0.9);
+                out.ellipse_ring((c.0, c.1 + 1.0), 5.0, 4.0, INK, 0.25);
+            } else {
+                // A long preview or a manual pan can put the target outside
+                // the playable view. Point toward it instead of moving its ring.
+                let (dx, dy) = (x - c.0, y - c.1);
+                let length = dx.hypot(dy);
+                let (dx, dy) = (dx / length, dy / length);
+                let tip = (c.0 + dx * 4.0, c.1 + dy * 4.0);
+                let base = (c.0 - dx * 2.0, c.1 - dy * 2.0);
+                for side in [-3.0, 3.0] {
+                    let from = (base.0 - dy * side, base.1 + dx * side);
+                    out.line((from.0, from.1 + 1.0), (tip.0, tip.1 + 1.0), INK);
+                    out.line(from, tip, WHITE);
+                }
+            }
             // Distance to the ring, on a tag beside it.
             let label = match ui.tree_contact {
                 Some(golf_sim::trees::TreeHit::Trunk) => "TRUNK".into(),

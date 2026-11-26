@@ -508,9 +508,7 @@ impl Game {
             }
             let events = self.step_play(input);
             if !was_relief && self.world().phase == Phase::Relief {
-                self.relief_distance = self.world().relief_options(0.0)
-                    .and_then(|options| self.world().relief_line_distance(options.line?))
-                    .unwrap_or(0.0);
+                self.relief_distance = self.world().default_relief_distance();
                 self.gesture = Gesture::Idle;
             }
             self.audio.emit(&events, &[]);

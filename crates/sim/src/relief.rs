@@ -8,6 +8,7 @@ const WATER_DROP_RADIUS: f32 = 2.0;
 const UNPLAYABLE_DROP_RADIUS: f32 = 0.75;
 const DROP_STEP: f32 = 0.125;
 const LINE_STEP: f32 = 0.05;
+const LINE_MARKER_GAP: f32 = 1.25;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "choice", rename_all = "snake_case", deny_unknown_fields)]
@@ -94,6 +95,26 @@ impl World {
             line: self.line_drop(pending.reference, distance),
             replay: self.last_rest,
         })
+    }
+
+    /// Start marker 2 farther down the line when there is room for a legal drop.
+    pub fn default_relief_distance(&self) -> f32 {
+        let Some(pending) = self.relief else { return 0.0 };
+        let Some((dir, limit)) = self.relief_ray(pending.reference) else { return 0.0 };
+        let beside = self.lateral_drop(pending)
+            .map_or(0.0, |at| (at - pending.reference).dot(dir).max(0.0));
+        let preferred = (beside + LINE_MARKER_GAP).min(limit);
+        let steps = ((limit - preferred) / LINE_STEP).ceil() as usize;
+        for i in 0..=steps {
+            let distance = (preferred + i as f32 * LINE_STEP).min(limit);
+            let at = pending.reference + dir * distance;
+            if self.playable_drop(at, pending.reference).is_some() {
+                return distance;
+            }
+        }
+        self.line_drop(pending.reference, preferred)
+            .and_then(|at| self.relief_line_distance(at))
+            .unwrap_or(0.0)
     }
 
     /// Project a cursor position onto the horizontal relief ray.
