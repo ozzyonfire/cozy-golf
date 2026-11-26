@@ -3,8 +3,10 @@
 
 use golf_driver::search::search;
 use golf_sim::aim::{Dispersion, Target, auto_club, dispersion};
-use golf_sim::{Club, Event, Hole, Phase, ReliefChoice, ReliefTaken, ShotType, Spin, Surface, Swing, V3, World, parse_clubs, score_name};
-use golf_view::{Scene, Ui, display::Display, raster::Canvas};
+use golf_app::{App, Play, StagedShot, Viewport};
+use golf_sim::lie::Stance;
+use golf_sim::{Club, DT, Event, Hole, Phase, ReliefChoice, ReliefTaken, RoundInput, ShotType, Spin, Surface, Swing, V3, World, parse_clubs, score_name};
+use golf_view::raster::Canvas;
 use golf_view::sfx::{self, Cue};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -14,6 +16,7 @@ use std::process::ExitCode;
 mod autoplay;
 mod feel;
 mod r#gen;
+mod play;
 mod round;
 mod run;
 
@@ -57,6 +60,19 @@ commands:
       [--size WxH | --screen-size WxH] [--zoom min|max|OFFSET]
       Stage a run screen, optionally using a saved replay. For runstatus, --items ID[,ID]
       stages the pouch and --pouch-focus SLOT opens its tooltip (zero-based).
+
+  play --script FILE [--hole FILE [--ball x,y] [--items ID,ID]] [--seed N]
+      [--size WxH | --screen-size WxH] [--touch true] [--png FILE]
+      Drive the game's App with scripted input, as a player would. The script is
+      a JSON list of steps: {\"tap\":[x,y]} (UI native px), {\"tap\":{\"world\":[x,y]}},
+      {\"tap\":\"swing\"} (named: swing, club_card, spin, sound,
+      unplayable, normal, punch, flop, pouch1, pouch2, drop_beside, back_on_line,
+      replay, relief_line, action, play_run, previous, next, card1..card3, ball,
+      cup, ring), {\"drag\":{\"from\":P,\"to\":P,\"steps\"?:8,\"secs\"?:0}},
+      {\"pinch\":{\"at\":P,\"from\":40,\"to\":80}}, {\"key\":\"space\"},
+      {\"hold\":\"left\",\"secs\":0.5}, {\"wait\":SECS} (60 Hz ticks), {\"png\":\"out/x.png\"}.
+      Without --hole it starts at the title screen with the whole course; --seed
+      sets the Acorn Trail seed. Prints the state after each step.
 
   runsim [--seed N] [--skill novice|casual|good|perfect] [--picks first|random|relic|club|item] [--out FILE]
   runsim --replay FILE
@@ -213,8 +229,7 @@ impl From<&Swing> for ShotSpec {
 /// `--meter '{"cursor":0.6}'` (waiting for the power tap) or
 /// `--meter '{"cursor":0.05,"power":0.7}'` (power set, waiting for accuracy),
 /// `--meter '{"cursor":0.4,"putt":true}'` (two-tap putting meter).
-fn parse_meter(v: &str, world: &World, loft: Option<f32>, aim_deg: f32, shot_type: ShotType) -> Result<golf_sim::meter::Meter, String> {
-    use golf_sim::meter::{Meter, Stage};
+fn stage_meter(app: &mut App, v: &str) -> Result<(), String> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct M {
@@ -224,13 +239,8 @@ fn parse_meter(v: &str, world: &World, loft: Option<f32>, aim_deg: f32, shot_typ
         putt: Option<bool>,
     }
     let m: M = serde_json::from_str(v).map_err(|e| format!("--meter: {e} (expected {{\"cursor\": 0.6, \"power\"?: 0.7, \"putt\"?: true}})"))?;
-    let stage = m.power.map_or(Stage::Rising, |power| Stage::Locked { power });
-    let meter = if m.putt.unwrap_or(loft == Some(0.0)) {
-        Meter::putt()
-    } else {
-        Meter::start_with(world.stance(loft.unwrap_or(0.0), aim_deg, shot_type).lie.window)
-    };
-    Ok(Meter { cursor: m.cursor, stage, ..meter })
+    app.stage_meter(m.cursor, m.power, m.putt);
+    Ok(())
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -308,41 +318,69 @@ struct ShotReport {
     phase: Phase,
 }
 
-fn play(
-    world: &mut World,
+/// What a shot report knows before the swing.
+struct ShotStart {
     swing: Swing,
-    automatic: bool,
-    on_tick: &mut dyn FnMut(&World, &[Event]),
-) -> ShotReport {
-    let pure = Swing { accuracy: 0.0, ..swing.clone() };
-    let dispersion = world.simulate(&pure).aim_point().and_then(|at| dispersion(world, &pure, at));
-    let auto_club = automatic.then(|| swing.club.clone());
-    let club = world.club(&swing.club);
-    let shot = club.map_or(swing.shot_type, |c| swing.shot_type.for_loft(c.launch_deg));
-    let stance = club.filter(|_| swing.aim_deg.is_finite())
-        .map(|c| world.stance(c.launch_deg, swing.aim_deg, shot));
-    let lie = stance.map_or_else(|| world.surface(), |s| s.surface);
+    shot: ShotType,
+    auto_club: Option<String>,
+    dispersion: Option<Dispersion>,
+    lie: Surface,
+    stance: Option<Stance>,
+}
+
+impl ShotStart {
+    fn new(world: &World, swing: Swing, automatic: bool) -> Self {
+        let pure = Swing { accuracy: 0.0, ..swing.clone() };
+        let dispersion = world.simulate(&pure).aim_point().and_then(|at| dispersion(world, &pure, at));
+        let auto_club = automatic.then(|| swing.club.clone());
+        let club = world.club(&swing.club);
+        let shot = club.map_or(swing.shot_type, |c| swing.shot_type.for_loft(c.launch_deg));
+        let stance = club.filter(|_| swing.aim_deg.is_finite())
+            .map(|c| world.stance(c.launch_deg, swing.aim_deg, shot));
+        let lie = stance.map_or_else(|| world.surface(), |s| s.surface);
+        ShotStart { swing, shot, auto_club, dispersion, lie, stance }
+    }
+
+    fn report(self, world: &World, events: Vec<Event>) -> ShotReport {
+        ShotReport {
+            swing: self.swing,
+            shot: self.shot,
+            auto_club: self.auto_club,
+            dispersion: self.dispersion,
+            lie: self.lie,
+            stance_slope: self.stance.map(|s| s.slope),
+            slope_effect: self.stance.map(|s| s.lie.slope_effect),
+            events,
+            rest: world.ball.pos,
+            surface: world.surface(),
+            strokes: world.strokes,
+            phase: world.phase,
+        }
+    }
+}
+
+/// Play a swing on a bare world (searches and setup).
+fn play(world: &mut World, swing: Swing, automatic: bool) -> ShotReport {
+    let start = ShotStart::new(world, swing.clone(), automatic);
     let mut events = world.step(Some(&swing));
-    on_tick(world, &events);
     while world.phase == Phase::Moving {
-        let ev = world.step(None);
-        on_tick(world, &ev);
+        events.extend(world.step(None));
+    }
+    start.report(world, events)
+}
+
+/// Play a swing through the app, one 60 Hz tick at a time, as the game does.
+fn play_app(app: &mut App, swing: Swing, automatic: bool, on_tick: &mut dyn FnMut(&mut App, &[Event])) -> Result<ShotReport, String> {
+    let start = ShotStart::new(app.world(), swing.clone(), automatic);
+    app.stage_swing(&swing, automatic)?;
+    let mut events = app.tick(DT);
+    on_tick(app, &events);
+    while app.world().phase == Phase::Moving {
+        let ev = app.tick(DT);
+        on_tick(app, &ev);
         events.extend(ev);
     }
-    ShotReport {
-        swing,
-        shot,
-        auto_club,
-        dispersion,
-        lie,
-        stance_slope: stance.map(|s| s.slope),
-        slope_effect: stance.map(|s| s.lie.slope_effect),
-        events,
-        rest: world.ball.pos,
-        surface: world.surface(),
-        strokes: world.strokes,
-        phase: world.phase,
-    }
+    Ok(start.report(app.world(), events))
 }
 
 fn parse_shots(args: &Args) -> Result<Vec<Command>, String> {
@@ -395,23 +433,26 @@ fn parse_size(flag: &str, value: &str) -> Result<(usize, usize), String> {
     }
 }
 
-fn new_scene(args: &Args) -> Result<(Scene, Display), String> {
-    let mut scene = Scene::new();
-    let display = if let Some(size) = args.get("screen-size") {
+/// Apply the screen and presentation flags shared by every staged frame:
+/// --size or --screen-size (with --zoom and --dpi), --touch, --muted, --hud.
+fn configure(app: &mut App, args: &Args) -> Result<(), String> {
+    if let Some(size) = args.get("screen-size") {
         if args.get("size").is_some() {
             return Err("use either --screen-size or --size".into());
         }
         let (w, h) = parse_size("screen-size", size)?;
-        let zoom = match args.get("zoom") {
-            Some("min") => i32::MIN,
-            Some("max") => i32::MAX,
-            _ => args.num("zoom", 0)?,
-        };
         let dpi = match args.get("dpi") {
             Some(_) => Some(args.num::<f32>("dpi", 1.0)?),
             None => None,
         };
-        Display::for_screen(w, h, zoom, dpi)
+        app.set_viewport(Viewport::screen(w, h, dpi));
+        let zoom = match args.get("zoom") {
+            None => None,
+            Some("min") => Some(i32::MIN),
+            Some("max") => Some(i32::MAX),
+            Some(_) => Some(args.num("zoom", 0)?),
+        };
+        app.stage_zoom(zoom);
     } else {
         if args.get("zoom").is_some() {
             return Err("--zoom requires --screen-size".into());
@@ -420,104 +461,32 @@ fn new_scene(args: &Args) -> Result<(Scene, Display), String> {
             Some(size) => parse_size("size", size)?,
             None => (golf_view::W, golf_view::H),
         };
-        Display::native(w, h)
-    };
-    scene.set_display(&display);
-    Ok((scene, display))
+        app.set_viewport(Viewport::native(w, h));
+    }
+    app.stage_touch(args.get("touch").is_some_and(|v| v != "false"));
+    app.set_muted(args.get("muted") == Some("true"));
+    app.stage_hud(args.get("hud") != Some("false"));
+    Ok(())
 }
 
 fn output_scale(args: &Args) -> Result<usize, String> {
     args.num("scale", if args.get("screen-size").is_some() { 1 } else { 2 })
 }
 
-fn ui_for(world: &World, args: &Args, club: Option<&str>) -> Ui {
-    let mut ui = Ui::idle(world);
-    ui.hud = args.get("hud") != Some("false");
-    ui.muted = args.get("muted") == Some("true");
-    ui.help = ui.hud && world.strokes == 0 && world.surface() == Surface::Tee;
-    ui.touch = args.get("touch").is_some_and(|v| v != "false");
-    if let Some(c) = club.and_then(|id| world.club(id)) {
-        ui.club = c.name.clone();
-        ui.putter = c.launch_deg == 0.0;
-    }
-    ui
-}
-
-fn set_preview(world: &World, ui: &mut Ui, swing: Swing, automatic: bool) {
-    ui.auto_club = automatic;
-    let club = world.club(&swing.club);
-    ui.putter = club.is_some_and(|c| c.launch_deg == 0.0);
-    ui.club = club.map(|club| club.name.clone()).unwrap_or_default();
-    ui.shot_type = club.map_or(ShotType::Normal, |c| swing.shot_type.for_loft(c.launch_deg));
-    ui.aim_deg = swing.aim_deg;
-    ui.target_power = swing.power;
-    ui.spin = swing.spin;
-    let pure = Swing { accuracy: 0.0, ..swing };
-    let sim = world.simulate(&pure);
-    ui.landing = sim.aim_point();
-    ui.tree_contact = sim.tree_contact();
-    ui.dispersion = ui.landing.and_then(|at| dispersion(world, &pure, at));
-    ui.preview = golf_view::preview_path(world, ui.putter, sim.path);
-}
-
-fn aim_preview<'a>(world: &'a World, args: &Args, ui: &mut Ui) -> Result<Option<&'a str>, String> {
-    let spec = args.get("preview").map(serde_json::from_str::<ShotSpec>)
-        .transpose().map_err(|e| format!("--preview: {e}"))?;
-    let target = spec.as_ref().map_or_else(|| Target::cup(world), |s| s.target(world));
-    let spin = spec.as_ref().map_or(Spin::NONE, |s| s.spin);
-    let shot_type = spec.as_ref().map_or(ShotType::Normal, |s| s.shot_type);
-    let suggested = (world.phase == Phase::Aiming).then(|| auto_club(world, target, spin, shot_type))
-        .flatten().map(|index| world.clubs[index].id.as_str());
-    if let Some(spec) = &spec {
-        let swing = spec.resolve(world);
-        set_preview(world, ui, swing, spec.club.is_none());
-    } else if let Some(club) = suggested {
-        let power = world.power_for(club, target.aim_deg, target.distance, spin, shot_type);
-        let swing = Swing { club: club.into(), aim_deg: target.aim_deg, power, accuracy: 0.0, spin, shot_type };
-        set_preview(world, ui, swing, true);
-    }
-    Ok(suggested)
-}
-
-fn render_frame(scene: &mut Scene, display: &Display, world: &World, ui: &Ui, sample_step: usize) -> Canvas {
-    let mut course = Canvas::new(display.world.w, display.world.h, golf_view::palette::SKY[0]);
-    scene.render_world(world, ui, &mut course);
-    scene.render_ui(world, ui, display.ui);
-    display.composite_sampled(&course, scene.ui_canvas(), sample_step)
-}
-
-fn putting_display(display: Display, args: &Args, world: &World) -> Display {
-    if args.get("zoom").is_some() {
-        return display;
-    }
-    if args.get("screen-size").is_some() {
-        let zoom = golf_view::Rig::putting_zoom(world, &display);
-        let dpi = args.get("dpi").and_then(|s| s.parse().ok());
-        Display::for_screen(display.w, display.h, zoom, dpi)
-    } else {
-        // Stage the zoom on a virtual 2× screen and pin the HUD to the
-        // requested native viewport. The final PNG keeps that viewport size.
-        let (w, h) = (display.w * 2, display.h * 2);
-        let mut base = Display::new(w, h, 2 - golf_view::native_size(w as f32, h as f32).2 as i32);
-        base.ui = golf_view::display::Layer { w: display.w, h: display.h, scale: 2, x: 0, y: 0 };
-        let mut zoomed = Display::new(w, h, golf_view::Rig::putting_zoom(world, &base));
-        zoomed.ui = base.ui;
-        zoomed
-    }
-}
-
-fn configure_run_view(scene: &mut Scene, base: Display, args: &Args, world: &World, ui: &Ui) -> Display {
-    let putting = golf_view::Rig::putting_framing(world, ui.putter);
-    let display = if putting { putting_display(base, args, world) } else { base };
-    let changed = scene.viewport() != (display.world.w, display.world.h);
-    scene.set_display(&display);
-    scene.rig.set_putting(world, putting, changed);
-    display
-}
-
-fn render_run_frame(scene: &mut Scene, base: Display, args: &Args, world: &World, ui: &Ui) -> Canvas {
-    let display = configure_run_view(scene, base, args, world, ui);
-    render_frame(scene, &display, world, ui, display.w / base.w)
+/// `--preview SHOT`: set up the shot as the player would, previewing its power.
+fn stage_preview(app: &mut App, args: &Args) -> Result<(), String> {
+    let Some(spec) = args.get("preview") else { return Ok(()) };
+    let spec: ShotSpec = serde_json::from_str(spec).map_err(|e| format!("--preview: {e}"))?;
+    let target = spec.target(app.world());
+    app.stage_shot(&StagedShot {
+        club: spec.club.clone(),
+        aim_deg: target.aim_deg,
+        distance: Some(target.distance),
+        power: Some(spec.power),
+        spin: spec.spin,
+        shot_type: spec.shot_type,
+    })
+    .map_err(|e| format!("--preview: {e}"))
 }
 
 fn write_frame_png(args: &Args, path: &Path, frame: Canvas) -> Result<(), String> {
@@ -577,7 +546,6 @@ struct Recorder {
     sheet: Option<Vec<Canvas>>,
     every: u64,
     scale: usize,
-    display: Display,
     n: u32,
     failure: Option<String>,
 }
@@ -586,9 +554,9 @@ impl Recorder {
     fn active(&self) -> bool {
         self.dir.is_some() || self.sheet.is_some()
     }
-    fn capture(&mut self, scene: &mut Scene, args: &Args, world: &World, ui: &Ui) {
+    fn capture(&mut self, app: &mut App) {
         self.n += 1;
-        let frame = render_run_frame(scene, self.display, args, world, ui);
+        let frame = app.frame();
         if let Some(dir) = &self.dir {
             let scaled = (self.scale > 1).then(|| frame.upscaled(self.scale));
             let path = dir.join(format!("{:04}.png", self.n));
@@ -673,19 +641,25 @@ fn record_cues(timeline: &mut Option<Vec<serde_json::Value>>, tick: u64, events:
     }
 }
 
-fn stage_ball(world: &mut World, args: &Args) -> Result<(), String> {
+fn stage_ball(app: &mut App, args: &Args) -> Result<(), String> {
     if let Some(position) = args.get("ball") {
         let (x, y) = position.split_once(',')
             .and_then(|(x, y)| Some((x.trim().parse::<f32>().ok()?, y.trim().parse::<f32>().ok()?)))
             .filter(|(x, y)| x.is_finite() && y.is_finite())
             .ok_or("--ball: expected finite world coordinates x,y")?;
-        if world.hole.surface_at(x, y).params().hazard {
-            return Err("--ball: choose a playable position inside the hole".into());
-        }
-        world.ball.pos = world.hole.on_ground(x, y);
-        world.last_rest = world.ball.pos;
+        app.stage_ball(x, y).map_err(|e| format!("--ball: {e}"))?;
     }
     Ok(())
+}
+
+/// Queue a relief or unplayable decision and run the tick that applies it.
+fn decide(app: &mut App, input: RoundInput) -> Result<Vec<Event>, String> {
+    app.submit(input);
+    let events = app.tick(DT);
+    if let Some(Event::Rejected { reason }) = events.first() {
+        return Err(reason.clone());
+    }
+    Ok(events)
 }
 
 fn cmd_run(args: &Args) -> Result<(), String> {
@@ -695,23 +669,22 @@ fn cmd_run(args: &Args) -> Result<(), String> {
             _ => round::stage(args, screen),
         };
     }
-    let (mut world, shots) = setup(args)?;
-    stage_ball(&mut world, args)?;
-    let mut pouch = run::staged_items(args, &world.clubs)?;
-    let (mut scene, display) = new_scene(args)?;
+    let (world, shots) = setup(args)?;
+    let pouch = run::staged_items(args, &world.clubs)?;
+    let mut app = App::for_hole(world, pouch);
+    configure(&mut app, args)?;
+    stage_ball(&mut app, args)?;
     let mut rec = Recorder {
         dir: args.get("frames").map(PathBuf::from),
         sheet: args.get("contact").map(|_| Vec::new()),
         every: args.num("every", 4)?.max(1),
         scale: output_scale(args)?,
-        display,
         n: 0,
         failure: None,
     };
     let mut trace = String::new();
     let tracing = args.get("trace").is_some();
     let mut sfx = (args.get("sfx") == Some("true")).then(Vec::new);
-    let mut club: Option<String> = None;
 
     if let Some(dir) = &rec.dir {
         let _ = std::fs::remove_dir_all(dir);
@@ -722,75 +695,73 @@ fn cmd_run(args: &Args) -> Result<(), String> {
         && shots.iter().all(|command| matches!(command, Command::Swing(_)));
     let mut relief = Vec::new();
     let mut items_used = Vec::new();
+    let mut on_tick = |app: &mut App, ev: &[Event]| {
+        let w = app.world();
+        record_cues(&mut sfx, w.tick, ev);
+        if tracing {
+            trace.push_str(&serde_json::to_string(&w.snapshot()).expect("serializable"));
+            trace.push('\n');
+        }
+        if rec.active() && (w.phase != Phase::Moving || w.tick.is_multiple_of(rec.every)) {
+            rec.capture(app);
+        }
+    };
     for (i, command) in shots.iter().enumerate() {
-        if world.phase == Phase::Holed {
+        if app.world().phase == Phase::Holed {
             skipped += 1;
             continue;
         }
-        let replay_events = if matches!(command, Command::Swing(_)) && world.phase == Phase::Relief {
+        if matches!(command, Command::Swing(_)) && app.world().phase == Phase::Relief {
             if !implicit_replay {
                 return Err(format!("entry {}: choose relief before swinging", i + 1));
             }
-            world.take_relief(ReliefChoice::Replay)
-        } else {
-            Vec::new()
-        };
-        let mut on_tick = |w: &World, ev: &[Event], club: Option<&str>, aim_deg, automatic, pouch: &[golf_sim::content::Upgrade]| {
-            scene.on_step(w, ev);
-            record_cues(&mut sfx, w.tick, ev);
-            if tracing {
-                trace.push_str(&serde_json::to_string(&w.snapshot()).expect("serializable"));
-                trace.push('\n');
-            }
-            if rec.active() && (w.phase != Phase::Moving || w.tick.is_multiple_of(rec.every)) {
-                let mut ui = ui_for(w, args, club);
-                ui.aim_deg = aim_deg;
-                ui.auto_club = automatic;
-                run::pouch_ui(&mut ui, w, pouch.iter(), args);
-                rec.capture(&mut scene, args, w, &ui);
-            }
-        };
-        if !replay_events.is_empty() {
-            on_tick(&world, &replay_events, club.as_deref(), world.aim_to_cup_deg(), false, &pouch);
-            collect_relief(&replay_events, &mut relief);
+            let events = decide(&mut app, RoundInput::Relief(ReliefChoice::Replay))
+                .map_err(|e| format!("entry {}: {e}", i + 1))?;
+            on_tick(&mut app, &events);
+            collect_relief(&events, &mut relief);
         }
         match command {
             Command::Swing(spec) => {
-                let swing = spec.resolve(&world);
-                let automatic = spec.club.is_none();
-                let aim_deg = swing.aim_deg;
-                club = Some(swing.club.clone());
-                let report = play(&mut world, swing, automatic, &mut |w, events| {
-                    on_tick(w, events, club.as_deref(), aim_deg, automatic, &pouch);
-                });
+                let swing = spec.resolve(app.world());
+                let report = play_app(&mut app, swing, spec.club.is_none(), &mut on_tick)
+                    .map_err(|e| format!("entry {}: {e}", i + 1))?;
                 collect_relief(&report.events, &mut relief);
                 reports.push(report);
             }
             Command::Action(action) => {
-                if let ScriptAction::UseItem { slot } = *action
-                    && let Some(card) = pouch.get(slot)
-                {
-                    items_used.push(serde_json::json!({ "slot": slot, "id": card.id }));
+                let events = match *action {
+                    ScriptAction::DeclareUnplayable => decide(&mut app, RoundInput::DeclareUnplayable),
+                    ScriptAction::Relief(choice) => decide(&mut app, RoundInput::Relief(choice)),
+                    ScriptAction::UseItem { slot } => {
+                        let id = match &app.play() {
+                            Play::Hole { pouch, .. } => pouch.get(slot).map(|card| card.id.clone()),
+                            _ => None,
+                        };
+                        app.use_item(slot)
+                            .map_err(|e| if id.is_none() { format!("{e} (use --items to stage the pouch)") } else { e })
+                            .map(|_| {
+                                items_used.push(serde_json::json!({ "slot": slot, "id": id }));
+                                Vec::new()
+                            })
+                    }
                 }
-                let events = action.apply(&mut world, &mut pouch).map_err(|e| format!("entry {}: {e}", i + 1))?;
-                on_tick(&world, &events, club.as_deref(), world.aim_to_cup_deg(), false, &pouch);
+                .map_err(|e| format!("entry {}: {e}", i + 1))?;
+                on_tick(&mut app, &events);
                 collect_relief(&events, &mut relief);
             }
         }
     }
-    if args.get("screen") == Some("relief") && world.phase != Phase::Relief {
+    if args.get("screen") == Some("relief") && app.world().phase != Phase::Relief {
         return Err("--screen relief: finish the script in water or declare unplayable".into());
     }
     // Keep time running so effects (splashes, sparkles) play out on camera.
     let settle: u64 = args.num("settle", 0)?;
     for _ in 0..settle {
-        let ev = world.step(None);
-        scene.on_step(&world, &ev);
-        record_cues(&mut sfx, world.tick, &ev);
-        if rec.active() && world.tick % rec.every == 0 {
-            let mut ui = ui_for(&world, args, club.as_deref());
-            run::pouch_ui(&mut ui, &world, pouch.iter(), args);
-            rec.capture(&mut scene, args, &world, &ui);
+        let ev = app.tick(DT);
+        let tick = app.world().tick;
+        record_cues(&mut sfx, tick, &ev);
+        if rec.active() && tick % rec.every == 0 {
+            rec.capture(&mut app);
         }
     }
     if let Some(e) = rec.failure.take() {
@@ -802,24 +773,36 @@ fn cmd_run(args: &Args) -> Result<(), String> {
     if let Some(f) = args.get("trace") {
         std::fs::write(f, trace).map_err(|e| format!("{f}: {e}"))?;
     }
-    let mut ui = ui_for(&world, args, club.as_deref());
-    let suggested = aim_preview(&world, args, &mut ui)?;
-    run::pouch_ui(&mut ui, &world, pouch.iter(), args);
-    ui.relief_distance = args.num("relief-distance", ui.relief_distance)?;
-    if !ui.relief_distance.is_finite() || ui.relief_distance < 0.0 {
-        return Err("--relief-distance must be finite and nonnegative".into());
+    let world = app.world();
+    let spec = args.get("preview").and_then(|s| serde_json::from_str::<ShotSpec>(s).ok());
+    let target = spec.as_ref().map_or_else(|| Target::cup(world), |s| s.target(world));
+    let (spin, shot_type) = spec.as_ref().map_or((Spin::NONE, ShotType::Normal), |s| (s.spin, s.shot_type));
+    let suggested = (world.phase == Phase::Aiming)
+        .then(|| auto_club(world, target, spin, shot_type))
+        .flatten()
+        .map(|index| world.clubs[index].id.clone());
+    stage_preview(&mut app, args)?;
+    if let Some(d) = args.get("relief-distance") {
+        let d: f32 = d.parse().map_err(|_| format!("--relief-distance: '{d}' is not a number"))?;
+        if !d.is_finite() || d < 0.0 {
+            return Err("--relief-distance must be finite and nonnegative".into());
+        }
+        app.stage_relief_distance(d);
+    }
+    app.stage_pouch_focus(args.get("pouch-focus").and_then(|i| i.parse().ok()));
+    if let Some(t) = args.get("toast") {
+        app.stage_toast(t);
+    }
+    if let Some(m) = args.get("meter") {
+        stage_meter(&mut app, m)?;
     }
     if let Some(f) = args.get("png") {
-        if let Some(t) = args.get("toast") {
-            ui.toast = Some(t.to_string());
-        }
-        if let Some(m) = args.get("meter") {
-            let loft = world.clubs.iter().find(|c| c.name == ui.club).map(|c| c.launch_deg);
-            ui.meter = Some(parse_meter(m, &world, loft, ui.aim_deg, ui.shot_type)?);
-        }
-        let frame = render_run_frame(&mut scene, display, args, &world, &ui);
+        let frame = app.frame();
         write_frame_png(args, Path::new(f), frame)?;
     }
+    app.prepare();
+    let dispersion = app.ui().dispersion;
+    let world = app.world();
 
     #[derive(Serialize)]
     struct Out<'a> {
@@ -827,7 +810,7 @@ fn cmd_run(args: &Args) -> Result<(), String> {
         green_speed: f32,
         seed: u64,
         wind: V3,
-        auto_club: Option<&'a str>,
+        auto_club: Option<String>,
         dispersion: Option<Dispersion>,
         shots: Vec<ShotReport>,
         relief: Vec<ReliefTaken>,
@@ -844,7 +827,7 @@ fn cmd_run(args: &Args) -> Result<(), String> {
         seed: world.seed,
         wind: world.shot_wind(),
         auto_club: suggested,
-        dispersion: ui.dispersion,
+        dispersion,
         shots: reports,
         relief,
         items_used,
@@ -873,7 +856,7 @@ fn cmd_best(args: &Args) -> Result<(), String> {
                     world.take_relief(ReliefChoice::Replay);
                 }
                 let swing = s.resolve(&world);
-                play(&mut world, swing, s.club.is_none(), &mut |_, _| {});
+                play(&mut world, swing, s.club.is_none());
             }
             Command::Action(action) => {
                 action.apply(&mut world, &mut pouch)?;
@@ -900,39 +883,26 @@ fn cmd_best(args: &Args) -> Result<(), String> {
 
 /// Frame-cost budget check: render N frames of the idle hole with the aim preview.
 fn cmd_bench(args: &Args) -> Result<(), String> {
-    let (mut world, _) = setup(args)?;
-    stage_ball(&mut world, args)?;
+    let (world, _) = setup(args)?;
     let n: u32 = args.num("frames", 300)?;
-    let (mut scene, display) = new_scene(args)?;
-    let mut ui = ui_for(&world, args, None);
-    let (vw, vh) = scene.viewport();
-    let mut canvas = Canvas::new(vw, vh, golf_view::palette::INK);
+    let mut app = App::for_hole(world, Vec::new());
+    configure(&mut app, args)?;
+    stage_ball(&mut app, args)?;
     let t0 = std::time::Instant::now();
-    scene.prepare_terrain(&world.hole);
+    let hole = app.world().hole.clone();
+    app.scene_mut().prepare_terrain(&hole);
     let terrain = t0.elapsed();
-    scene.render_world(&world, &ui, &mut canvas);
-    scene.render_ui(&world, &ui, display.ui);
-    let first = t0.elapsed();
-    let mut w = world.clone();
-    // The game caches the preview until aim/club/power change, so an idle
+    // The app caches the preview until aim/club/power change, so an idle
     // frame simulates nothing; time the simulation separately.
     let t_sim = std::time::Instant::now();
-    let target = Target::cup(&w);
-    if let Some(index) = auto_club(&w, target, Spin::NONE, ShotType::Normal) {
-        let club = w.clubs[index].id.clone();
-        let power = w.power_for(&club, target.aim_deg, target.distance, Spin::NONE, ShotType::Normal);
-        let swing = Swing { club, aim_deg: target.aim_deg, power, accuracy: 0.0, spin: Spin::NONE, shot_type: ShotType::Normal };
-        set_preview(&w, &mut ui, swing, true);
-    }
+    app.prepare();
     let sim_ms = t_sim.elapsed().as_secs_f64() * 1000.0;
-    let display = configure_run_view(&mut scene, display, args, &w, &ui);
-    let mut canvas = Canvas::new(display.world.w, display.world.h, golf_view::palette::INK);
+    app.render();
+    let first = t0.elapsed();
     let t1 = std::time::Instant::now();
     for _ in 0..n {
-        let ev = w.step(None);
-        scene.on_step(&w, &ev);
-        scene.render_world(&w, &ui, &mut canvas);
-        scene.render_ui(&w, &ui, display.ui);
+        app.tick(DT);
+        app.render();
     }
     let per = t1.elapsed().as_secs_f64() * 1000.0 / n as f64;
     print_json(&serde_json::json!({
@@ -963,6 +933,7 @@ fn main() -> ExitCode {
         "validate" => cmd_validate(&args),
         "run" => cmd_run(&args),
         "round" => round::replay(&args),
+        "play" => play::cmd_play(&args),
         "runsim" => run::simulate(&args),
         "best" => cmd_best(&args),
         "autoplay" => autoplay::run(&args),

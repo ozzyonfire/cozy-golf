@@ -1,30 +1,16 @@
 use std::path::{Path, PathBuf};
 
+use golf_app::{App, Bests, Content, Play, ScoreStage};
 use golf_sim::{Event, HoleScore, Phase, Round, RoundInput, RoundReplay, RoundTotal, World};
-use golf_view::round::{Screen, Ui};
-use golf_view::{Canvas, Scene, display::Display};
+use golf_view::round::Screen;
 
-use super::{
-    Args, load_clubs, load_hole, new_scene, print_json, read, render_frame, ui_for, write_frame_png,
-};
+use super::{Args, DT, configure, load_clubs, load_hole, print_json, read, write_frame_png};
 
-fn write_frame(
-    args: &Args,
-    scene: &mut Scene,
-    display: &Display,
-    world: &World,
-    screen: Option<Ui<'_>>,
-) -> Result<(), String> {
+fn write_frame(args: &Args, app: &mut App) -> Result<(), String> {
     let Some(path) = args.get("png") else {
         return Ok(());
     };
-    let frame = if let Some(ui) = screen {
-        let mut course = Canvas::new(display.world.w, display.world.h, golf_view::palette::SKY[0]);
-        scene.render_round(world, ui, &mut course, display.ui);
-        display.composite(&course, scene.ui_canvas())
-    } else {
-        render_frame(scene, display, world, &ui_for(world, args, None), 1)
-    };
+    let frame = app.frame();
     write_frame_png(args, Path::new(path), frame)
 }
 
@@ -48,55 +34,47 @@ pub fn replay(args: &Args) -> Result<(), String> {
     let holes = replay
         .holes
         .iter()
-        .map(|p| load_hole(p))
+        .map(|p| load_hole(p).map(|h| (p.clone(), h)))
         .collect::<Result<Vec<_>, _>>()?;
-    let mut round = Round::new(holes, load_clubs(args)?, replay.seed)?
+    let clubs = load_clubs(args)?;
+    let round = Round::new(holes.iter().map(|(_, h)| h.clone()).collect(), clubs.clone(), replay.seed)?
         .with_legacy_penalties(replay.version == RoundReplay::LEGACY_VERSION);
+    let content = Content { holes, clubs, run: None };
+    let mut app = App::with_play(content, Play::Round(round));
+    configure(&mut app, args)?;
     let mut relief = Vec::new();
-    let (mut scene, display) = new_scene(args)?;
 
     for (i, input) in replay.inputs.into_iter().enumerate() {
-        let advance = input == RoundInput::Advance;
-        let events = round.step(Some(input));
+        let hole = app.round().map_or(0, Round::index) + 1;
+        let rejected = |reason: &str| format!("{path}: input {} (hole {hole}): {reason}", i + 1);
+        if input == RoundInput::Advance {
+            if !app.advance_hole() {
+                return Err(rejected("no next hole available"));
+            }
+            app.close_menus();
+            continue;
+        }
+        app.close_menus();
+        app.submit(input);
+        let events = app.tick(DT);
         if let Some(Event::Rejected { reason }) = events.first() {
-            return Err(format!(
-                "{path}: input {} (hole {}): {reason}",
-                i + 1,
-                round.index() + 1
-            ));
+            return Err(rejected(reason));
         }
         relief.extend(events.iter().filter_map(relief_event));
-        if advance {
-            scene.reset();
-        } else {
-            scene.on_step(round.world(), &events);
-            while round.world().phase == Phase::Moving {
-                let events = round.step(None);
-                relief.extend(events.iter().filter_map(relief_event));
-                scene.on_step(round.world(), &events);
-            }
+        while app.world().phase == Phase::Moving {
+            let events = app.tick(DT);
+            relief.extend(events.iter().filter_map(relief_event));
         }
     }
 
+    let round = app.round().expect("a round replay plays a round");
     let screen = match (round.is_complete(), round.world().phase) {
         (true, _) => Some(Screen::Summary),
         (_, Phase::Holed) => Some(Screen::Scorecard),
         _ => None,
     };
     let total = round.total();
-    let best_holes: Vec<_> = round.scores().iter().map(|s| s.strokes).collect();
-    let ui = screen.map(|screen| Ui {
-        screen,
-        index: round.index(),
-        scores: round.scores().into(),
-        total,
-        best_round: round.is_complete().then_some(total.strokes),
-        best_holes: best_holes.as_slice().into(),
-        page: 0,
-        muted: args.get("muted") == Some("true"),
-    });
-    write_frame(args, &mut scene, &display, round.world(), ui)?;
-    print_json(&serde_json::json!({
+    let summary = serde_json::json!({
         "seed": replay.seed,
         "hole": round.index() + 1,
         "complete": round.is_complete(),
@@ -105,7 +83,18 @@ pub fn replay(args: &Args) -> Result<(), String> {
         "vs_par": total.vs_par(),
         "last": round.world().snapshot(),
         "relief": relief,
-    }));
+    });
+    let bests = Bests {
+        holes: round.scores().iter().map(|s| s.strokes).collect(),
+        round: round.is_complete().then_some(total.strokes),
+    };
+    app.set_bests(bests);
+    match screen {
+        Some(screen) => app.show(screen),
+        None => app.close_menus(),
+    }
+    write_frame(args, &mut app)?;
+    print_json(&summary);
     Ok(())
 }
 
@@ -179,18 +168,17 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
         world.ball.pos = world.hole.cup;
         world.strokes = scores[index].strokes.unwrap_or(world.hole.par);
     }
-    let ui = Ui {
-        screen,
+    let mut app = App::for_hole(world, Vec::new());
+    configure(&mut app, args)?;
+    app.stage_scores(ScoreStage {
         index,
-        scores: scores.as_slice().into(),
-        total,
-        best_holes: best_holes.as_slice().into(),
-        page: args.num("page", 0)?,
-        muted: args.get("muted") == Some("true"),
+        scores: scores.clone(),
+        best_holes,
         best_round: (screen == Screen::Summary).then(|| total.strokes.saturating_sub(1)),
-    };
-    let (mut scene, display) = new_scene(args)?;
-    write_frame(args, &mut scene, &display, &world, Some(ui))?;
+    });
+    app.show(screen);
+    app.stage_page(args.num("page", 0)?);
+    write_frame(args, &mut app)?;
     print_json(
         &serde_json::json!({ "screen": name, "scores": scores, "total": total, "vs_par": total.vs_par() }),
     );
