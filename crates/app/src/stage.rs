@@ -5,7 +5,7 @@
 use golf_sim::aim::{ClubSelection, Target};
 use golf_sim::content::Upgrade;
 use golf_sim::meter::{Meter, Stage as MeterStage};
-use golf_sim::{HoleScore, RoundInput, ShotType, Spin, Swing};
+use golf_sim::{HoleScore, RoundInput, ShotType, Spin, Swing, V3};
 
 use crate::{App, Play, TOAST_SECS};
 
@@ -19,11 +19,12 @@ pub(crate) struct Stage {
     pub scores: Option<ScoreStage>,
     /// A fixed course zoom, also used on the green.
     pub zoom: Option<i32>,
+    pub wind: Option<V3>,
 }
 
 impl Default for Stage {
     fn default() -> Self {
-        Stage { hud: true, power: None, pouch: None, scores: None, zoom: None }
+        Stage { hud: true, power: None, pouch: None, scores: None, zoom: None, wind: None }
     }
 }
 
@@ -50,6 +51,22 @@ pub struct StagedShot {
 }
 
 impl App {
+    pub fn stage_wind(&mut self, wind: V3) {
+        self.stage.wind = Some(wind);
+        self.apply_wind_override();
+        self.reset_target();
+    }
+
+    pub(crate) fn apply_wind_override(&mut self) {
+        if let Some(wind) = self.stage.wind {
+            match &mut self.play {
+                Play::Hole { world, .. } => world.wind = wind,
+                Play::Round(round) => round.set_wind(wind),
+                Play::Run(run) => run.set_wind(wind),
+            }
+        }
+    }
+
     pub fn stage_hud(&mut self, visible: bool) {
         self.stage.hud = visible;
     }

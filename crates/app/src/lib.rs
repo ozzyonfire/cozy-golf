@@ -517,6 +517,7 @@ impl App {
     fn reset_hole(&mut self) {
         self.scene.reset();
         self.toast = None;
+        self.apply_wind_override();
         self.reset_target();
         self.meter = None;
         self.gesture = Gesture::Idle;

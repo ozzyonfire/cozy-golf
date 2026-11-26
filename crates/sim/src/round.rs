@@ -104,6 +104,11 @@ impl Round {
         &self.world
     }
 
+    /// Override the current hole's generated or authored wind.
+    pub fn set_wind(&mut self, wind: crate::math::V3) {
+        self.world.wind = wind;
+    }
+
     pub(crate) fn use_item(&mut self, effect: crate::content::ItemEffect) -> Result<(), &'static str> {
         self.world.use_item(effect)
     }

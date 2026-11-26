@@ -231,6 +231,9 @@ impl Run {
     pub fn world(&self) -> &World {
         self.round.world()
     }
+    pub fn set_wind(&mut self, wind: crate::math::V3) {
+        self.round.set_wind(wind);
+    }
     pub fn index(&self) -> usize {
         self.round.index()
     }

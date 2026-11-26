@@ -41,6 +41,7 @@ commands:
       (--crop x,y,w,h zooms ×3 on a native-pixel region; also applies to --png), --trace writes one JSON snapshot per tick.
       --sfx includes a timeline of shot audio cues at their sim ticks.
       --ball x,y starts the ball at a playable world position for staging a lie.
+      --wind x,y overrides the authored or seeded wind (also works with play).
       Final-frame staging: --preview SHOT (aim arc, ring, dispersion, meter notch, spin), --toast TEXT,
       --meter '{\"cursor\":0.6}' or '{\"cursor\":0.05,\"power\":0.7}' (swing meter),
       --hud false, --muted true, --touch true (touch hints). --size WxH sets the native
@@ -436,6 +437,10 @@ fn parse_size(flag: &str, value: &str) -> Result<(usize, usize), String> {
 /// Apply the screen and presentation flags shared by every staged frame:
 /// --size or --screen-size (with --zoom and --dpi), --touch, --muted, --hud.
 fn configure(app: &mut App, args: &Args) -> Result<(), String> {
+    if let Some(wind) = args.get("wind") {
+        let (x, y) = parse_pair(wind).ok_or("--wind: expected finite components x,y")?;
+        app.stage_wind(V3::new(x, y, 0.0));
+    }
     if let Some(size) = args.get("screen-size") {
         if args.get("size").is_some() {
             return Err("use either --screen-size or --size".into());
@@ -643,13 +648,17 @@ fn record_cues(timeline: &mut Option<Vec<serde_json::Value>>, tick: u64, events:
 
 fn stage_ball(app: &mut App, args: &Args) -> Result<(), String> {
     if let Some(position) = args.get("ball") {
-        let (x, y) = position.split_once(',')
-            .and_then(|(x, y)| Some((x.trim().parse::<f32>().ok()?, y.trim().parse::<f32>().ok()?)))
-            .filter(|(x, y)| x.is_finite() && y.is_finite())
+        let (x, y) = parse_pair(position)
             .ok_or("--ball: expected finite world coordinates x,y")?;
         app.stage_ball(x, y).map_err(|e| format!("--ball: {e}"))?;
     }
     Ok(())
+}
+
+fn parse_pair(value: &str) -> Option<(f32, f32)> {
+    let (x, y) = value.split_once(',')?;
+    let (x, y) = (x.trim().parse::<f32>().ok()?, y.trim().parse::<f32>().ok()?);
+    (x.is_finite() && y.is_finite()).then_some((x, y))
 }
 
 /// Queue a relief or unplayable decision and run the tick that applies it.
