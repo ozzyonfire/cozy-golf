@@ -8,7 +8,8 @@ use crate::hud::{Rect, panel};
 use crate::palette::{CREAM, CREAM_DARK, GRASS, INK, RED, SAND, SHADOW, WHITE};
 use crate::{Canvas, Rgba, font, yards};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Screen {
     Title,
     Intro,

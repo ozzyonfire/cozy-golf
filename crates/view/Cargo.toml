@@ -6,3 +6,4 @@ description = "World -> draw commands -> pixels. Pure software rendering at nati
 
 [dependencies]
 golf-sim.workspace = true
+serde.workspace = true

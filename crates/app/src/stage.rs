@@ -29,7 +29,7 @@ impl Default for Stage {
 }
 
 /// Sample scores for the round menus.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ScoreStage {
     pub index: usize,
     pub scores: Vec<HoleScore>,
@@ -52,9 +52,13 @@ pub struct StagedShot {
 
 impl App {
     pub fn stage_wind(&mut self, wind: V3) {
+        self.override_wind(wind);
+        self.reset_target();
+    }
+
+    pub fn override_wind(&mut self, wind: V3) {
         self.stage.wind = Some(wind);
         self.apply_wind_override();
-        self.reset_target();
     }
 
     pub(crate) fn apply_wind_override(&mut self) {
@@ -86,6 +90,14 @@ impl App {
 
     pub fn stage_pouch(&mut self, cards: Option<Vec<Upgrade>>) {
         self.stage.pouch = cards;
+    }
+
+    pub fn stage_items(&mut self, cards: Vec<Upgrade>) {
+        if let Play::Hole { pouch, .. } = &mut self.play {
+            *pouch = cards;
+        } else {
+            self.stage_pouch(Some(cards));
+        }
     }
 
     pub fn stage_pouch_focus(&mut self, slot: Option<usize>) {

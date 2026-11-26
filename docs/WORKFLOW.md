@@ -77,14 +77,12 @@ as tests, for example "tap the target, the club stays the same".
 
 ### 3. No single "load this exact situation" file
 
-Situations are built from many flags, and some state can't be set at all
-(wind comes only from the hole file or the seed).
-
-**Fix:** a versioned `State` snapshot (hole or run seed, ball, strokes, wind,
-pouch, relics, club, target, spin, shot type, meter) that the driver can
-load with `--state` and write with `--dump-state`. Add a hotkey (native) and
-a debug gesture (web) that copy the current state, so a bug you find while
-playing becomes a file that reproduces it. Add `--wind x,y` meanwhile.
+**Status: done.** F6 saves the current rested position as a versioned JSON
+file in `out/` on native builds and logs it to the console on web builds.
+Touch the course with three fingers to save without a keyboard.
+`cargo drive run` and `play` accept `--state`, `--dump-state`, and
+`--wind x,y`. The snapshot carries the shot setup, relief decision, run
+progress and loadout, and the camera and effects for the matching frame.
 
 ### 4. Feel can't be measured
 
@@ -145,6 +143,6 @@ where runs end (hole, reason, acorns) so balance changes can be judged.
 | 4 | `cargo drive feel` + mechanics tuning | done (#27) |
 | 1 | Extract `golf-app` from the host | done (`golf-app`, driver stages through `App`) |
 | 2 | Scripted input and golden input tests | done (`play --script`, `crates/app/src/tests.rs`) |
-| 3 | State snapshots, `--wind`, copy-state hotkey | after 1 |
+| 3 | State snapshots, `--wind`, copy-state hotkey | done |
 | 5, 6, 7 | Golden images, CI, faster tests | small, any time |
 | 8 | Run-end reporting | with the next balance pass |

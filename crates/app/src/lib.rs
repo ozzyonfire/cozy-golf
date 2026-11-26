@@ -30,9 +30,11 @@ mod input;
 mod menus;
 pub mod script;
 mod stage;
+mod state;
 
 pub use input::{Input, Key, MOUSE};
 pub use stage::{ScoreStage, StagedShot};
+pub use state::{State, StateSource};
 
 /// The authored round's seed.
 pub const SEED: u64 = 1;
@@ -89,7 +91,7 @@ pub enum Play {
 }
 
 /// Personal bests, as the host has stored them.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Bests {
     pub holes: Vec<Option<u32>>,
     pub round: Option<u64>,
@@ -103,6 +105,7 @@ pub enum Request {
     SaveBests(Bests),
     SaveRoundReplay(RoundReplay),
     SaveRunReplay(RunReplay),
+    SaveState { path: String, state: Box<State> },
     /// A message for the developer console.
     Log(String),
 }
@@ -131,6 +134,8 @@ enum Gesture {
     /// Two fingers: zoom. `d0` is the finger distance at the last zoom step.
     /// Stays active until every finger lifts (no stray pan/tap afterwards).
     Pinch { d0: f32 },
+    /// Three fingers saved a state. Consume the remaining releases.
+    Snapshot,
     /// Dragging the landing ring: the target follows the finger.
     Aim,
     ReliefLine { offset: f32 },
@@ -142,7 +147,7 @@ enum Gesture {
 
 /// The physical screen. `native` is the driver's preset: one physical pixel
 /// per native pixel, with putting zoom staged on a virtual 2× screen.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Viewport {
     pub w: usize,
     pub h: usize,
@@ -208,6 +213,7 @@ pub struct App {
     preview: Option<Preview>,
     sounds: Vec<Cue>,
     requests: Vec<Request>,
+    state_number: u64,
     stage: stage::Stage,
 }
 
@@ -267,6 +273,7 @@ impl App {
             preview: None,
             sounds: Vec::new(),
             requests: Vec::new(),
+            state_number: 0,
             stage: stage::Stage::default(),
         };
         app.reset_hole();
@@ -276,8 +283,14 @@ impl App {
 
     /// A single hole, as the driver stages it. The pouch supplies items.
     pub fn for_hole(world: World, pouch: Vec<Upgrade>) -> App {
+        let name = world.hole.name.clone();
+        App::for_hole_at(name, world, pouch)
+    }
+
+    /// A single hole with its source path for saving snapshots.
+    pub fn for_hole_at(path: String, world: World, pouch: Vec<Upgrade>) -> App {
         let content = Content {
-            holes: vec![(world.hole.name.clone(), world.hole.clone())],
+            holes: vec![(path, world.hole.clone())],
             clubs: world.clubs.clone(),
             run: None,
         };

@@ -65,6 +65,24 @@ mod disk {
         std::fs::write(&temp, serde_json::to_vec_pretty(replay)?)?;
         std::fs::rename(temp, dir.join(format!("{name}.json")))
     }
+
+    pub fn last_state_number() -> u64 {
+        std::fs::read_dir(root().join("out")).into_iter().flatten()
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let name = entry.file_name();
+                name.to_str()?.strip_prefix("state-")?.strip_suffix(".json")?.parse().ok()
+            })
+            .max().unwrap_or(0)
+    }
+
+    pub fn save_state(path: &str, state: &golf_app::State) -> std::io::Result<()> {
+        let data = serde_json::to_vec_pretty(state)?;
+        let path = root().join(path);
+        std::fs::create_dir_all(root().join("out"))?;
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+        std::io::Write::write_all(&mut file, &data)
+    }
 }
 
 /// macroquad keys and the app keys they press.
@@ -78,7 +96,7 @@ const KEYS: &[(KeyCode, Key)] = &[
     (KeyCode::Enter, Key::Enter), (KeyCode::Escape, Key::Escape), (KeyCode::LeftShift, Key::Shift),
     (KeyCode::Equal, Key::Plus), (KeyCode::KpAdd, Key::Plus), (KeyCode::Minus, Key::Minus),
     (KeyCode::KpSubtract, Key::Minus), (KeyCode::Key1, Key::Digit1), (KeyCode::Key2, Key::Digit2),
-    (KeyCode::Key3, Key::Digit3),
+    (KeyCode::Key3, Key::Digit3), (KeyCode::F6, Key::F6),
 ];
 
 /// Macroquad draws in logical pixels. Layer placement is in physical pixels
@@ -267,6 +285,20 @@ impl Host {
                 }
                 #[cfg(target_arch = "wasm32")]
                 Request::SaveRoundReplay(_) | Request::SaveRunReplay(_) => {}
+                #[cfg(not(target_arch = "wasm32"))]
+                Request::SaveState { path, state } => match disk::save_state(&path, &state) {
+                    Ok(()) => eprintln!("saved {path}"),
+                    Err(e) => eprintln!("{path}: {e}"),
+                },
+                #[cfg(target_arch = "wasm32")]
+                Request::SaveState { path: _, state } => match serde_json::to_string_pretty(&state) {
+                    Ok(json) => {
+                        macroquad::logging::info!("{}", json);
+                    }
+                    Err(e) => {
+                        macroquad::logging::error!("{}", e);
+                    }
+                },
                 Request::Log(message) => eprintln!("{message}"),
             }
         }
@@ -316,6 +348,8 @@ async fn main() {
     let records = records::Records::load(&content.holes);
     let audio = audio::Audio::load().await;
     let mut app = App::new(content);
+    #[cfg(not(target_arch = "wasm32"))]
+    app.set_state_number(disk::last_state_number());
     app.set_bests(records.bests());
     app.set_muted(audio.muted());
     let mut host = Host {

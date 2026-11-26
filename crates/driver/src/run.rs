@@ -283,9 +283,17 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
     }
     let staged = staged_items(args, &run.world().clubs)?;
     let mut summary = report(&run, &picks, run.replay().seed);
-    if let Some(path) = args.get("png") {
-        let clubs = run.world().clubs.clone();
-        let content = Content { holes: Vec::new(), clubs, run: None };
+    if args.get("png").is_some() || args.get("dump-state").is_some() {
+        let content = if args.get("dump-state").is_some() {
+            let clubs = load_clubs(args)?;
+            Content {
+                holes: super::play::load_holes(args)?,
+                run: Some(load_content(args, &clubs)?),
+                clubs,
+            }
+        } else {
+            Content { holes: Vec::new(), clubs: run.world().clubs.clone(), run: None }
+        };
         let mut app = App::with_play(content, Play::Run(Box::new(run)));
         configure(&mut app, args)?;
         match screen {
@@ -298,8 +306,10 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
                 app.stage_pouch_focus(args.get("pouch-focus").and_then(|i| i.parse().ok()));
             }
         }
-        let frame = app.frame();
-        write_frame_png(args, Path::new(path), frame)?;
+        if let Some(path) = args.get("png") {
+            write_frame_png(args, Path::new(path), &mut app)?;
+        }
+        super::state::dump(&app, args)?;
         let run = app.run().expect("staged a run");
         summary["offers"] = json!(run.offers().map(|u| &u.id).collect::<Vec<_>>());
         summary["route_options"] = json!(run.routes().collect::<Vec<_>>());

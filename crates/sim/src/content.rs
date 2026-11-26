@@ -567,7 +567,7 @@ pub fn parse_clubs(file: &str, src: &str) -> Result<Vec<Club>, Vec<Diagnostic>> 
 }
 
 /// An upgrade's id also identifies its icon in the sprite sheet.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Upgrade {
     pub id: String,
@@ -576,7 +576,7 @@ pub struct Upgrade {
     pub reward: Reward,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Reward {
     Club {

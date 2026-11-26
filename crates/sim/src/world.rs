@@ -177,10 +177,29 @@ pub struct World {
     pub(crate) previous_shot: Option<ShotStart>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub(crate) struct ShotStart {
     at: V3,
     strokes: u32,
+    water_skip_used: bool,
+    mulligan_used: bool,
+}
+
+/// The physics state needed between shots. The caller supplies the hole and
+/// loadout, which are reconstructed from content.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RestState {
+    pub seed: u64,
+    ball: V3,
+    phase: Phase,
+    strokes: u32,
+    wind: V3,
+    tick: u64,
+    last_rest: V3,
+    relief: Option<Pending>,
+    legacy_penalties: bool,
+    shot_item: Option<ItemEffect>,
+    previous_shot: Option<ShotStart>,
     water_skip_used: bool,
     mulligan_used: bool,
 }
@@ -242,6 +261,47 @@ fn aim_contact(events: &[Event], cup: V3, shot_type: ShotType) -> Option<(V3, Op
 }
 
 impl World {
+    pub fn rest_state(&self) -> Result<RestState, &'static str> {
+        if self.phase == Phase::Moving {
+            return Err("wait until the ball comes to rest");
+        }
+        Ok(RestState {
+            seed: self.seed,
+            ball: self.ball.pos,
+            phase: self.phase,
+            strokes: self.strokes,
+            wind: self.wind,
+            tick: self.tick,
+            last_rest: self.last_rest,
+            relief: self.relief,
+            legacy_penalties: self.legacy_penalties,
+            shot_item: self.shot_item,
+            previous_shot: self.previous_shot,
+            water_skip_used: self.water_skip_used,
+            mulligan_used: self.mulligan_used,
+        })
+    }
+
+    pub fn restore_rest(&mut self, state: RestState) -> Result<(), &'static str> {
+        if state.phase == Phase::Moving || (state.phase == Phase::Relief) != state.relief.is_some() {
+            return Err("invalid phase or relief data for a resting ball");
+        }
+        self.seed = state.seed;
+        self.ball = Ball { pos: state.ball, vel: V3::ZERO, airborne: false };
+        self.phase = state.phase;
+        self.strokes = state.strokes;
+        self.wind = state.wind;
+        self.tick = state.tick;
+        self.last_rest = state.last_rest;
+        self.relief = state.relief;
+        self.legacy_penalties = state.legacy_penalties;
+        self.shot_item = state.shot_item;
+        self.previous_shot = state.previous_shot;
+        self.water_skip_used = state.water_skip_used;
+        self.mulligan_used = state.mulligan_used;
+        Ok(())
+    }
+
     pub fn new(hole: Hole, clubs: Vec<Club>, seed: u64) -> World {
         let wind = hole.wind.unwrap_or_else(|| {
             let mut rng = Rng::new(seed ^ hash_str(&hole.name));

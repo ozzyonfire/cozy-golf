@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use crate::content::{ClubTuning, Relic, Reward, RunContent, STARTER_CLUBS, Upgrade};
 use crate::r#gen::{self, Params};
 use crate::rng::Rng;
+use crate::round::RoundPosition;
+use crate::world::RestState;
 use crate::{
     Club, Diagnostic, Event, Hole, HoleScore, Phase, ReliefChoice, Round, RoundInput, RoundTotal,
     Swing, World,
@@ -55,7 +57,7 @@ impl RunReplay {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Modifier {
     Breezy,
@@ -101,7 +103,7 @@ impl Modifier {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoutePreview {
     pub seed: u64,
     pub name: String,
@@ -111,7 +113,7 @@ pub struct RoutePreview {
     pub bonus_acorns: u32,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoutePick {
     pub hole: usize,
     pub index: usize,
@@ -123,7 +125,7 @@ struct Route {
     hole: Hole,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RunPhase {
     Playing,
@@ -134,7 +136,7 @@ pub enum RunPhase {
     AcornsSpent,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemChange {
     pub hole: usize,
     pub id: String,
@@ -152,6 +154,7 @@ pub struct Run {
     content: RunContent,
     starters: Vec<Club>,
     acquired: Vec<usize>,
+    applied_upgrades: usize,
     pouch: Vec<usize>,
     items_gained: Vec<ItemChange>,
     items_used: Vec<ItemChange>,
@@ -162,7 +165,113 @@ pub struct Run {
     phase: RunPhase,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RunPosition {
+    seed: u64,
+    rules_version: u32,
+    round: RoundPosition,
+    offer_rng: Rng,
+    inputs: Vec<RunInput>,
+    relief_taken: Vec<(usize, crate::ReliefTaken)>,
+    acquired: Vec<String>,
+    applied_upgrades: usize,
+    pouch: Vec<String>,
+    offers: Vec<String>,
+    items_gained: Vec<ItemChange>,
+    items_used: Vec<ItemChange>,
+    route_picks: Vec<RoutePick>,
+    acorns: u32,
+    phase: RunPhase,
+}
+
 impl Run {
+    pub fn position(&self) -> RunPosition {
+        RunPosition {
+            seed: self.seed,
+            rules_version: self.version,
+            round: self.round.position(),
+            offer_rng: self.offer_rng.clone(),
+            inputs: self.input.clone(),
+            relief_taken: self.relief_taken.clone(),
+            acquired: self.acquired().map(|card| card.id.clone()).collect(),
+            applied_upgrades: self.applied_upgrades,
+            pouch: self.pouch().map(|card| card.id.clone()).collect(),
+            offers: self.offers().map(|card| card.id.clone()).collect(),
+            items_gained: self.items_gained.clone(),
+            items_used: self.items_used.clone(),
+            route_picks: self.route_picks.clone(),
+            acorns: self.acorns,
+            phase: self.phase,
+        }
+    }
+
+    pub fn from_position(
+        position: RunPosition,
+        rest: RestState,
+        clubs: &[Club],
+        content: RunContent,
+    ) -> Result<Self, String> {
+        let diagnostics = |errors: Vec<Diagnostic>| {
+            errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n")
+        };
+        let mut run = Self::with_version(position.seed, clubs, content, position.rules_version)
+            .map_err(diagnostics)?;
+        let index = position.round.index;
+        if index >= HOLES
+            || (matches!(position.phase, RunPhase::Offer | RunPhase::Route | RunPhase::Ready)
+                && index + 1 >= HOLES)
+            || position.acorns > MAX_ACORNS || position.pouch.len() > POUCH_CAPACITY
+            || position.acquired.len() > index + 1
+            || position.applied_upgrades > position.acquired.len()
+        {
+            return Err("invalid Acorn Trail position".into());
+        }
+        let cards = |ids: &[String], item: Option<bool>| {
+            ids.iter().map(|id| run.content.upgrades.iter().position(|card| {
+                card.id == *id && item.is_none_or(|item| item == matches!(card.reward, Reward::Item { .. }))
+            }).ok_or_else(|| format!("unknown or invalid upgrade '{id}'"))).collect::<Result<Vec<_>, _>>()
+        };
+        let acquired = cards(&position.acquired, Some(false))?;
+        let pouch = cards(&position.pouch, Some(true))?;
+        run.offers = cards(&position.offers, None)?;
+        run.acquired = acquired;
+        run.applied_upgrades = position.applied_upgrades;
+        run.pouch = pouch;
+        if position.phase == RunPhase::Playing && index + 1 < HOLES
+            && run.upgrade_pool().count() < 3
+        {
+            return Err("too few upgrades remain to deal the next offer".into());
+        }
+
+        for pick in &position.route_picks {
+            let played = pick.hole.checked_sub(1).filter(|&played| played <= index)
+                .ok_or("invalid route history in state")?;
+            run.hole_seeds[played] = pick.route.seed;
+        }
+        let hole = if let Some(pick) = position.route_picks.last().filter(|pick| pick.hole == index + 1) {
+            r#gen::generate_route(pick.route.seed, hole_params(index), Some(pick.route.modifier))
+                .and_then(|hole| hole.validate("generated route")).map_err(diagnostics)?
+        } else {
+            run.round.hole_at(index).clone()
+        };
+        let (clubs, tuning, relics) = run.loadout();
+        let mut world = World::new(hole, clubs, rest.seed).with_upgrades(tuning, relics);
+        world.restore_rest(rest)?;
+        run.round.restore_position(position.round, world)?;
+        if position.phase == RunPhase::Route {
+            run.routes = route_options(run.hole_seeds[index + 1], index + 1).map_err(diagnostics)?;
+        }
+        run.offer_rng = position.offer_rng;
+        run.input = position.inputs;
+        run.relief_taken = position.relief_taken;
+        run.items_gained = position.items_gained;
+        run.items_used = position.items_used;
+        run.route_picks = position.route_picks;
+        run.acorns = position.acorns;
+        run.phase = position.phase;
+        Ok(run)
+    }
+
     pub fn new(seed: u64, clubs: &[Club], content: RunContent) -> Result<Self, Vec<Diagnostic>> {
         Self::with_version(seed, clubs, content, RunReplay::VERSION)
     }
@@ -217,6 +326,7 @@ impl Run {
             input: Vec::new(),
             relief_taken: Vec::new(),
             acquired: Vec::new(),
+            applied_upgrades: 0,
             pouch: Vec::new(),
             items_gained: Vec::new(),
             items_used: Vec::new(),
@@ -460,6 +570,7 @@ impl Run {
 
     fn advance(&mut self, input: RunInput) -> Vec<Event> {
         let seed = self.hole_seeds[self.index() + 1];
+        self.applied_upgrades = self.acquired.len();
         let (clubs, tuning, relics) = self.loadout();
         let events = self
             .round
@@ -479,7 +590,7 @@ impl Run {
         let mut clubs = self.starters.clone();
         let mut tuning = Vec::new();
         let mut relics = Vec::new();
-        for upgrade in self.acquired() {
+        for upgrade in self.acquired().take(self.applied_upgrades) {
             match &upgrade.reward {
                 Reward::Club {
                     base,
@@ -512,16 +623,18 @@ impl Run {
         (clubs, tuning, relics)
     }
 
+    fn upgrade_pool(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.content.upgrades.len()).filter(|&i| {
+            let reward = &self.content.upgrades[i].reward;
+            // Older recordings drew their offers before Swallow Feather existed.
+            let newer = matches!(reward, Reward::Relic { rule: Relic::ShotShaping })
+                && self.version < RunReplay::VERSION;
+            !matches!(reward, Reward::Item { .. }) && !newer && !self.acquired.contains(&i)
+        })
+    }
+
     fn deal(&mut self) {
-        let mut pool: Vec<_> = (0..self.content.upgrades.len())
-            .filter(|&i| {
-                let reward = &self.content.upgrades[i].reward;
-                // Older recordings drew their offers before Swallow Feather existed.
-                let newer = matches!(reward, Reward::Relic { rule: Relic::ShotShaping })
-                    && self.version < RunReplay::VERSION;
-                !matches!(reward, Reward::Item { .. }) && !newer && !self.acquired.contains(&i)
-            })
-            .collect();
+        let mut pool: Vec<_> = self.upgrade_pool().collect();
         for _ in 0..3 {
             let slot = (self.offer_rng.next_u64() % pool.len() as u64) as usize;
             self.offers.push(pool.swap_remove(slot));

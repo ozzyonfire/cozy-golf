@@ -197,6 +197,7 @@ name = "golf-view"
 version = "0.1.0"
 dependencies = [
  "golf-sim",
+ "serde",
 ]
 
 [[package]]
