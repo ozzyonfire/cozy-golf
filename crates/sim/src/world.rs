@@ -128,12 +128,16 @@ impl ShotSim {
     /// Where the shot first meets the ground: touchdown for lofted shots, the
     /// stopping point for putts, the splash point for hazards, the cup if holed.
     pub fn contact(&self) -> Option<V3> {
-        self.events.iter().find_map(|e| match e {
-            Event::Bounce { at, .. } | Event::Penalty { at, .. } | Event::Rest { at, .. } | Event::Relic { at, .. } => Some(*at),
-            Event::Holed { .. } => Some(self.end.hole.cup),
-            _ => None,
-        })
+        first_contact(&self.events, self.end.hole.cup)
     }
+}
+
+fn first_contact(events: &[Event], cup: V3) -> Option<V3> {
+    events.iter().find_map(|e| match e {
+        Event::Bounce { at, .. } | Event::Penalty { at, .. } | Event::Rest { at, .. } | Event::Relic { at, .. } => Some(*at),
+        Event::Holed { .. } => Some(cup),
+        _ => None,
+    })
 }
 
 impl World {
@@ -269,10 +273,24 @@ impl World {
         ShotSim { path, events, end: w }
     }
 
+    /// Probe the same first contact as a full preview, without storing a path
+    /// or simulating the rest of a lofted shot.
+    pub(crate) fn contact(&self, swing: &Swing) -> Option<V3> {
+        let mut probe = self.clone();
+        probe.step(Some(swing));
+        while probe.phase == Phase::Moving {
+            let events = probe.step(None);
+            if let Some(contact) = first_contact(&events, probe.hole.cup) {
+                return Some(contact);
+            }
+        }
+        None
+    }
+
     /// How far (from the ball, horizontally) a shot first reaches the ground:
     /// the landing point for lofted clubs, the resting point for putts.
     pub fn reach(&self, swing: &Swing) -> f32 {
-        self.simulate(swing).contact().map_or(0.0, |p| p.dist_xy(self.ball.pos))
+        self.contact(swing).map_or(0.0, |p| p.dist_xy(self.ball.pos))
     }
 
     /// The power (0..1) whose pure strike reaches `dist`, by bisection on
@@ -522,6 +540,29 @@ mod tests {
         let gliding = fixture(row, [0.0, 0.0], vec![Relic::SandGlide]).simulate(&swing);
         assert_eq!(baseline.end.snapshot().surface, Surface::Sand);
         assert!(gliding.end.ball.pos.x > baseline.end.ball.pos.x + 0.1);
+    }
+
+    #[test]
+    fn auto_club_accounts_for_relic_effects_on_putting_reach() {
+        use crate::aim::{Target, auto_club};
+
+        let row = "FTGGGGGGGGGGGGGG";
+        let setup = |relics| {
+            let mut world = fixture(row, [0.0, 0.0], relics);
+            world.ball.pos = world.hole.on_ground(4.5, 1.5);
+            let mut bank = world.club("putter").unwrap().clone();
+            bank.id = "bank_putter".into();
+            bank.speed *= 1.2;
+            world.clubs.push(bank);
+            world
+        };
+        let ordinary = setup(vec![]);
+        let grippy = setup(vec![Relic::GreenGrip]);
+        let target = Target { aim_deg: 0.0, distance: ordinary.reach(&shot("putter", 0.90)) };
+        let pick = |world: &World| world.clubs[auto_club(world, target).unwrap()].id.clone();
+
+        assert_eq!(pick(&ordinary), "putter");
+        assert_eq!(pick(&grippy), "bank_putter");
     }
 
     #[test]

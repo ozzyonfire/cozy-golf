@@ -4,6 +4,7 @@
 //! - all randomness from `Rng` seeded by the world seed
 //! - transcendental math through `math::*` (libm) for cross-platform determinism
 
+pub mod aim;
 pub mod content;
 pub mod r#gen;
 pub mod lie;

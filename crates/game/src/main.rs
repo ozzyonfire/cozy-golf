@@ -2,6 +2,8 @@
 //! textures to show the software-rendered frame. All rules live in golf-sim and
 //! all drawing in golf-view, so what the driver screenshots is what you see.
 
+use golf_sim::aim::{ClubSelection, Dispersion, Target, dispersion};
+use golf_sim::lie::Stance;
 use golf_sim::meter::{Meter, Outcome};
 use golf_sim::{Club, DT, Event, Hole, PathPoint, Phase, Round, Swing, V3, parse_clubs};
 use golf_view::{self as view, Scene, Ui, hud, raster::Canvas, round::Screen as RoundScreen};
@@ -103,10 +105,11 @@ mod disk {
 struct Preview {
     /// Everything the preview depends on. Includes the hole and wind, so a
     /// new hole with the ball on the same spot can't reuse a stale preview.
-    key: (String, f32, f32, V3, u64, V3),
+    key: (String, Target, V3, u64, V3, Stance),
     power: f32,
     path: Vec<PathPoint>,
     landing: Option<V3>,
+    dispersion: Option<Dispersion>,
 }
 
 /// The single active pointer gesture (touch or mouse).
@@ -224,11 +227,9 @@ struct Game {
     holed_left: f32,
     records: records::Records,
     scene: Scene,
-    club_idx: usize,
-    aim_deg: f32,
-    /// Distance to the target the player picked (clamped to the club's reach
-    /// when solving for power, so switching clubs keeps the intent).
-    want_dist: f32,
+    selection: ClubSelection,
+    /// The intended target stays fixed when the club changes its reachable distance.
+    target: Target,
     meter: Option<Meter>,
     gesture: Gesture,
     touch_id: Option<u64>,
@@ -267,6 +268,7 @@ impl Game {
             audio,
             scene: Scene::new(),
             content,
+            target: Target::cup(round.world()),
             round,
             run: None,
             run_screen: None,
@@ -274,9 +276,7 @@ impl Game {
             score_page: 0,
             holed_left: 0.0,
             records,
-            club_idx: 0,
-            aim_deg: 0.0,
-            want_dist: 0.0,
+            selection: ClubSelection::default(),
             meter: None,
             gesture: Gesture::Idle,
             touch_id: None,
@@ -304,7 +304,6 @@ impl Game {
         self.scene.reset();
         self.toast = None;
         self.reset_target();
-        self.club_idx = 0;
         self.meter = None;
         self.gesture = Gesture::Idle;
         self.pending = None;
@@ -317,12 +316,20 @@ impl Game {
     /// Aim at the cup, as far as the cup (the club's reach caps it).
     fn reset_target(&mut self) {
         let world = Self::active_world(&self.round, self.run.as_ref());
-        self.aim_deg = world.aim_to_cup_deg();
-        self.want_dist = world.ball.pos.dist_xy(world.hole.cup);
+        self.target = Target::cup(world);
+        self.selection.reset(world, self.target);
+    }
+
+    fn set_target(&mut self, target: Target) {
+        if target != self.target {
+            let world = Self::active_world(&self.round, self.run.as_ref());
+            self.selection.retarget(world, target);
+            self.target = target;
+        }
     }
 
     fn club(&self) -> &Club {
-        &self.world().clubs[self.club_idx]
+        &self.world().clubs[self.selection.index()]
     }
 
     fn toast(&mut self, msg: impl Into<String>) {
@@ -364,25 +371,27 @@ impl Game {
 
         let n_clubs = self.world().clubs.len();
 
-        if self.world().phase == Phase::Aiming && self.meter.is_none() {
+        if self.world().phase == Phase::Aiming && self.meter.is_none() && self.pending.is_none() {
+            let mut target = self.target;
             let fine = if is_key_down(KeyCode::LeftShift) { 0.2 } else { 1.0 };
             if is_key_down(KeyCode::Left) || is_key_down(KeyCode::A) {
-                self.aim_deg -= AIM_DEG_PER_SEC * dt * fine;
+                target.aim_deg -= AIM_DEG_PER_SEC * dt * fine;
             }
             if is_key_down(KeyCode::Right) || is_key_down(KeyCode::D) {
-                self.aim_deg += AIM_DEG_PER_SEC * dt * fine;
+                target.aim_deg += AIM_DEG_PER_SEC * dt * fine;
             }
             if is_key_down(KeyCode::W) {
-                self.want_dist += DIST_PER_SEC * dt * fine;
+                target.distance += DIST_PER_SEC * dt * fine;
             }
             if is_key_down(KeyCode::S) {
-                self.want_dist = (self.want_dist - DIST_PER_SEC * dt * fine).max(0.5);
+                target.distance = (target.distance - DIST_PER_SEC * dt * fine).max(0.5);
             }
+            self.set_target(target);
             if is_key_pressed(KeyCode::Up) {
-                self.select_club((self.club_idx + n_clubs - 1) % n_clubs);
+                self.select_club((self.selection.index() + n_clubs - 1) % n_clubs);
             }
             if is_key_pressed(KeyCode::Down) {
-                self.select_club((self.club_idx + 1) % n_clubs);
+                self.select_club((self.selection.index() + 1) % n_clubs);
             }
         }
         if is_key_pressed(KeyCode::Space) {
@@ -443,10 +452,10 @@ impl Game {
     }
 
     fn select_club(&mut self, idx: usize) {
-        if self.club_idx != idx {
-            self.club_idx = idx;
+        if self.selection.index() != idx {
             self.audio.emit(&[], &[UiTransition::ClubChanged]);
         }
+        self.selection.override_with(idx, self.target);
     }
 
     /// SWING button / Space / any tap while the meter runs: start the meter,
@@ -457,7 +466,7 @@ impl Game {
         }
         match &mut self.meter {
             None => {
-                self.meter = Some(self.world().swing_meter(self.club(), self.aim_deg));
+                self.meter = Some(self.world().swing_meter(self.club(), self.target.aim_deg));
                 self.audio.emit(&[], &[UiTransition::MeterStarted]);
             }
             Some(m) => {
@@ -477,7 +486,7 @@ impl Game {
             Outcome::Hit { power, accuracy } => {
                 // Round so replays/shot files stay readable.
                 let r = |v: f32| (v * 1000.0).round() / 1000.0;
-                let swing = Swing { club: self.club().id.clone(), aim_deg: r(self.aim_deg), power: r(power), accuracy: r(accuracy) };
+                let swing = Swing { club: self.club().id.clone(), aim_deg: r(self.target.aim_deg), power: r(power), accuracy: r(accuracy) };
                 if accuracy == 0.0 {
                     self.toast("Pure!");
                 } else if accuracy < -0.5 {
@@ -579,7 +588,7 @@ impl Game {
 
     fn on_pointer(&mut self, ev: Ptr) {
         let lay = self.layout();
-        let aiming = self.world().phase == Phase::Aiming;
+        let aiming = self.world().phase == Phase::Aiming && self.pending.is_none();
         match ev {
             Ptr::Down(p) => {
                 let (x, y) = self.display.ui.native(p.x, p.y);
@@ -593,7 +602,7 @@ impl Game {
                     Gesture::Button
                 } else if lay.club.contains(x, y) {
                     if aiming {
-                        self.select_club((self.club_idx + 1) % self.world().clubs.len());
+                        self.select_club((self.selection.index() + 1) % self.world().clubs.len());
                     }
                     Gesture::Button
                 } else if aiming && self.near_landing(wx, wy) {
@@ -615,7 +624,7 @@ impl Game {
                     self.pan(p - last);
                     self.gesture = Gesture::Pan { last: p };
                 }
-                Gesture::Aim => {
+                Gesture::Aim if aiming && self.meter.is_none() => {
                     let (x, y) = self.display.world.native(p.x, p.y);
                     self.target_at(x, y);
                 }
@@ -643,7 +652,7 @@ impl Game {
             self.scene.rig.recenter();
         }
         self.last_tap = now;
-        if self.world().phase == Phase::Aiming {
+        if self.world().phase == Phase::Aiming && self.pending.is_none() && self.meter.is_none() {
             self.target_at(x, y);
         }
     }
@@ -653,8 +662,10 @@ impl Game {
         let target = self.scene.screen_to_ground(self.world(), x, y);
         let d = target - self.world().ball.pos;
         if d.len_xy() > 0.3 {
-            self.aim_deg = golf_sim::math::deg(golf_sim::math::atan2(d.y, d.x));
-            self.want_dist = d.len_xy();
+            self.set_target(Target {
+                aim_deg: golf_sim::math::deg(golf_sim::math::atan2(d.y, d.x)),
+                distance: d.len_xy(),
+            });
         }
     }
 
@@ -677,14 +688,7 @@ impl Game {
                 });
                 self.reset_target();
             }
-            Event::Rest { surface, .. } => {
-                self.reset_target();
-                if surface == golf_sim::Surface::Green
-                    && let Some(i) = self.world().clubs.iter().position(|c| c.launch_deg == 0.0)
-                {
-                    self.club_idx = i;
-                }
-            }
+            Event::Rest { .. } => self.reset_target(),
             Event::Holed { strokes, .. } => {
                 if self.run.is_none() {
                     self.finish_hole(strokes);
@@ -711,14 +715,18 @@ impl Game {
             return;
         }
         let w = self.world();
-        let club = self.club().id.clone();
-        let key = (club.clone(), self.aim_deg, self.want_dist, w.ball.pos, w.hole.fingerprint(), w.wind);
+        let club = self.club();
+        let stance = w.stance(club.launch_deg, self.target.aim_deg);
+        let key = (club.id.clone(), self.target, w.ball.pos, w.hole.fingerprint(), w.wind, stance);
         if self.preview.as_ref().is_some_and(|p| p.key == key) {
             return;
         }
-        let power = w.power_for(&club, self.aim_deg, self.want_dist);
-        let sim = w.simulate(&Swing { club, aim_deg: self.aim_deg, power, accuracy: 0.0 });
-        self.preview = Some(Preview { key, power, landing: sim.contact(), path: sim.path });
+        let power = w.power_for(&club.id, self.target.aim_deg, self.target.distance);
+        let swing = Swing { club: club.id.clone(), aim_deg: self.target.aim_deg, power, accuracy: 0.0 };
+        let sim = w.simulate(&swing);
+        let landing = sim.contact();
+        let dispersion = landing.and_then(|p| dispersion(w, &swing, p));
+        self.preview = Some(Preview { key, power, landing, path: sim.path, dispersion });
     }
 
     fn ui(&self) -> Ui {
@@ -730,11 +738,13 @@ impl Game {
             touch: self.touch_mode,
             hole_no: self.run.as_ref().map_or(self.round.index(), golf_sim::run::Run::index) + 1,
             club: self.club().name.clone(),
-            aim_deg: self.aim_deg,
+            auto_club: self.selection.is_auto(),
+            aim_deg: self.target.aim_deg,
             target_power: p.map_or(0.0, |p| p.power),
             meter: self.meter,
             preview: p.map(|p| p.path.clone()).unwrap_or_default(),
             landing: p.and_then(|p| p.landing),
+            dispersion: p.and_then(|p| p.dispersion.clone()),
             toast: self.toast.as_ref().map(|(m, _)| m.clone()),
         }
     }
