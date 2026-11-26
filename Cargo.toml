@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/sim", "crates/view", "crates/game", "crates/driver"]
+members = ["crates/sim", "crates/view", "crates/app", "crates/game", "crates/driver"]
 default-members = ["crates/game"]
 
 [workspace.package]
@@ -10,6 +10,7 @@ edition = "2024"
 [workspace.dependencies]
 golf-sim = { path = "crates/sim" }
 golf-view = { path = "crates/view" }
+golf-app = { path = "crates/app" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 libm = "0.2"
@@ -24,6 +25,8 @@ opt-level = 2
 [profile.dev.package.golf-view]
 opt-level = 3
 [profile.dev.package.golf-sim]
+opt-level = 3
+[profile.dev.package.golf-app]
 opt-level = 3
 
 [profile.release]

@@ -44,7 +44,7 @@ pub(crate) fn active_item_label(effect: ItemEffect) -> &'static str {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
     Start,
     Offer,
