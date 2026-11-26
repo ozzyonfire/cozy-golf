@@ -47,6 +47,10 @@ impl Circle {
 pub struct Layout {
     pub swing: Circle,
     pub club: Rect,
+    /// Upper half of the club card, with the ▲ arrow: next stronger club.
+    pub club_up: Rect,
+    /// Lower half of the club card, with the ▼ arrow: next weaker club.
+    pub club_down: Rect,
     pub spin: Option<Circle>,
     pub shots: Option<[Rect; 3]>,
     club_scale: i32,
@@ -224,6 +228,8 @@ pub fn layout(w: usize, h: usize, club: &str, show_shot_controls: bool) -> Layou
         ((font::width(&name, 1) + 19).max(56), 1, None)
     };
     let club = Rect { x: 6, y: h - CARD_H - 6, w: cw, h: CARD_H };
+    let club_up = Rect { h: CARD_H / 2, ..club };
+    let club_down = Rect { y: club.y + CARD_H / 2, h: CARD_H - CARD_H / 2, ..club };
     let spin = show_shot_controls.then_some(Circle {
         cx: (club.x + club.w + 4) as f32 + SPIN_RADIUS,
         cy: h as f32 - 21.5,
@@ -242,6 +248,8 @@ pub fn layout(w: usize, h: usize, club: &str, show_shot_controls: bool) -> Layou
     Layout {
         swing,
         club,
+        club_up,
+        club_down,
         spin,
         shots,
         club_scale,
@@ -641,7 +649,7 @@ pub(crate) fn draw(c: &mut Canvas, ui: &State<'_>, show_sound: bool) {
     }
 
     if ui.phase != Phase::Holed {
-        // Club card (bottom-left): tap to change club.
+        // Club card (bottom-left): the upper half (▲) clubs up, the lower half (▼) down.
         let club = ui.club.to_uppercase();
         let r = lay.club;
         panel(c, r.x, r.y, r.w, r.h);

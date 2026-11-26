@@ -1,0 +1,13 @@
+[package]
+name = "golf-app"
+version.workspace = true
+edition.workspace = true
+description = "Headless game interaction: input, AUTO club, meter taps, relief panel, menus and the Ui. No window, clock or files."
+
+[dependencies]
+golf-sim.workspace = true
+golf-view.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

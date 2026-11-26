@@ -1,0 +1,15 @@
+[
+  {"tap": "action"},
+  {"tap": "action"},
+  {"png": "out/play/aim.png"},
+  {"tap": {"world": [7.5, 8.5]}},
+  {"png": "out/play/target.png"},
+  {"tap": "swing"},
+  {"wait": 0.8},
+  {"tap": "swing"},
+  {"wait": 0.55},
+  {"png": "out/play/meter.png"},
+  {"tap": "swing"},
+  {"wait": 8},
+  {"png": "out/play/rest.png"}
+]

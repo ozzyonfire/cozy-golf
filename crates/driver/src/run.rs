@@ -4,13 +4,14 @@ use golf_driver::evaluation::{Bot, Skill};
 use golf_sim::content::{ItemEffect, Reward, RunContent, Upgrade, parse_run_content};
 use golf_sim::rng::Rng;
 use golf_sim::run::{Run, RunInput, RunPhase, RunReplay};
-use golf_sim::{Club, Surface, Swing, World};
-use golf_view::run::{PouchItem, Screen};
-use golf_view::{Canvas, art::Art};
+use golf_sim::{Club, Surface, Swing};
+use golf_app::{App, Content, Play};
+use golf_view::art::Art;
+use golf_view::run::Screen;
 use serde::Serialize;
 use serde_json::json;
 
-use super::{Args, load_clubs, new_scene, print_json, read, report_diags, ui_for, write_frame_png};
+use super::{Args, configure, load_clubs, print_json, read, report_diags, stage_preview, write_frame_png};
 
 pub fn load_content(args: &Args, clubs: &[Club]) -> Result<RunContent, String> {
     let path = PathBuf::from(args.get("content").unwrap_or("content")).join("run.json");
@@ -51,18 +52,6 @@ pub fn staged_items(args: &Args, clubs: &[Club]) -> Result<Vec<Upgrade>, String>
                 .ok_or_else(|| format!("--items: unknown item '{id}'"))
         })
         .collect()
-}
-
-pub fn pouch_ui<'a>(
-    ui: &mut golf_view::Ui,
-    world: &World,
-    cards: impl Iterator<Item = &'a Upgrade>,
-    args: &Args,
-) {
-    ui.pouch = cards
-        .filter_map(|card| PouchItem::from_card(card, world))
-        .collect();
-    ui.pouch_focus = args.get("pouch-focus").and_then(|i| i.parse().ok());
 }
 
 #[derive(Serialize)]
@@ -292,39 +281,33 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
             run.phase()
         ));
     }
-    if let Some(path) = args.get("png") {
-        let (mut scene, display) = new_scene(args)?;
-        let mut course = Canvas::new(display.world.w, display.world.h, golf_view::palette::INK);
-        if let Some(screen) = screen {
-            scene.render_run(
-                &run,
-                screen,
-                args.get("touch") == Some("true"),
-                &mut course,
-                display.ui,
-            );
-        } else {
-            let mut ui = ui_for(run.world(), args, None);
-            ui.hole_no = run.index() + 1;
-            super::aim_preview(run.world(), args, &mut ui)?;
-            let staged = staged_items(args, &run.world().clubs)?;
-            if staged.is_empty() {
-                pouch_ui(&mut ui, run.world(), run.pouch(), args);
-            } else {
-                pouch_ui(&mut ui, run.world(), staged.iter(), args);
-            }
-            scene.render_run_play(&run, &ui, &mut course, display.ui);
-        }
-        write_frame_png(
-            args,
-            Path::new(path),
-            display.composite(&course, scene.ui_canvas()),
-        )?;
-    }
+    let staged = staged_items(args, &run.world().clubs)?;
     let mut summary = report(&run, &picks, run.replay().seed);
+    if let Some(path) = args.get("png") {
+        let clubs = run.world().clubs.clone();
+        let content = Content { holes: Vec::new(), clubs, run: None };
+        let mut app = App::with_play(content, Play::Run(Box::new(run)));
+        configure(&mut app, args)?;
+        match screen {
+            Some(screen) => app.show_run(screen),
+            None => {
+                stage_preview(&mut app, args)?;
+                if !staged.is_empty() {
+                    app.stage_pouch(Some(staged));
+                }
+                app.stage_pouch_focus(args.get("pouch-focus").and_then(|i| i.parse().ok()));
+            }
+        }
+        let frame = app.frame();
+        write_frame_png(args, Path::new(path), frame)?;
+        let run = app.run().expect("staged a run");
+        summary["offers"] = json!(run.offers().map(|u| &u.id).collect::<Vec<_>>());
+        summary["route_options"] = json!(run.routes().collect::<Vec<_>>());
+    } else {
+        summary["offers"] = json!(run.offers().map(|u| &u.id).collect::<Vec<_>>());
+        summary["route_options"] = json!(run.routes().collect::<Vec<_>>());
+    }
     summary["screen"] = json!(name);
-    summary["offers"] = json!(run.offers().map(|u| &u.id).collect::<Vec<_>>());
-    summary["route_options"] = json!(run.routes().collect::<Vec<_>>());
     print_json(&summary);
     Ok(())
 }

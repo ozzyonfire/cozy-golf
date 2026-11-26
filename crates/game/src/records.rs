@@ -1,9 +1,11 @@
-//! Personal bests are host data, keyed by the hole and ordered course.
+//! Personal bests are host data, keyed by the hole and ordered course. The
+//! app keeps the bests in memory; this file stores them.
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::collections::BTreeMap;
 
-use golf_sim::{Hole, Round};
+use golf_app::Bests;
+use golf_sim::Hole;
 #[cfg(not(target_arch = "wasm32"))]
 use serde::{Deserialize, Serialize};
 
@@ -25,8 +27,8 @@ pub struct Records {
     hole_keys: Vec<String>,
     #[cfg(not(target_arch = "wasm32"))]
     course_key: String,
-    pub best_holes: Vec<Option<u32>>,
-    pub best_round: Option<u64>,
+    #[cfg(target_arch = "wasm32")]
+    holes: usize,
 }
 
 impl Records {
@@ -47,61 +49,65 @@ impl Records {
             })
             .collect();
         let course_key = serde_json::to_string(&hole_keys).expect("serializable strings");
-        let mut records = Self {
-            best_holes: vec![None; holes.len()],
-            best_round: None,
-            hole_keys,
-            course_key,
-        };
-        match disk::load() {
-            Ok(scores) => records.read(&scores),
-            Err(e) => eprintln!("personal bests could not be loaded: {e}"),
-        }
-        records
+        Self { hole_keys, course_key }
     }
 
     #[cfg(target_arch = "wasm32")]
     pub fn load(holes: &[(String, Hole)]) -> Self {
-        Self {
-            best_holes: vec![None; holes.len()],
-            best_round: None,
+        Self { holes: holes.len() }
+    }
+
+    /// The stored bests for this course.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn bests(&self) -> Bests {
+        match disk::load() {
+            Ok(scores) => self.read(&scores),
+            Err(e) => {
+                eprintln!("personal bests could not be loaded: {e}");
+                Bests { holes: vec![None; self.hole_keys.len()], round: None }
+            }
         }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn bests(&self) -> Bests {
+        Bests { holes: vec![None; self.holes], round: None }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn read(&mut self, scores: &Scores) {
-        for (key, best) in self.hole_keys.iter().zip(&mut self.best_holes) {
-            *best = scores.holes.get(key).copied();
+    fn read(&self, scores: &Scores) -> Bests {
+        Bests {
+            holes: self.hole_keys.iter().map(|key| scores.holes.get(key).copied()).collect(),
+            round: scores.rounds.get(&self.course_key).copied(),
         }
-        self.best_round = scores.rounds.get(&self.course_key).copied();
     }
 
-    pub fn finish_hole(&mut self, round: &Round, strokes: u32) {
-        let index = round.index();
-        let round_strokes = round.is_complete().then(|| round.total().strokes);
-        let best = &mut self.best_holes[index];
-        *best = Some(best.map_or(strokes, |n| n.min(strokes)));
-        if let Some(strokes) = round_strokes {
-            self.best_round = Some(self.best_round.map_or(strokes, |n| n.min(strokes)));
-        }
-
-        #[cfg(not(target_arch = "wasm32"))]
+    /// Merge the app's bests into storage and return what is stored now.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn save(&self, bests: &Bests) -> Option<Bests> {
         let saved = disk::update(|scores| {
-            for (key, best) in self.hole_keys.iter().zip(&self.best_holes) {
+            for (key, best) in self.hole_keys.iter().zip(&bests.holes) {
                 if let Some(strokes) = best {
                     keep_best(&mut scores.holes, key, *strokes);
                 }
             }
-            if let Some(strokes) = self.best_round {
+            if let Some(strokes) = bests.round {
                 keep_best(&mut scores.rounds, &self.course_key, strokes);
             }
         });
-        #[cfg(not(target_arch = "wasm32"))]
         match saved {
-            Ok(scores) => self.read(&scores),
-            Err(e) => eprintln!("personal bests could not be saved: {e}"),
+            Ok(scores) => Some(self.read(&scores)),
+            Err(e) => {
+                eprintln!("personal bests could not be saved: {e}");
+                None
+            }
         }
-        // TODO: persist bests across web sessions with browser storage.
+    }
+
+    // TODO: persist bests across web sessions with browser storage.
+    #[cfg(target_arch = "wasm32")]
+    pub fn save(&self, _bests: &Bests) -> Option<Bests> {
+        None
     }
 }
 

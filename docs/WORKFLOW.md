@@ -11,6 +11,7 @@ box (4 cores) on 2026-11-26.
 |---|---|---|
 | Rebuild the driver after a sim edit | `cargo drive …` (`drive` profile) | ~1 s (was ~12 s with release + LTO) |
 | Stage a state and save a PNG | `cargo drive run --ball … --preview … --png` | 0.04 s |
+| Play a scripted tap/meter session | `cargo drive play --script content/scripts/01_meter_swing.json` | ~1 s |
 | One shot as a contact sheet | `run --shot … --contact --every 5` | 0.1 s |
 | Mid-run pouch screen | `run --screen runstatus --items …` | 0.26 s |
 | 30 seeded casual rounds of a hole | `autoplay --trials 30` | 0.18 s |
@@ -39,6 +40,10 @@ failure, so an agent can verify a branch without reading pages of JSON.
 
 ### 1. Game-flow logic lives in the macroquad host and can't run headlessly
 
+**Status: done.** `crates/app` (`golf-app`) owns the interaction logic;
+the game is a thin host and the driver stages every screen through `App`.
+The finding is kept below for the record.
+
 `crates/game/src/main.rs` is about 1,100 lines. Besides window and texture
 plumbing, it owns the target, AUTO club selection, spin and shot type
 choices, meter taps, pointer and pinch handling, the relief panel's
@@ -57,6 +62,11 @@ driver drives the same `App`. Driver `ui_for` and the round `Ui` builders
 go away.
 
 ### 2. No scripted input
+
+**Status: done.** `cargo drive play --script FILE` drives `App` with taps,
+drags, pinches, keys, holds and waits, and saves PNGs at `png` steps.
+Golden input tests live in `crates/app/src/tests.rs`. Contact sheets of a
+scripted session are not built yet; use `png` steps.
 
 Built on finding 1: `cargo drive play --script input.json` feeds a timed list
 of taps, drags, keys and waits (HUD or course coordinates, or named HUD
@@ -133,8 +143,8 @@ where runs end (hole, reason, acorns) so balance changes can be judged.
 |---|---|---|
 | — | `drive` build profile, `scripts/verify.sh`, this doc | done |
 | 4 | `cargo drive feel` + mechanics tuning | done (#27) |
-| 1 | Extract `golf-app` from the host | next |
-| 2 | Scripted input and golden input tests | after 1 |
+| 1 | Extract `golf-app` from the host | done (`golf-app`, driver stages through `App`) |
+| 2 | Scripted input and golden input tests | done (`play --script`, `crates/app/src/tests.rs`) |
 | 3 | State snapshots, `--wind`, copy-state hotkey | after 1 |
 | 5, 6, 7 | Golden images, CI, faster tests | small, any time |
 | 8 | Run-end reporting | with the next balance pass |
