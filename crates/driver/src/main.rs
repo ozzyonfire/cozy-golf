@@ -65,7 +65,7 @@ commands:
       [--size WxH | --screen-size WxH] [--touch true] [--png FILE]
       Drive the game's App with scripted input, as a player would. The script is
       a JSON list of steps: {\"tap\":[x,y]} (UI native px), {\"tap\":{\"world\":[x,y]}},
-      {\"tap\":\"swing\"} (named: swing, club_card, spin, sound,
+      {\"tap\":\"swing\"} (named: swing, club_card, club_up, club_down, spin, sound,
       unplayable, normal, punch, flop, pouch1, pouch2, drop_beside, back_on_line,
       replay, relief_line, action, play_run, previous, next, card1..card3, ball,
       cup, ring), {\"drag\":{\"from\":P,\"to\":P,\"steps\"?:8,\"secs\"?:0}},

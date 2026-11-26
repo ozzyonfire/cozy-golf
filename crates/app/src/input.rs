@@ -358,7 +358,16 @@ impl App {
                     Gesture::Button
                 } else if lay.club.contains(x, y) {
                     if aiming {
-                        self.select_club((self.selection.index() + 1) % self.world().clubs.len());
+                        // The bag runs weakest to strongest. Stop at either end.
+                        let (index, n) = (self.selection.index(), self.world().clubs.len());
+                        let next = if lay.club_up.contains(x, y) {
+                            (index + 1 < n).then_some(index + 1)
+                        } else {
+                            index.checked_sub(1)
+                        };
+                        if let Some(next) = next {
+                            self.select_club(next);
+                        }
                     }
                     Gesture::Button
                 } else if let Some(ball) = lay.spin.filter(|ball| aiming && ball.contains(x, y)) {

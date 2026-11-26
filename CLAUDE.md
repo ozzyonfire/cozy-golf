@@ -209,7 +209,9 @@ three holes give the player different choices around hazards.
   seen); a second finger turns it into a pinch. Drag = pan, tap course = set
   the target (aim + distance, `Scene::screen_to_ground`), drag starting on the
   ring = move the target, SWING = three-tap meter (below; while it runs a tap
-  anywhere counts), club card = next club, double-tap or C = recenter. Keys:
+  anywhere counts), club card: upper half (▲) = next stronger club, lower
+  half (▼) = next weaker club, stopping at the ends of the bag
+  (`hud::Layout::club_up` / `club_down`), double-tap or C = recenter. Keys:
   arrows L/R aim, W/S distance, Up/Down club, Space = meter, Esc cancels.
   AUTO picks the club once, when a shot starts (`aim::auto_club`). It tries
   clubs from weakest to strongest by nominal strength (speed² · sin 2·loft)

@@ -65,7 +65,7 @@ pub enum Step {
 
 /// Named HUD and course targets for `{"tap": NAME}`.
 pub const TARGETS: &[&str] = &[
-    "swing", "club", "club_card", "spin", "sound", "unplayable", "normal", "punch", "flop",
+    "swing", "club", "club_card", "club_up", "club_down", "spin", "sound", "unplayable", "normal", "punch", "flop",
     "pouch1", "pouch2", "drop_beside", "back_on_line", "replay", "relief_line", "action",
     "play_run", "previous", "next", "card1", "card2", "card3", "ball", "cup", "ring",
 ];
@@ -148,6 +148,8 @@ impl App {
         match name {
             "swing" => ui(circle_centre(lay.swing)),
             "club" | "club_card" => ui(rect_centre(lay.club)),
+            "club_up" => ui(rect_centre(lay.club_up)),
+            "club_down" => ui(rect_centre(lay.club_down)),
             "spin" => lay.spin.and_then(|c| ui(circle_centre(c))),
             "sound" => ui(rect_centre(lay.sound)),
             "unplayable" => ui(rect_centre(lay.unplayable)),

@@ -47,14 +47,35 @@ fn tapping_the_course_moves_the_target_and_keeps_the_club() {
     assert_ne!(app.world().clubs[fresh].id, club, "AUTO would pick another club for this target");
 }
 
+fn club_index(app: &App) -> usize {
+    app.world().clubs.iter().position(|c| c.id == app.club().id).unwrap()
+}
+
 #[test]
-fn tapping_the_club_card_changes_the_club_and_clears_auto() {
+fn tapping_the_club_card_halves_clubs_up_and_down_and_clears_auto() {
     let mut app = willow();
-    let index = app.world().clubs.iter().position(|c| c.id == app.club().id).unwrap();
-    script(&mut app, r#"[{"tap": "club_card"}]"#);
-    let next = &app.world().clubs[(index + 1) % app.world().clubs.len()];
-    assert_eq!(app.club().id, next.id);
+    let index = club_index(&app);
+    assert!(index >= 2, "AUTO starts on a long club from the tee");
+    script(&mut app, r#"[{"tap": "club_down"}, {"tap": "club_down"}]"#);
+    assert_eq!(club_index(&app), index - 2, "lower half: next weaker club");
     assert!(!app.is_auto_club());
+    script(&mut app, r#"[{"tap": "club_up"}]"#);
+    assert_eq!(club_index(&app), index - 1, "upper half: next stronger club");
+}
+
+#[test]
+fn club_card_stops_at_the_ends_of_the_bag() {
+    let mut app = willow();
+    let n = app.world().clubs.len();
+    for _ in 0..n + 2 {
+        script(&mut app, r#"[{"tap": "club_up"}]"#);
+    }
+    assert_eq!(club_index(&app), n - 1, "the strongest club stays selected");
+    for _ in 0..n + 2 {
+        script(&mut app, r#"[{"tap": "club_down"}]"#);
+    }
+    assert_eq!(club_index(&app), 0, "the weakest club stays selected");
+    assert_eq!(app.club().id, "putter");
 }
 
 #[test]
