@@ -40,6 +40,12 @@ in `docs/ENGINE.md`; read it before changing architecture.
 
 ## The loop (use this to verify every change)
 
+`scripts/verify.sh` runs every check below that gates a merge (tests,
+validate, casual autoplay on every hole, bench, ten seeded runs) and prints
+one line each; `scripts/verify.sh quick` runs tests and validate only.
+`cargo drive` uses the `drive` profile (release without LTO, ~1 s rebuilds).
+`docs/WORKFLOW.md` lists known gaps in the loop and the plan to close them.
+
 ```sh
 cargo drive validate                                   # content check, compiler-style errors
 cargo test -p golf-sim                                 # determinism, settling, diagnostics

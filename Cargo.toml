@@ -28,3 +28,11 @@ opt-level = 3
 
 [profile.release]
 lto = "thin"
+
+# Fast-rebuild optimized profile for the agent loop (`cargo drive`). Same
+# optimisation level as release without LTO, so a sim edit relinks quickly.
+[profile.drive]
+inherits = "release"
+lto = false
+incremental = true
+codegen-units = 16
