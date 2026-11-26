@@ -66,12 +66,16 @@ cargo drive bench --hole ...                           # ms per frame vs budget
 Art review loop: change art/palette/terrain → `cargo drive art` and a `--png`
 (plus `--crop` on the detail) → look at it → iterate. For motion use `--contact`.
 
-Shots: `{"club"?, "power" 0..1, "aim_deg"?, "accuracy"?, "spin"?}` (aim absolute, world
+Shots: `{"club"?, "power" 0..1, "aim_deg"?, "accuracy"?, "spin"?, "shot"?}` (aim absolute, world
 space, 0° = +x) or `"aim_offset_deg"` relative to the cup; default aims at the
 cup. Use `"spin":{"top":-1,"side":0.25}` for full backspin and a little
 right spin. Both axes run from -1 to 1 and default to 0. Positive `top` is
 topspin and positive `side` curves right of travel. Omit `club` to use the
-automatic choice for the pin distance. The swing meter sets `accuracy` to 0
+automatic choice for the pin distance and shot type. `"shot"` accepts
+`"normal"` (the default), `"punch"`, and `"flop"`. The same field works with
+`--preview`, for example `--preview '{"club":"wedge","power":0.7,"shot":"flop"}'`.
+Each `run` shot report includes the effective `shot`.
+The swing meter sets `accuracy` to 0
 for a pure strike, -1 for a full hook, or +1 for a full slice. Check the
 rendered PNGs. After tuning physics or editing a hole, run
 `autoplay` on every hole and read the `verdict`.
@@ -142,16 +146,30 @@ Second cut takes 5% off nominal distance and tightens the strike window slightly
   down adds backspin, and left/right add side spin. Tap the center or press X
   to clear it. Q/E adjust side spin and T/F adjust top/backspin. Spin resets
   each shot. Putts have no spin control.
+  Tap NORMAL, PUNCH, or FLOP above the club card, or press B to cycle them.
+  The selector is hidden for putts and resets to NORMAL each shot.
   Hit areas come from `hud::layout`, the same shapes that are drawn.
 
 ## Swing
 
 - The ring is the *target*. The game solves the power whose pure strike
   reaches it (`World::power_for`, bisection with additional power samples when blocked) and caches the
-  preview keyed on club, aim, distance, ball, hole fingerprint, wind, stance and spin. The
-  ring is drawn at the preview's `ShotSim::contact()` with its carry in yards
-  (`YARDS_PER_UNIT` = 10), or TRUNK/CANOPY at an obstacle. The hole card shows the pin distance.
-- The dotted outline shows the first-contact spread for small power and
+  preview keyed on club, shot type, aim, distance, ball, hole fingerprint,
+  wind, stance and spin. The ring is drawn at `ShotSim::aim_point()`, with
+  distance in yards (`YARDS_PER_UNIT` = 10), or TRUNK/CANOPY at an obstacle.
+  Normal and flop shots aim for first contact. Punches and putts aim for the
+  end of the roll unless they encounter a hazard or tree. The hole card
+  shows the pin distance.
+- Punch starts low, carries less, rolls farther after touchdown, and reduces
+  crosswind drift. A lofted punch plays as a chip-and-run from fringe and
+  second cut. For a chip from the fringe, select a lofted club when AUTO
+  starts on the putter.
+- Flop flies steeply with short carry and a soft bounce. Thick rough and sand
+  further shorten it and tighten its strike window. It requires a club with
+  at least 40° of loft, including wedge variants. Selecting FLOP in the HUD
+  picks an eligible club if needed. An explicit flop with a lower-loft club
+  plays as normal. A putter always rolls as normal.
+- The dotted outline shows the target-point spread for small power and
   swing-meter timing errors. It uses the same sim as the ring, including the
   current lie, slope, wind, spin and bag upgrades. It is cached with the pure shot
   preview and hidden for putts and while the ball moves. Driver `run` reports

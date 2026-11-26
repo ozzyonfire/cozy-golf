@@ -1,6 +1,6 @@
-//! Shared aiming decisions and a sampled first-contact envelope.
+//! Shared aiming decisions and a sampled target envelope.
 
-use crate::{Phase, Spin, Surface, Swing, V3, World, math};
+use crate::{Phase, ShotType, Spin, Surface, Swing, V3, World, math};
 use serde::Serialize;
 
 const COMFORTABLE_POWER: f32 = 0.95;
@@ -34,19 +34,24 @@ impl Target {
 /// Prefer loft when a pure strike can reach at 95% power. For equal loft,
 /// prefer the shorter club. If no club is comfortable, use the shortest
 /// that still reaches at full power, or the farthest contact or finish
-/// after rollout. Use the putting clubs on the green.
-pub fn auto_club(world: &World, target: Target, spin: Spin) -> Option<usize> {
+/// after rollout. Normal selects putting clubs on the green and nearby fringe.
+pub fn auto_club(world: &World, target: Target, spin: Spin, shot_type: ShotType) -> Option<usize> {
     let surface = world.surface();
-    let putting = surface == Surface::Green || (surface == Surface::Fringe && target.distance <= 3.5);
+    let putting = shot_type == ShotType::Normal
+        && (surface == Surface::Green || (surface == Surface::Fringe && target.distance <= 3.5));
+    let matches = |loft| (loft == 0.0) == putting && shot_type.for_loft(loft) == shot_type;
     let has_matching_club = world
         .clubs
         .iter()
-        .any(|club| (club.launch_deg == 0.0) == putting);
+        .any(|club| matches(club.launch_deg));
+    if !has_matching_club && shot_type != ShotType::Normal {
+        return auto_club(world, target, spin, ShotType::Normal);
+    }
     let mut comfortable = None::<(usize, f32, f32)>;
     let mut reachable = None::<(usize, f32)>;
     let mut longest = None::<(usize, f32)>;
     for (index, club) in world.clubs.iter().enumerate() {
-        if has_matching_club && (club.launch_deg == 0.0) != putting {
+        if has_matching_club && !matches(club.launch_deg) {
             continue;
         }
         let mut swing = Swing {
@@ -55,11 +60,12 @@ pub fn auto_club(world: &World, target: Target, spin: Spin) -> Option<usize> {
             power: COMFORTABLE_POWER,
             accuracy: 0.0,
             spin,
+            shot_type,
         };
-        let contact = world.probe_contact(&swing);
+        let contact = world.probe_aim(&swing);
         let mut reach = contact.map_or(0.0, |(p, _)| p.dist_xy(world.ball.pos));
         if contact.is_some_and(|(_, tree)| tree.is_some()) {
-            swing.power = world.power_for(&club.id, target.aim_deg, target.distance, spin);
+            swing.power = world.power_for(&club.id, target.aim_deg, target.distance, spin, shot_type);
             reach = world.reach(&swing);
         }
         if reach >= target.distance {
@@ -71,13 +77,13 @@ pub fn auto_club(world: &World, target: Target, spin: Spin) -> Option<usize> {
         } else if comfortable.is_none() {
             swing.power = 1.0;
             let shot = world.simulate(&swing);
-            let carry = shot.contact().map_or(0.0, |p| p.dist_xy(world.ball.pos));
-            if carry >= target.distance {
-                if reachable.is_none_or(|(_, range)| carry < range) {
-                    reachable = Some((index, carry));
+            let reach = shot.aim_point().map_or(0.0, |p| p.dist_xy(world.ball.pos));
+            if reach >= target.distance {
+                if reachable.is_none_or(|(_, range)| reach < range) {
+                    reachable = Some((index, reach));
                 }
             } else if reachable.is_none() {
-                let finish = carry.max(shot.end.ball.pos.dist_xy(world.ball.pos));
+                let finish = reach.max(shot.end.ball.pos.dist_xy(world.ball.pos));
                 if longest.is_none_or(|(_, range)| finish > range) {
                     longest = Some((index, finish));
                 }
@@ -91,7 +97,7 @@ pub fn auto_club(world: &World, target: Target, spin: Spin) -> Option<usize> {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Dispersion {
-    /// Convex outline of the sampled contacts in ground coordinates.
+    /// Convex outline of the sampled aim points in ground coordinates.
     pub outline: Vec<V3>,
     /// Full world-space width across the aim and depth along it, in tiles.
     pub width: f32,
@@ -101,13 +107,13 @@ pub struct Dispersion {
 /// Sample a pure strike and near misses for the same intended power. The
 /// accuracy samples use fixed timing errors, so tighter lie windows map the
 /// same error to stronger hooks and slices.
-pub fn dispersion(world: &World, swing: &Swing, pure_contact: V3) -> Option<Dispersion> {
+pub fn dispersion(world: &World, swing: &Swing, pure_aim: V3) -> Option<Dispersion> {
     let club = world.club(&swing.club)?;
     if world.phase != Phase::Aiming || club.launch_deg == 0.0 {
         return None;
     }
-    let window = world.stance(club.launch_deg, swing.aim_deg).lie.window;
-    let mut points = vec![pure_contact];
+    let window = world.stance(club.launch_deg, swing.aim_deg, swing.shot_type).lie.window;
+    let mut points = vec![pure_aim];
     let mut sample = swing.clone();
     // Faster clubs are harder to control. Give them a wider timing sample
     // at the same lie, then let the real meter and launch resolve each miss.
@@ -117,7 +123,7 @@ pub fn dispersion(world: &World, swing: &Swing, pure_contact: V3) -> Option<Disp
         sample.accuracy = window.accuracy_at(cursor * timing);
         for power_error in [-0.035, 0.035] {
             sample.power = (swing.power + power_error).clamp(0.0, 1.0);
-            if let Some(contact) = world.contact(&sample) {
+            if let Some((contact, _)) = world.probe_aim(&sample) {
                 points.push(contact);
             }
         }
@@ -129,7 +135,7 @@ pub fn dispersion(world: &World, swing: &Swing, pure_contact: V3) -> Option<Disp
     let extent = |axis| {
         let (low, high) = points
             .iter()
-            .map(|p| (*p - pure_contact).dot(axis))
+            .map(|p| (*p - pure_aim).dot(axis))
             .fold((0.0_f32, 0.0_f32), |(low, high), d| {
                 (low.min(d), high.max(d))
             });
@@ -195,17 +201,17 @@ impl ClubSelection {
         self.manual_target = Some(target);
     }
 
-    pub fn retarget(&mut self, world: &World, target: Target, spin: Spin) {
+    pub fn retarget(&mut self, world: &World, target: Target, spin: Spin, shot_type: ShotType) {
         if self
             .manual_target
             .is_none_or(|anchor| target.moved_from(anchor))
         {
-            self.reset(world, target, spin);
+            self.reset(world, target, spin, shot_type);
         }
     }
 
-    pub fn reset(&mut self, world: &World, target: Target, spin: Spin) {
+    pub fn reset(&mut self, world: &World, target: Target, spin: Spin, shot_type: ShotType) {
         self.manual_target = None;
-        self.index = auto_club(world, target, spin).unwrap_or(0);
+        self.index = auto_club(world, target, spin, shot_type).unwrap_or(0);
     }
 }

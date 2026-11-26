@@ -188,6 +188,7 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
                     power: 0.0,
                     accuracy: 0.0,
                     spin: golf_sim::Spin::NONE,
+                    shot_type: golf_sim::ShotType::Normal,
                 }))?;
             }
         }

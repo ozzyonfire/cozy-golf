@@ -5,7 +5,7 @@
 use golf_sim::aim::{ClubSelection, Dispersion, Target, dispersion};
 use golf_sim::lie::Stance;
 use golf_sim::meter::{Meter, Outcome};
-use golf_sim::{Club, DT, Event, Hole, PathPoint, Phase, ReliefChoice, Round, RoundInput, Spin, Swing, V3, parse_clubs};
+use golf_sim::{Club, DT, Event, Hole, PathPoint, Phase, ReliefChoice, Round, RoundInput, ShotType, Spin, Swing, V3, parse_clubs};
 use golf_view::{self as view, Scene, Ui, hud, raster::Canvas, round::Screen as RoundScreen};
 use golf_view::display::{Display, Layer};
 use golf_view::sfx::UiTransition;
@@ -105,7 +105,7 @@ mod disk {
 struct Preview {
     /// Everything the preview depends on. Includes the hole and wind, so a
     /// new hole with the ball on the same spot can't reuse a stale preview.
-    key: (String, Target, V3, u64, V3, Stance, Spin, u64, u32),
+    key: (String, Target, V3, u64, V3, Stance, Spin, ShotType, u64, u32),
     power: f32,
     path: Vec<PathPoint>,
     landing: Option<V3>,
@@ -233,6 +233,7 @@ struct Game {
     scene: Scene,
     selection: ClubSelection,
     spin: Spin,
+    shot_type: ShotType,
     /// The intended target stays fixed when the club changes its reachable distance.
     target: Target,
     meter: Option<Meter>,
@@ -284,6 +285,7 @@ impl Game {
             records,
             selection: ClubSelection::default(),
             spin: Spin::NONE,
+            shot_type: ShotType::Normal,
             meter: None,
             gesture: Gesture::Idle,
             touch_id: None,
@@ -327,13 +329,14 @@ impl Game {
         let world = Self::active_world(&self.round, self.run.as_ref());
         self.target = Target::cup(world);
         self.spin = Spin::NONE;
-        self.selection.reset(world, self.target, self.spin);
+        self.shot_type = ShotType::Normal;
+        self.selection.reset(world, self.target, self.spin, self.shot_type);
     }
 
     fn set_target(&mut self, target: Target) {
         if target != self.target {
             let world = Self::active_world(&self.round, self.run.as_ref());
-            self.selection.retarget(world, target, self.spin);
+            self.selection.retarget(world, target, self.spin, self.shot_type);
             self.target = target;
         }
     }
@@ -343,9 +346,20 @@ impl Game {
             self.spin = spin;
             if self.selection.is_auto() {
                 let world = Self::active_world(&self.round, self.run.as_ref());
-                self.selection.reset(world, self.target, spin);
+                self.selection.reset(world, self.target, spin, self.shot_type);
             }
         }
+    }
+
+    fn set_shot_type(&mut self, shot_type: ShotType) {
+        if shot_type == self.shot_type {
+            return;
+        }
+        if self.selection.is_auto() || shot_type.for_loft(self.club().launch_deg) != shot_type {
+            let world = Self::active_world(&self.round, self.run.as_ref());
+            self.selection.reset(world, self.target, self.spin, shot_type);
+        }
+        self.shot_type = shot_type.for_loft(self.club().launch_deg);
     }
 
     fn club(&self) -> &Club {
@@ -431,6 +445,14 @@ impl Game {
                 self.select_club((self.selection.index() + 1) % n_clubs);
             }
             if self.club().launch_deg > 0.0 {
+                if is_key_pressed(KeyCode::B) {
+                    let next = match self.shot_type {
+                        ShotType::Normal => ShotType::Punch,
+                        ShotType::Punch => ShotType::Flop,
+                        ShotType::Flop => ShotType::Normal,
+                    };
+                    self.set_shot_type(next);
+                }
                 let pressed = |key| is_key_pressed(key) as i32;
                 let side = pressed(KeyCode::E) - pressed(KeyCode::Q);
                 let top = pressed(KeyCode::T) - pressed(KeyCode::F);
@@ -515,6 +537,7 @@ impl Game {
             self.audio.emit(&[], &[UiTransition::ClubChanged]);
         }
         self.selection.override_with(idx, self.target);
+        self.shot_type = self.shot_type.for_loft(self.club().launch_deg);
         if self.club().launch_deg == 0.0 {
             self.spin = Spin::NONE;
         }
@@ -528,7 +551,7 @@ impl Game {
         }
         match &mut self.meter {
             None => {
-                self.meter = Some(self.world().swing_meter(self.club(), self.target.aim_deg));
+                self.meter = Some(self.world().swing_meter(self.club(), self.target.aim_deg, self.shot_type));
                 self.audio.emit(&[], &[UiTransition::MeterStarted]);
             }
             Some(m) => {
@@ -548,7 +571,14 @@ impl Game {
             Outcome::Hit { power, accuracy } => {
                 // Round so replays/shot files stay readable.
                 let r = |v: f32| (v * 1000.0).round() / 1000.0;
-                let swing = Swing { club: self.club().id.clone(), aim_deg: r(self.target.aim_deg), power: r(power), accuracy: r(accuracy), spin: self.spin };
+                let swing = Swing {
+                    club: self.club().id.clone(),
+                    aim_deg: r(self.target.aim_deg),
+                    power: r(power),
+                    accuracy: r(accuracy),
+                    spin: self.spin,
+                    shot_type: self.shot_type,
+                };
                 if accuracy == 0.0 {
                     self.toast("Pure!");
                 } else if accuracy < -0.5 {
@@ -677,6 +707,9 @@ impl Game {
                 } else if let Some(ball) = lay.spin.filter(|ball| aiming && ball.contains(x, y)) {
                     self.set_spin(hud::spin_at(ball, x, y));
                     Gesture::Spin(ball)
+                } else if let Some(shot_type) = lay.shot_at(x, y).filter(|_| aiming) {
+                    self.set_shot_type(shot_type);
+                    Gesture::Button
                 } else if aiming && self.near_landing(wx, wy) {
                     Gesture::Aim
                 } else {
@@ -830,6 +863,7 @@ impl Game {
             Event::Swing { .. } => {
                 self.preview = None;
                 self.spin = Spin::NONE;
+                self.shot_type = ShotType::Normal;
             }
             Event::Rejected { reason } => self.toast(reason),
             Event::Penalty { surface, .. } => {
@@ -876,15 +910,22 @@ impl Game {
         }
         let w = self.world();
         let club = self.club();
-        let stance = w.stance(club.launch_deg, self.target.aim_deg);
-        let key = (club.id.clone(), self.target, w.ball.pos, w.hole.fingerprint(), w.wind, stance, self.spin, w.seed, w.strokes);
+        let stance = w.stance(club.launch_deg, self.target.aim_deg, self.shot_type);
+        let key = (club.id.clone(), self.target, w.ball.pos, w.hole.fingerprint(), w.wind, stance, self.spin, self.shot_type, w.seed, w.strokes);
         if self.preview.as_ref().is_some_and(|p| p.key == key) {
             return;
         }
-        let power = w.power_for(&club.id, self.target.aim_deg, self.target.distance, self.spin);
-        let swing = Swing { club: club.id.clone(), aim_deg: self.target.aim_deg, power, accuracy: 0.0, spin: self.spin };
+        let power = w.power_for(&club.id, self.target.aim_deg, self.target.distance, self.spin, self.shot_type);
+        let swing = Swing {
+            club: club.id.clone(),
+            aim_deg: self.target.aim_deg,
+            power,
+            accuracy: 0.0,
+            spin: self.spin,
+            shot_type: self.shot_type,
+        };
         let sim = w.simulate(&swing);
-        let landing = sim.contact();
+        let landing = sim.aim_point();
         let dispersion = landing.and_then(|p| dispersion(w, &swing, p));
         let tree_contact = sim.tree_contact();
         self.preview = Some(Preview { key, power, landing, tree_contact, path: sim.path, dispersion });
@@ -901,6 +942,7 @@ impl Game {
             club: self.club().name.clone(),
             auto_club: self.selection.is_auto(),
             spin: self.spin,
+            shot_type: self.shot_type,
             aim_deg: self.target.aim_deg,
             target_power: p.map_or(0.0, |p| p.power),
             meter: self.meter,

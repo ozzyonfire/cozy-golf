@@ -35,6 +35,31 @@ pub const MISS_CURVE: f32 = 1.8;
 pub const MISS_SPEED_LOSS: f32 = 0.12;
 const SIDE_SPIN_CURVE: f32 = 0.9;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShotType {
+    #[default]
+    Normal,
+    Punch,
+    Flop,
+}
+
+impl ShotType {
+    pub const ALL: [Self; 3] = [Self::Normal, Self::Punch, Self::Flop];
+
+    pub fn is_normal(&self) -> bool {
+        *self == Self::Normal
+    }
+
+    pub fn for_loft(self, loft: f32) -> Self {
+        if loft == 0.0 || (self == Self::Flop && loft < 40.0) {
+            Self::Normal
+        } else {
+            self
+        }
+    }
+}
+
 /// The only input the hole physics accepts. `aim_deg` is in world space: 0° = +x, 90° = +y.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Swing {
@@ -47,6 +72,8 @@ pub struct Swing {
     pub accuracy: f32,
     #[serde(default, skip_serializing_if = "Spin::is_zero")]
     pub spin: Spin,
+    #[serde(default, rename = "shot", skip_serializing_if = "ShotType::is_normal")]
+    pub shot_type: ShotType,
 }
 
 /// Strike point on the ball face. Positive top rolls forward; positive side
@@ -125,6 +152,7 @@ pub struct World {
     /// Sideways acceleration of the current shot (from spin and mis-hit).
     pub curve: f32,
     spin: Spin,
+    shot_type: ShotType,
     flight_gravity: f32,
     tuning: Vec<(String, ClubTuning)>,
     relics: Vec<Relic>,
@@ -170,17 +198,24 @@ pub struct ShotSim {
 impl ShotSim {
     /// First ground or obstacle contact, or the stopping point for a putt.
     pub fn contact(&self) -> Option<V3> {
-        first_contact(&self.events, self.end.hole.cup).map(|(p, _)| p)
+        aim_contact(&self.events, self.end.hole.cup, ShotType::Normal).map(|(p, _)| p)
+    }
+
+    /// The target ring. A punch aims for the finish after rollout.
+    pub fn aim_point(&self) -> Option<V3> {
+        aim_contact(&self.events, self.end.hole.cup, self.end.shot_type).map(|(p, _)| p)
     }
 
     pub fn tree_contact(&self) -> Option<TreeHit> {
-        first_contact(&self.events, self.end.hole.cup).and_then(|(_, tree)| tree)
+        aim_contact(&self.events, self.end.hole.cup, self.end.shot_type).and_then(|(_, tree)| tree)
     }
 }
 
-fn first_contact(events: &[Event], cup: V3) -> Option<(V3, Option<TreeHit>)> {
+fn aim_contact(events: &[Event], cup: V3, shot_type: ShotType) -> Option<(V3, Option<TreeHit>)> {
     events.iter().find_map(|e| match e {
-        Event::Bounce { at, .. } | Event::Penalty { at, .. } | Event::Rest { at, .. } | Event::Relic { at, .. } => Some((*at, None)),
+        Event::Bounce { at, .. } if shot_type != ShotType::Punch => Some((*at, None)),
+        Event::Relic { rule: Relic::WaterSkip, .. } if shot_type == ShotType::Punch => None,
+        Event::Penalty { at, .. } | Event::Rest { at, .. } | Event::Relic { at, .. } => Some((*at, None)),
         Event::Tree { at, kind: kind @ (TreeHit::Trunk | TreeHit::Canopy) } => Some((*at, Some(*kind))),
         Event::Holed { .. } => Some((cup, None)),
         _ => None,
@@ -209,6 +244,7 @@ impl World {
             last_rest: tee,
             curve: 0.0,
             spin: Spin::NONE,
+            shot_type: ShotType::Normal,
             flight_gravity: GRAVITY,
             tuning: Vec::new(),
             relics: Vec::new(),
@@ -259,19 +295,20 @@ impl World {
         self.hole.surface_at(self.ball.pos.x, self.ball.pos.y)
     }
 
-    pub fn stance(&self, loft: f32, aim_deg: f32) -> Stance {
+    pub fn stance(&self, loft: f32, aim_deg: f32, shot_type: ShotType) -> Stance {
         let surface = self.surface();
         let (_, gx, gy) = self.hole.ground_grad(self.ball.pos.x, self.ball.pos.y);
         let slope = StanceSlope::from_gradient(gx, gy, aim_deg);
-        let lie = surface.lie(loft).with_slope(slope, loft);
+        let shot_type = shot_type.for_loft(loft);
+        let lie = surface.shot_lie(loft, shot_type).with_slope(slope, loft, shot_type);
         Stance { surface, slope, lie }
     }
 
-    pub fn swing_meter(&self, club: &Club, aim_deg: f32) -> Meter {
+    pub fn swing_meter(&self, club: &Club, aim_deg: f32, shot_type: ShotType) -> Meter {
         if club.launch_deg == 0.0 {
             Meter::putt()
         } else {
-            Meter::start_with(self.stance(club.launch_deg, aim_deg).lie.window)
+            Meter::start_with(self.stance(club.launch_deg, aim_deg, shot_type).lie.window)
         }
     }
 
@@ -333,38 +370,32 @@ impl World {
         ShotSim { path, events, end: w }
     }
 
-    /// Probe the same first contact as a full preview, without storing a path
-    /// or simulating the rest of a lofted shot.
-    pub(crate) fn contact(&self, swing: &Swing) -> Option<V3> {
-        self.probe_contact(swing).map(|(p, _)| p)
-    }
-
-    pub(crate) fn probe_contact(&self, swing: &Swing) -> Option<(V3, Option<TreeHit>)> {
+    /// Probe the same target point as a full preview without storing a path.
+    pub(crate) fn probe_aim(&self, swing: &Swing) -> Option<(V3, Option<TreeHit>)> {
         let mut probe = self.clone();
         probe.step(Some(swing));
         while probe.phase == Phase::Moving {
             let events = probe.step(None);
-            if let Some(contact) = first_contact(&events, probe.hole.cup) {
+            if let Some(contact) = aim_contact(&events, probe.hole.cup, probe.shot_type) {
                 return Some(contact);
             }
         }
         None
     }
 
-    /// Horizontal distance to first contact. Clean lofted shots use touchdown
-    /// and clean putts use the stopping point.
+    /// Horizontal distance to the preview ring.
     pub fn reach(&self, swing: &Swing) -> f32 {
-        self.contact(swing).map_or(0.0, |p| p.dist_xy(self.ball.pos))
+        self.probe_aim(swing).map_or(0.0, |(p, _)| p.dist_xy(self.ball.pos))
     }
 
-    /// Solve for first-contact range. Tree impacts can make reach nonmonotonic,
+    /// Solve for the preview ring's range. Tree impacts can make reach nonmonotonic,
     /// so sample additional power intervals when a probe finds a blocker.
-    pub fn power_for(&self, club: &str, aim_deg: f32, dist: f32, spin: Spin) -> f32 {
-        let mut swing = Swing { club: club.into(), aim_deg, power: 0.0, accuracy: 0.0, spin };
+    pub fn power_for(&self, club: &str, aim_deg: f32, dist: f32, spin: Spin, shot_type: ShotType) -> f32 {
+        let mut swing = Swing { club: club.into(), aim_deg, power: 0.0, accuracy: 0.0, spin, shot_type };
         let mut best = (f32::INFINITY, false, 1.0_f32);
         let mut at = |power: f32| {
             swing.power = power;
-            let (range, tree) = self.probe_contact(&swing).map_or((0.0, None), |(p, tree)| {
+            let (range, tree) = self.probe_aim(&swing).map_or((0.0, None), |(p, tree)| {
                 (p.dist_xy(self.ball.pos), tree)
             });
             let hit = tree.is_some();
@@ -427,10 +458,11 @@ impl World {
         self.soft_bounce_used = false;
         let miss = s.accuracy.clamp(-1.0, 1.0);
         let is_putter = club.launch_deg == 0.0;
-        let lie = self.stance(club.launch_deg, s.aim_deg).lie;
+        self.shot_type = s.shot_type.for_loft(club.launch_deg);
+        let lie = self.stance(club.launch_deg, s.aim_deg, self.shot_type).lie;
         let slope = lie.slope_effect;
         self.roll_scale = tuning.roll * slope.roll_friction_scale;
-        let loft = lie.launch_angle(club.launch_deg);
+        let loft = lie.shot_angle(club.launch_deg, self.shot_type);
         let mut speed = lie.launch_speed(club.speed) * s.power.clamp(0.0, 1.0)
             * (1.0 - MISS_SPEED_LOSS * miss.abs());
         // Positive angles turn clockwise on screen (+x toward +y), i.e. right of the line.
@@ -453,7 +485,11 @@ impl World {
         self.ball.vel = V3::new(math::cos(a) * horiz, math::sin(a) * horiz, speed * math::sin(th));
         // Lofted swings can catch the branches directly overhead. Low-loft
         // swings keep their normal launch and can escape underneath the crown.
-        let branches = if club.launch_deg >= 23.0 { self.hole.trees.ceiling(self.ball.pos) } else { None };
+        let branches = if self.shot_type != ShotType::Punch && club.launch_deg >= 23.0 {
+            self.hole.trees.ceiling(self.ball.pos)
+        } else {
+            None
+        };
         let mut clipped = None;
         if let Some(clearance) = branches {
             let max_up = math::sqrt(2.0 * self.flight_gravity * (clearance - 0.03).max(0.0));
@@ -489,8 +525,9 @@ impl World {
             v.x += rx * self.curve * DT;
             v.y += ry * self.curve * DT;
         }
-        v.x += (self.wind.x * WIND_ACCEL - v.x * AIR_DRAG) * DT;
-        v.y += (self.wind.y * WIND_ACCEL - v.y * AIR_DRAG) * DT;
+        let wind_accel = if self.shot_type == ShotType::Punch { WIND_ACCEL * 0.35 } else { WIND_ACCEL };
+        v.x += (self.wind.x * wind_accel - v.x * AIR_DRAG) * DT;
+        v.y += (self.wind.y * wind_accel - v.y * AIR_DRAG) * DT;
         let mut p = self.ball.pos + v * DT;
         let ground = self.hole.ground(p.x, p.y);
         if self.collide_tree(p, v, ev) {
@@ -528,6 +565,17 @@ impl World {
             let normal_part = n * vn;
             let mut keep = sp.bounce_keep / self.roll_scale.max(1.0);
             let mut restitution = sp.restitution;
+            match self.shot_type {
+                ShotType::Normal => {}
+                ShotType::Punch => {
+                    keep = (keep * 1.45).min(0.90);
+                    restitution *= 0.65;
+                }
+                ShotType::Flop => {
+                    keep *= 0.25;
+                    restitution *= 0.25;
+                }
+            }
             if !self.soft_bounce_used
                 && surface != Surface::Sand
                 && self.relic_available(Relic::SoftBounce)
@@ -769,7 +817,7 @@ mod tests {
     }
 
     fn shot(club: &str, power: f32) -> Swing {
-        Swing { club: club.into(), aim_deg: 0.0, power, accuracy: 0.0, spin: Spin::NONE }
+        Swing { club: club.into(), aim_deg: 0.0, power, accuracy: 0.0, spin: Spin::NONE, shot_type: ShotType::Normal }
     }
 
     fn tree_world() -> World {
@@ -823,10 +871,15 @@ mod tests {
     #[test]
     fn branches_restrict_high_loft_but_allow_a_low_escape() {
         let w = tree_world();
-        for (club, clips) in [("wedge", true), ("driver", false)] {
+        for (club, shot_type, clips) in [
+            ("wedge", ShotType::Normal, true),
+            ("driver", ShotType::Normal, false),
+            ("wedge", ShotType::Punch, false),
+            ("wedge", ShotType::Flop, true),
+        ] {
             let mut w = w.clone();
             w.ball.pos = V3::new(5.0, 1.78, 0.0);
-            let events = w.step(Some(&shot(club, 1.0)));
+            let events = w.step(Some(&Swing { shot_type, ..shot(club, 1.0) }));
             assert_eq!(events.iter().any(|e| matches!(e, Event::Tree { kind: TreeHit::Branches, .. })), clips);
             if clips {
                 assert!(w.ball.vel.z * w.ball.vel.z < 2.0 * GRAVITY * 0.63);
@@ -977,7 +1030,7 @@ mod tests {
         let ordinary = setup(vec![]);
         let grippy = setup(vec![Relic::GreenGrip]);
         let target = Target { aim_deg: 0.0, distance: ordinary.reach(&shot("putter", 0.90)) };
-        let pick = |world: &World| world.clubs[auto_club(world, target, Spin::NONE).unwrap()].id.clone();
+        let pick = |world: &World| world.clubs[auto_club(world, target, Spin::NONE, ShotType::Normal).unwrap()].id.clone();
 
         assert_eq!(pick(&ordinary), "putter");
         assert_eq!(pick(&grippy), "bank_putter");

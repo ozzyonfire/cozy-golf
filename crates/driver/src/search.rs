@@ -29,6 +29,7 @@ pub fn search(world: &World, clubs: &[String]) -> Vec<Candidate> {
                     power: p as f32 / power_divisions as f32,
                     accuracy: 0.0,
                     spin: golf_sim::Spin::NONE,
+                    shot_type: golf_sim::ShotType::Normal,
                 };
                 let sim = world.simulate(&swing);
                 let end = &sim.end;

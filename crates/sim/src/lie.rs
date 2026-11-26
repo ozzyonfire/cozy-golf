@@ -1,6 +1,6 @@
 //! Launch and strike adjustments for the ground under a stationary ball.
 
-use crate::{Surface, math, meter::Window};
+use crate::{ShotType, Surface, math, meter::Window};
 use serde::Serialize;
 
 const SLOPE_THRESHOLD_DEG: f32 = 2.0;
@@ -149,11 +149,31 @@ impl Surface {
             _ => CLEAN,
         }
     }
+
+    pub(crate) fn shot_lie(self, loft: f32, shot_type: ShotType) -> Lie {
+        let mut lie = self.lie(loft);
+        match shot_type {
+            ShotType::Normal => {}
+            ShotType::Punch => lie.distance *= 0.64,
+            ShotType::Flop => {
+                let (distance, window) = match self {
+                    Self::ThickRough => (0.65, 0.60),
+                    Self::Sand => (0.82, 0.75),
+                    _ => (1.0, 1.0),
+                };
+                // Very lofted clubs trade speed for height already.
+                lie.distance *= (0.82 + (loft - 48.0).max(0.0) * 0.008) * distance;
+                lie.window.sweet *= window;
+                lie.window.zone *= window;
+            }
+        }
+        lie
+    }
 }
 
 impl Lie {
-    pub(crate) fn with_slope(mut self, slope: StanceSlope, loft: f32) -> Self {
-        let effect = SlopeEffect::for_slope(slope, self.launch_angle(loft));
+    pub(crate) fn with_slope(mut self, slope: StanceSlope, loft: f32, shot_type: ShotType) -> Self {
+        let effect = SlopeEffect::for_slope(slope, self.shot_angle(loft, shot_type));
         self.distance *= effect.distance_scale;
         self.window.sweet *= effect.window_scale;
         self.window.zone *= effect.window_scale;
@@ -167,7 +187,16 @@ impl Lie {
     }
 
     pub fn launch_angle(self, loft: f32) -> f32 {
-        loft.max(self.min_loft) + self.slope_effect.loft_delta_deg
+        self.shot_angle(loft, ShotType::Normal)
+    }
+
+    pub(crate) fn shot_angle(self, loft: f32, shot_type: ShotType) -> f32 {
+        let angle = match shot_type {
+            ShotType::Normal => loft.max(self.min_loft),
+            ShotType::Punch => (loft * 0.16).clamp(4.0, 8.0),
+            ShotType::Flop => loft + (90.0 - loft) * 0.75,
+        };
+        angle + self.slope_effect.loft_delta_deg
     }
 }
 
@@ -188,8 +217,8 @@ mod tests {
     #[test]
     fn stance_effects_stack_with_surface_penalties() {
         let rough = Surface::ThickRough.lie(24.0);
-        let uphill = rough.with_slope(StanceSlope { along_deg: 10.0, across_deg: 0.0 }, 24.0);
-        let downhill = rough.with_slope(StanceSlope { along_deg: -10.0, across_deg: 0.0 }, 24.0);
+        let uphill = rough.with_slope(StanceSlope { along_deg: 10.0, across_deg: 0.0 }, 24.0, ShotType::Normal);
+        let downhill = rough.with_slope(StanceSlope { along_deg: -10.0, across_deg: 0.0 }, 24.0, ShotType::Normal);
         assert!(uphill.distance < rough.distance);
         assert!(downhill.window.sweet < rough.window.sweet);
         assert!(downhill.window.zone < rough.window.zone);

@@ -32,7 +32,7 @@ fn same_seed_same_inputs_same_result() {
     let run = || {
         let mut w = World::new(hole("02_meadow.json"), clubs(), 7);
         let aim = w.aim_to_cup_deg();
-        let sim = w.simulate(&Swing { club: "driver".into(), aim_deg: aim, power: 0.8, accuracy: 0.0, spin: Spin::NONE });
+        let sim = w.simulate(&Swing { club: "driver".into(), aim_deg: aim, power: 0.8, accuracy: 0.0, spin: Spin::NONE, shot_type: ShotType::Normal });
         w = sim.end;
         (w.ball.pos, w.strokes, w.tick)
     };
@@ -44,7 +44,7 @@ fn every_shot_settles() {
     let w = World::new(hole("02_meadow.json"), clubs(), 1);
     for club in ["driver", "iron", "wedge", "putter"] {
         for k in 0..12 {
-            let s = Swing { club: club.into(), aim_deg: k as f32 * 30.0, power: 1.0, accuracy: 0.0, spin: Spin::NONE };
+            let s = Swing { club: club.into(), aim_deg: k as f32 * 30.0, power: 1.0, accuracy: 0.0, spin: Spin::NONE, shot_type: ShotType::Normal };
             let end = w.simulate(&s).end;
             assert_ne!(end.phase, Phase::Moving, "{club} at {}° never settled", s.aim_deg);
         }
@@ -54,7 +54,7 @@ fn every_shot_settles() {
 #[test]
 fn unknown_club_is_rejected_not_panicking() {
     let mut w = World::new(hole("02_meadow.json"), clubs(), 1);
-    let ev = w.step(Some(&Swing { club: "spoon".into(), aim_deg: 0.0, power: 1.0, accuracy: 0.0, spin: Spin::NONE }));
+    let ev = w.step(Some(&Swing { club: "spoon".into(), aim_deg: 0.0, power: 1.0, accuracy: 0.0, spin: Spin::NONE, shot_type: ShotType::Normal }));
     assert!(matches!(ev.as_slice(), [Event::Rejected { .. }]));
     assert_eq!(w.phase, Phase::Aiming);
 }
@@ -82,12 +82,12 @@ fn power_for_lands_the_preview_on_the_target_distance() {
     let w = meadow();
     let aim = w.aim_to_cup_deg();
     for (club, dist) in [("driver", 9.0), ("iron", 7.0), ("wedge", 4.0), ("putter", 2.0)] {
-        let power = w.power_for(club, aim, dist, Spin::NONE);
-        let got = w.reach(&Swing { club: club.into(), aim_deg: aim, power, accuracy: 0.0, spin: Spin::NONE });
+        let power = w.power_for(club, aim, dist, Spin::NONE, ShotType::Normal);
+        let got = w.reach(&Swing { club: club.into(), aim_deg: aim, power, accuracy: 0.0, spin: Spin::NONE, shot_type: ShotType::Normal });
         assert!((got - dist).abs() < 0.1, "{club}: wanted {dist}, reached {got} at power {power}");
     }
     // Out of range clamps to full power.
-    assert_eq!(w.power_for("putter", aim, 500.0, Spin::NONE), 1.0);
+    assert_eq!(w.power_for("putter", aim, 500.0, Spin::NONE, ShotType::Normal), 1.0);
 }
 
 #[test]
@@ -95,7 +95,7 @@ fn mis_hits_curve_the_right_way_and_lose_distance() {
     let w = meadow();
     // Aim straight up the screen (-y): right of travel is +x.
     let shot = |accuracy: f32| {
-        let sim = w.simulate(&Swing { club: "iron".into(), aim_deg: -90.0, power: 0.7, accuracy, spin: Spin::NONE });
+        let sim = w.simulate(&Swing { club: "iron".into(), aim_deg: -90.0, power: 0.7, accuracy, spin: Spin::NONE, shot_type: ShotType::Normal });
         sim.contact().unwrap()
     };
     let (pure, hook, slice) = (shot(0.0), shot(-1.0), shot(1.0));
@@ -164,7 +164,7 @@ fn putter_rolls_on_the_green_while_a_driver_pops_up() {
     let mut w = meadow();
     w.ball.pos = w.hole.on_ground(8.4, 2.9);
     assert_eq!(w.snapshot().surface, Surface::Green);
-    let putt = Swing { club: "putter".into(), aim_deg: 0.0, power: 0.3, accuracy: 0.0, spin: Spin::NONE };
+    let putt = Swing { club: "putter".into(), aim_deg: 0.0, power: 0.3, accuracy: 0.0, spin: Spin::NONE, shot_type: ShotType::Normal };
     let roll = w.simulate(&putt);
     assert!(roll.path.iter().all(|p| !p.airborne));
     assert!(matches!(roll.events.last(), Some(Event::Rest { surface: Surface::Green, .. })));
@@ -204,7 +204,105 @@ fn flat_lie(surface: char) -> World {
 }
 
 fn level_swing(club: &str) -> Swing {
-    Swing { club: club.into(), aim_deg: 0.0, power: 1.0, accuracy: 0.0, spin: Spin::NONE }
+    Swing { club: club.into(), aim_deg: 0.0, power: 1.0, accuracy: 0.0, spin: Spin::NONE, shot_type: ShotType::Normal }
+}
+
+#[test]
+fn shot_types_trade_carry_for_rollout_or_height() {
+    let world = flat_lie('F');
+    let wedge = Swing { power: 0.9, ..level_swing("wedge") };
+    let [normal, punch, flop] = ShotType::ALL.map(|shot_type| {
+        world.simulate(&Swing { shot_type, ..wedge.clone() })
+    });
+    let backspin = world.simulate(&Swing { spin: Spin { top: -1.0, side: 0.0 }, ..wedge });
+    let apex = |shot: &ShotSim| shot.path.iter().map(|p| p.pos.z).fold(0.0, f32::max);
+    let carry = |shot: &ShotSim| shot.contact().unwrap().dist_xy(world.ball.pos);
+    let rollout = |shot: &ShotSim| shot.contact().unwrap().dist_xy(shot.end.ball.pos);
+
+    assert!(apex(&punch) < apex(&normal) * 0.2);
+    assert!(apex(&flop) > apex(&normal) * 1.3);
+    assert!(carry(&punch) < carry(&normal) * 0.4);
+    assert!(carry(&flop) < carry(&normal) * 0.5);
+    assert!(rollout(&punch) > rollout(&normal) * 2.0);
+    assert!(rollout(&flop) < rollout(&backspin));
+}
+
+#[test]
+fn punch_reduces_crosswind_drift() {
+    let mut world = flat_lie('F');
+    world.wind = V3::new(0.0, 1.5, 0.0);
+    let normal = level_swing("iron");
+    let punch = Swing { shot_type: ShotType::Punch, ..normal.clone() };
+    let drift = |swing| world.simulate(swing).contact().unwrap().y - world.ball.pos.y;
+    assert!(drift(&punch) > 0.0);
+    assert!(drift(&punch) < drift(&normal) * 0.20);
+}
+
+#[test]
+fn auto_club_and_power_use_the_selected_shots_target_point() {
+    let hole = tree_practice(serde_json::json!([])).unwrap();
+    let mut world = World::new(hole, clubs(), 1);
+    let x = (900..1100).map(|i| i as f32 * 0.01)
+        .find(|&x| world.hole.surface_at(x, 3.5) == Surface::Fringe).unwrap();
+    world.ball.pos = world.hole.on_ground(x, 3.5);
+    let pick = |world: &World, target, shot_type| {
+        world.clubs[aim::auto_club(world, target, Spin::NONE, shot_type).unwrap()].id.clone()
+    };
+    let target = aim::Target { aim_deg: 180.0, distance: 1.8 };
+    assert_eq!(pick(&world, target, ShotType::Normal), "putter");
+    for shot_type in [ShotType::Punch, ShotType::Flop] {
+        let club = pick(&world, target, shot_type);
+        assert_eq!(club, "wedge");
+        let power = world.power_for(&club, target.aim_deg, target.distance, Spin::NONE, shot_type);
+        let swing = Swing { shot_type, aim_deg: target.aim_deg, power, ..level_swing(&club) };
+        let preview = world.simulate(&swing);
+        let at = preview.aim_point().unwrap();
+        assert_eq!(world.reach(&swing), at.dist_xy(world.ball.pos));
+        assert!((world.reach(&swing) - target.distance).abs() < 0.12, "{shot_type:?} at {at:?}");
+        assert!(aim::dispersion(&world, &swing, at).is_some());
+        if shot_type == ShotType::Punch {
+            assert_eq!(at, preview.end.ball.pos);
+            assert!(preview.contact().unwrap().dist_xy(world.ball.pos) < target.distance * 0.5);
+        } else {
+            assert_eq!(Some(at), preview.contact());
+        }
+    }
+
+    let far = aim::Target { distance: 20.0, ..target };
+    assert_eq!(pick(&world, far, ShotType::Flop), "wedge");
+}
+
+#[test]
+fn bad_lies_shorten_flops_and_tighten_the_meter() {
+    let fairway = flat_lie('F');
+    let shot_type = ShotType::Flop;
+    let swing = Swing { shot_type, ..level_swing("wedge") };
+    for tile in ['H', 'S'] {
+        let world = flat_lie(tile);
+        let club = world.club(&swing.club).unwrap();
+        let normal = world.stance(club.launch_deg, swing.aim_deg, ShotType::Normal);
+        let flop = world.stance(club.launch_deg, swing.aim_deg, shot_type);
+        assert!(world.reach(&swing) < fairway.reach(&swing));
+        assert!(flop.lie.window.zone < normal.lie.window.zone);
+        assert_eq!(world.swing_meter(club, swing.aim_deg, shot_type).window, flop.lie.window);
+    }
+}
+
+#[test]
+fn long_club_flops_and_putter_shot_types_play_as_normal() {
+    let world = flat_lie('F');
+    for (club, shot_type) in [
+        ("driver", ShotType::Flop),
+        ("iron", ShotType::Flop),
+        ("putter", ShotType::Punch),
+        ("putter", ShotType::Flop),
+    ] {
+        let swing = level_swing(club);
+        let normal = world.simulate(&swing);
+        let fallback = world.simulate(&Swing { shot_type, ..swing });
+        let trace = |shot: &ShotSim| serde_json::to_vec(&(&shot.path, &shot.events)).unwrap();
+        assert_eq!(trace(&normal), trace(&fallback));
+    }
 }
 
 #[test]
@@ -240,7 +338,7 @@ fn meter_uses_the_lie_for_accuracy_and_timeout() {
         ('G', 0.035, 0.16),
     ] {
         let w = flat_lie(tile);
-        let mut m = w.swing_meter(w.club("iron").unwrap(), 0.0);
+        let mut m = w.swing_meter(w.club("iron").unwrap(), 0.0, ShotType::Normal);
         assert!(!m.putt);
         assert_eq!((m.window.sweet, m.window.zone), (sweet, zone));
         m.stage = Stage::Locked { power: 0.5 };
@@ -251,7 +349,7 @@ fn meter_uses_the_lie_for_accuracy_and_timeout() {
         m.cursor = -zone + 0.001;
         assert_eq!(m.advance(0.002 * FALL_SECS), Some(Outcome::Hit { power: 0.5, accuracy: 1.0 }));
 
-        let mut putt = w.swing_meter(w.club("putter").unwrap(), 0.0);
+        let mut putt = w.swing_meter(w.club("putter").unwrap(), 0.0, ShotType::Normal);
         putt.cursor = 0.5;
         assert_eq!(putt.tap(), Some(Outcome::Hit { power: 0.5, accuracy: 0.0 }));
     }
@@ -265,11 +363,11 @@ fn preview_solves_and_clamps_power_for_the_lie() {
     let max_thick = thick.reach(&swing);
     let max_fairway = fairway.reach(&swing);
     assert!(max_thick < max_fairway);
-    assert_eq!(thick.power_for("iron", 0.0, (max_thick + max_fairway) / 2.0, Spin::NONE), 1.0);
+    assert_eq!(thick.power_for("iron", 0.0, (max_thick + max_fairway) / 2.0, Spin::NONE, ShotType::Normal), 1.0);
 
     let target = max_thick * 0.7;
-    let power = thick.power_for("iron", 0.0, target, Spin::NONE);
-    assert!(power > fairway.power_for("iron", 0.0, target, Spin::NONE));
+    let power = thick.power_for("iron", 0.0, target, Spin::NONE, ShotType::Normal);
+    assert!(power > fairway.power_for("iron", 0.0, target, Spin::NONE, ShotType::Normal));
     let swing = Swing { power, ..swing };
     let preview = thick.simulate(&swing).contact().unwrap();
     assert!((thick.ball.pos.dist_xy(preview) - target).abs() < 0.1);
@@ -327,7 +425,7 @@ fn stance_changes_loft_carry_and_roll_in_the_expected_direction() {
     let uphill = stance_world(1, 0);
     let downhill = stance_world(-1, 0);
     let iron = flat.club("iron").unwrap();
-    let stance = |world: &World| world.stance(iron.launch_deg, 0.0);
+    let stance = |world: &World| world.stance(iron.launch_deg, 0.0, ShotType::Normal);
     let level = stance(&flat);
     assert_eq!(level.slope.along_deg, 0.0);
     assert_eq!(level.slope.across_deg, 0.0);
@@ -339,8 +437,8 @@ fn stance_changes_loft_carry_and_roll_in_the_expected_direction() {
     assert!(up.lie.launch_angle(iron.launch_deg) > iron.launch_deg);
     assert!(down.lie.launch_angle(iron.launch_deg) < iron.launch_deg);
     assert_eq!(up.lie.window, level.lie.window);
-    assert!(downhill.swing_meter(iron, 0.0).window.sweet < level.lie.window.sweet);
-    assert!(downhill.swing_meter(iron, 0.0).window.zone < level.lie.window.zone);
+    assert!(downhill.swing_meter(iron, 0.0, ShotType::Normal).window.sweet < level.lie.window.sweet);
+    assert!(downhill.swing_meter(iron, 0.0, ShotType::Normal).window.zone < level.lie.window.zone);
 
     let swing = level_swing("iron");
     assert!(uphill.reach(&swing) < flat.reach(&swing));
@@ -350,10 +448,10 @@ fn stance_changes_loft_carry_and_roll_in_the_expected_direction() {
     };
     assert!(rollout(&downhill) > rollout(&flat));
 
-    let reverse = downhill.stance(iron.launch_deg, 180.0);
+    let reverse = downhill.stance(iron.launch_deg, 180.0, ShotType::Normal);
     assert!(reverse.slope.along_deg > 0.0);
     assert_eq!(reverse.lie.slope_effect.aim_delta_deg, 0.0);
-    assert_eq!(downhill.stance(0.0, 0.0).lie, Surface::Tee.lie(0.0));
+    assert_eq!(downhill.stance(0.0, 0.0, ShotType::Normal).lie, Surface::Tee.lie(0.0));
     let putt = level_swing("putter");
     assert_ne!(downhill.reach(&putt), flat.reach(&putt));
 }
@@ -363,11 +461,11 @@ fn sidehill_preview_matches_the_pure_strike_and_replays() {
     for across in [-1, 1] {
         let world = stance_world(0, across);
         let iron = world.club("iron").unwrap();
-        let stance = world.stance(iron.launch_deg, 0.0);
+        let stance = world.stance(iron.launch_deg, 0.0, ShotType::Normal);
         assert_eq!(stance.slope.across_deg.signum(), across as f32);
         assert_eq!(stance.lie.slope_effect.aim_delta_deg.signum(), -across as f32);
         let target = 6.0;
-        let swing = Swing { power: world.power_for("iron", 0.0, target, Spin::NONE), ..level_swing("iron") };
+        let swing = Swing { power: world.power_for("iron", 0.0, target, Spin::NONE, ShotType::Normal), ..level_swing("iron") };
         let preview = world.simulate(&swing);
         let contact = preview.contact().unwrap();
         assert!((world.reach(&swing) - target).abs() < 0.12);
@@ -398,7 +496,7 @@ fn auto_club_selects_for_distance_and_lie() {
     let fairway = flat_lie('F');
     let pick = |world: &World, distance| {
         let target = Target { aim_deg: 0.0, distance };
-        world.clubs[auto_club(world, target, Spin::NONE).unwrap()].id.clone()
+        world.clubs[auto_club(world, target, Spin::NONE, ShotType::Normal).unwrap()].id.clone()
     };
     for (distance, expected) in [(11.0, "driver"), (8.0, "iron"), (4.0, "wedge")] {
         assert_eq!(pick(&fairway, distance), expected);
@@ -424,13 +522,13 @@ fn auto_club_uses_the_players_bag_and_variant_reach() {
 
     let normal_reach = world.reach(&level_swing("driver"));
     let far = Target { aim_deg: 0.0, distance: normal_reach + 0.6 };
-    assert_eq!(world.clubs[auto_club(&world, far, Spin::NONE).unwrap()].id, "driver");
+    assert_eq!(world.clubs[auto_club(&world, far, Spin::NONE, ShotType::Normal).unwrap()].id, "driver");
     world.clubs.push(variant);
     world.clubs.reverse();
-    assert_eq!(world.clubs[auto_club(&world, far, Spin::NONE).unwrap()].id, "long_driver");
+    assert_eq!(world.clubs[auto_club(&world, far, Spin::NONE, ShotType::Normal).unwrap()].id, "long_driver");
     world.clubs.retain(|club| club.id != "iron");
     let nearer = Target { distance: normal_reach - 2.0, ..far };
-    assert_eq!(world.clubs[auto_club(&world, nearer, Spin::NONE).unwrap()].id, "driver");
+    assert_eq!(world.clubs[auto_club(&world, nearer, Spin::NONE, ShotType::Normal).unwrap()].id, "driver");
 }
 
 #[test]
@@ -439,22 +537,22 @@ fn manual_club_sticks_until_target_moves_or_the_next_shot() {
     let world = flat_lie('F');
     let target = Target { aim_deg: 359.0, distance: 4.0 };
     let mut selection = ClubSelection::default();
-    selection.reset(&world, target, Spin::NONE);
+    selection.reset(&world, target, Spin::NONE, ShotType::Normal);
     assert_eq!(world.clubs[selection.index()].id, "wedge");
     selection.override_with(0, target);
     for distance in [4.2, 4.4, 4.6] {
-        selection.retarget(&world, Target { aim_deg: 1.0, distance }, Spin::NONE);
+        selection.retarget(&world, Target { aim_deg: 1.0, distance }, Spin::NONE, ShotType::Normal);
         assert_eq!(world.clubs[selection.index()].id, "driver");
         assert!(!selection.is_auto());
     }
-    selection.retarget(&world, Target { distance: 4.8, ..target }, Spin::NONE);
+    selection.retarget(&world, Target { distance: 4.8, ..target }, Spin::NONE, ShotType::Normal);
     assert!(selection.is_auto());
     assert_eq!(world.clubs[selection.index()].id, "wedge");
     selection.override_with(0, target);
-    selection.retarget(&world, Target { aim_deg: 15.0, ..target }, Spin::NONE);
+    selection.retarget(&world, Target { aim_deg: 15.0, ..target }, Spin::NONE, ShotType::Normal);
     assert!(selection.is_auto());
     selection.override_with(0, target);
-    selection.reset(&world, target, Spin::NONE);
+    selection.reset(&world, target, Spin::NONE, ShotType::Normal);
     assert!(selection.is_auto());
     assert_eq!(world.clubs[selection.index()].id, "wedge");
 }
@@ -469,7 +567,7 @@ fn dispersion_grows_with_miss_prone_lies_and_longer_shots() {
         dispersion(world, swing, world.simulate(swing).contact().unwrap())
     };
     let iron = |world: &World| Swing {
-        power: world.power_for("iron", 0.0, 5.8, Spin::NONE),
+        power: world.power_for("iron", 0.0, 5.8, Spin::NONE, ShotType::Normal),
         ..level_swing("iron")
     };
     let fair = sample(&fairway, &iron(&fairway)).unwrap();
@@ -509,7 +607,9 @@ fn legacy_swing_matches_recorded_zero_spin_result() {
     let old = r#"{"club":"driver","aim_deg":-67.61986,"power":0.9,"accuracy":0.34}"#;
     let swing: Swing = serde_json::from_str(old).unwrap();
     assert_eq!(swing.spin, Spin::NONE);
+    assert_eq!(swing.shot_type, ShotType::Normal);
     assert!(serde_json::to_value(&swing).unwrap().get("spin").is_none());
+    assert!(serde_json::to_value(&swing).unwrap().get("shot").is_none());
 
     // Recorded with cargo drive on Willow Bend before spin was introduced.
     let shot = world.simulate(&swing);
@@ -584,11 +684,11 @@ fn spin_changes_power_solution_club_choice_and_dispersion() {
     let wedge = Swing { power: 0.95, ..level_swing("wedge") };
     let distance = (world.reach(&wedge) + world.reach(&Swing { spin, ..wedge.clone() })) / 2.0;
     let target = Target { aim_deg: 0.0, distance };
-    let auto = |spin| world.clubs[auto_club(&world, target, spin).unwrap()].id.as_str();
+    let auto = |spin| world.clubs[auto_club(&world, target, spin, ShotType::Normal).unwrap()].id.as_str();
     assert_eq!(auto(Spin::NONE), "wedge");
     assert_eq!(auto(spin), "iron");
     let solve = |spin| {
-        let power = world.power_for("wedge", 0.0, distance, spin);
+        let power = world.power_for("wedge", 0.0, distance, spin, ShotType::Normal);
         let swing = Swing { power, spin, ..wedge.clone() };
         assert!((world.reach(&swing) - distance).abs() < 0.15);
         let at = world.simulate(&swing).contact().unwrap();
@@ -633,13 +733,13 @@ fn fringe_and_second_cut_share_the_warped_surface_and_lie_rules() {
         .find(|&y| w.hole.surface_at(4.5, y) == Surface::SecondCut).unwrap();
     w.ball.pos = w.hole.on_ground(fringe, 3.5);
     let target = aim::Target::cup(&w);
-    let auto = |w: &World, target| w.clubs[aim::auto_club(w, target, Spin::NONE).unwrap()].id.as_str().to_owned();
+    let auto = |w: &World, target| w.clubs[aim::auto_club(w, target, Spin::NONE, ShotType::Normal).unwrap()].id.as_str().to_owned();
     assert_eq!(auto(&w, target), "putter");
     assert_ne!(auto(&w, aim::Target { distance: 5.0, ..target }), "putter");
     assert!(Surface::Fringe.params().roll_friction > Surface::Green.params().roll_friction);
-    assert_eq!(w.stance(0.0, 0.0).lie.distance, 1.0);
+    assert_eq!(w.stance(0.0, 0.0, ShotType::Normal).lie.distance, 1.0);
     w.ball.pos = w.hole.on_ground(4.5, second);
-    let cut = w.stance(24.0, 0.0).lie;
+    let cut = w.stance(24.0, 0.0, ShotType::Normal).lie;
     assert_eq!(cut.distance, 0.95);
     assert!(cut.window.sweet < Surface::Fairway.lie(24.0).window.sweet);
     assert!(cut.window.sweet > Surface::Rough.lie(24.0).window.sweet);
@@ -652,28 +752,42 @@ fn a_tree_shot_preview_matches_play_and_is_seeded() {
     world.ball.pos = world.hole.on_ground(1.5, 3.22);
     assert_eq!(world.hole.trees(), make().trees());
     assert_ne!(world.hole.fingerprint(), tree_practice(serde_json::json!([])).unwrap().fingerprint());
-    let swing = Swing { club: "iron".into(), aim_deg: 0.0, power: 0.80, accuracy: 0.0, spin: Spin::NONE };
-    let preview = world.simulate(&swing);
-    assert_eq!(preview.tree_contact(), Some(trees::TreeHit::Canopy));
-    assert_eq!(world.reach(&swing), preview.contact().unwrap().dist_xy(world.ball.pos));
-    let mut events = world.step(Some(&swing));
-    let mut i = 1;
-    while world.phase == Phase::Moving {
-        events.extend(world.step(None));
-        assert_eq!(preview.path[i].pos, world.ball.pos);
-        i += 1;
+    let iron = Swing { power: 0.80, ..level_swing("iron") };
+    assert_eq!(world.simulate(&iron).tree_contact(), Some(trees::TreeHit::Canopy));
+    let punch = world.simulate(&Swing { shot_type: ShotType::Punch, ..iron });
+    assert!(!punch.events.iter().any(|e| matches!(e, Event::Tree { .. })));
+    assert!(punch.path.iter().any(|p| p.pos.x > 5.0));
+
+    for shot_type in ShotType::ALL {
+        let swing = Swing { power: 0.80, shot_type, ..level_swing("wedge") };
+        let encoded = serde_json::to_string(&swing).unwrap();
+        let replayed: Swing = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(swing, replayed);
+        let preview = world.simulate(&swing);
+        assert_eq!(world.reach(&swing), preview.aim_point().unwrap().dist_xy(world.ball.pos));
+        let mut actual = World::new(make(), clubs(), world.seed);
+        actual.ball.pos = world.ball.pos;
+        let mut events = actual.step(Some(&replayed));
+        let mut i = 1;
+        while actual.phase == Phase::Moving {
+            events.extend(actual.step(None));
+            assert_eq!(preview.path[i].pos, actual.ball.pos);
+            assert_eq!(preview.path[i].airborne, actual.ball.airborne);
+            i += 1;
+        }
+        assert_eq!(i, preview.path.len());
+        assert_eq!(serde_json::to_value(&events).unwrap(), serde_json::to_value(&preview.events).unwrap());
+        assert_eq!(preview.end.ball.pos, actual.ball.pos);
     }
-    assert_eq!(serde_json::to_value(&events).unwrap(), serde_json::to_value(&preview.events).unwrap());
-    assert_eq!(preview.end.ball.pos, world.ball.pos);
 }
 
 #[test]
 fn tree_blocked_power_finds_the_short_side_of_a_trunk() {
     let mut w = World::new(tree_practice(serde_json::json!([[5.0, 3.5, "oak"]])).unwrap(), clubs(), 1);
     w.ball.pos = w.hole.on_ground(2.0, 3.5);
-    let mut swing = Swing { club: "putter".into(), aim_deg: 0.0, power: 1.0, accuracy: 0.0, spin: Spin::NONE };
+    let mut swing = Swing { club: "putter".into(), aim_deg: 0.0, power: 1.0, accuracy: 0.0, spin: Spin::NONE, shot_type: ShotType::Normal };
     assert_eq!(w.simulate(&swing).tree_contact(), Some(trees::TreeHit::Trunk));
-    swing.power = w.power_for("putter", 0.0, 2.6, Spin::NONE);
+    swing.power = w.power_for("putter", 0.0, 2.6, Spin::NONE, ShotType::Normal);
     assert!(swing.power < 1.0);
     assert!((w.reach(&swing) - 2.6).abs() < 0.02);
     assert_eq!(w.simulate(&swing).tree_contact(), None);

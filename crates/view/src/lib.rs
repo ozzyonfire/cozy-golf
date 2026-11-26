@@ -92,6 +92,7 @@ pub struct Ui {
     pub club: String,
     pub auto_club: bool,
     pub spin: golf_sim::Spin,
+    pub shot_type: golf_sim::ShotType,
     pub aim_deg: f32,
     /// Power whose pure strike reaches the target (the notch on the meter).
     pub target_power: f32,
@@ -126,6 +127,7 @@ impl Ui {
             club: world.clubs.first().map(|c| c.name.clone()).unwrap_or_default(),
             auto_club: false,
             spin: golf_sim::Spin::NONE,
+            shot_type: golf_sim::ShotType::Normal,
             aim_deg: world.aim_to_cup_deg(),
             target_power: 0.0,
             meter: None,
@@ -501,12 +503,15 @@ impl Scene {
             out.rect_blend(x, y + 1, 2, 1, INK, if putt { 0.5 } else { 0.4 });
             out.rect(x, y, 2, 1, WHITE);
         };
-        if putt {
+        let punch = ui.shot_type == golf_sim::ShotType::Punch;
+        if putt || punch {
             let start = ui.preview[0].pos;
             let mut last = start;
-            let limit = ui.landing.map_or(2.25, |p| (p.dist_xy(start) - 0.23).min(2.25));
+            let trail_limit = if punch { f32::INFINITY } else { 2.25 };
+            let limit = ui.landing.map_or(trail_limit, |p| (p.dist_xy(start) - 0.23).min(trail_limit));
+            let spacing = if punch { 0.32 } else { 0.20 };
             for p in ui.preview.iter().skip(1).take_while(|p| p.pos.dist_xy(start) < limit) {
-                if p.pos.dist_xy(last) >= 0.20 {
+                if p.pos.dist_xy(last) >= spacing {
                     mark(out, p.pos);
                     last = p.pos;
                 }
@@ -525,7 +530,7 @@ impl Scene {
             let c = snap(cam.project(land));
             out.ellipse_ring(c, 5.0, 4.0, WHITE, 0.9);
             out.ellipse_ring((c.0, c.1 + 1.0), 5.0, 4.0, INK, 0.25);
-            // Carry in yards, on a tag beside the ring.
+            // Distance to the ring, on a tag beside it.
             let label = match ui.tree_contact {
                 Some(golf_sim::trees::TreeHit::Trunk) => "TRUNK".into(),
                 Some(golf_sim::trees::TreeHit::Canopy) => "CANOPY".into(),

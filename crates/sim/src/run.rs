@@ -355,6 +355,7 @@ mod tests {
             power,
             accuracy: 0.0,
             spin: crate::Spin::NONE,
+            shot_type: crate::ShotType::Normal,
         })
     }
 
