@@ -137,13 +137,17 @@ impl Surface {
                 spin_grip: 0.30,
                 ..CLEAN
             },
-            Self::Sand => Lie {
-                spin_grip: 0.40,
-                // Low-loft clubs dig in. High-loft clubs (including wedge variants) escape.
-                distance: 0.45 + 0.40 * ((loft - 24.0) / (45.0 - 24.0)).clamp(0.0, 1.0),
-                window: Window { sweet: 0.024, zone: 0.13 },
-                ..CLEAN
-            },
+            Self::Sand => {
+                // A sand wedge gives the most room for error. Very steep lob
+                // wedges trade away that forgiveness for a softer landing.
+                let escape = (1.0 - (loft - 56.0).abs() / 4.0).max(0.0);
+                Lie {
+                    spin_grip: 0.40,
+                    distance: 0.45 + 0.40 * ((loft - 24.0) / (45.0 - 24.0)).clamp(0.0, 1.0) + 0.18 * escape,
+                    window: Window { sweet: 0.024 + 0.010 * escape, zone: 0.13 + 0.03 * escape },
+                    ..CLEAN
+                }
+            }
             // Preserve the close-cut chip: a lofted club nips the ball up.
             Self::Green if loft > 0.0 => Lie { distance: 0.65 * 0.65, min_loft: 38.0, ..CLEAN },
             _ => CLEAN,

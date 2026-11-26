@@ -50,6 +50,7 @@ pub struct Layout {
     pub spin: Option<Circle>,
     pub shots: Option<[Rect; 3]>,
     club_scale: i32,
+    club_wrap: Option<usize>,
     pub sound: Rect,
     /// The swing meter track (above the bottom row, full width).
     pub meter: Rect,
@@ -189,8 +190,20 @@ pub fn layout(w: usize, h: usize, club: &str, show_shot_controls: bool) -> Layou
     let swing = Circle { cx: (w - 30) as f32 + 0.5, cy: (h - 30) as f32 + 0.5, r: 22.0 };
     let full_width = font::width(&name, 2).max(if show_shot_controls { 46 } else { 30 }) + 26;
     let spin_space = if show_shot_controls { 30 } else { 0 };
-    let club_scale = if 6 + full_width + spin_space + 2 <= w - 52 { 2 } else { 1 };
-    let cw = if club_scale == 2 { full_width } else { (font::width(&name, 1) + 14).max(56) };
+    let available = w - 52 - 6 - spin_space - 2;
+    let wrapped = name.rsplit_once(' ')
+        .map(|(first, last)| {
+            let width = font::width(first, 2).max(font::width(last, 2)) + 26;
+            (first.len(), width)
+        })
+        .filter(|&(_, width)| full_width > available && width <= available);
+    let (cw, club_scale, club_wrap) = if let Some((split, width)) = wrapped {
+        (width, 2, Some(split))
+    } else if full_width <= available {
+        (full_width, 2, None)
+    } else {
+        ((font::width(&name, 1) + 19).max(56), 1, None)
+    };
     let club = Rect { x: 6, y: h - CARD_H - 6, w: cw, h: CARD_H };
     let spin = show_shot_controls.then_some(Circle {
         cx: (club.x + club.w + 4) as f32 + SPIN_RADIUS,
@@ -213,6 +226,7 @@ pub fn layout(w: usize, h: usize, club: &str, show_shot_controls: bool) -> Layou
         spin,
         shots,
         club_scale,
+        club_wrap,
         sound,
         meter: Rect { x: 12, y: meter_y, w: (w - 24).min(260), h: 10 },
         unplayable: Rect { x: w - 79, y: meter_y - 65, w: 73, h: 23 },
@@ -545,13 +559,21 @@ pub(crate) fn draw(c: &mut Canvas, ui: &State<'_>, show_sound: bool) {
         let club = ui.club.to_uppercase();
         let r = lay.club;
         panel(c, r.x, r.y, r.w, r.h);
-        font::draw(c, r.x + 7, r.y + 6, "CLUB", GRASS[2], 1);
-        if ui.auto_club {
-            let x = r.x + r.w - 14 - font::width("AUTO", 1);
-            font::draw(c, x, r.y + 6, "AUTO", GRASS[2], 1);
+        if let Some(split) = lay.club_wrap {
+            font::draw(c, r.x + 7, r.y + 4, &club[..split], INK, 2);
+            font::draw(c, r.x + 7, r.y + 16, &club[split + 1..], INK, 2);
+            if ui.auto_club {
+                font::draw(c, r.x + r.w - 19, r.y + 13, "AUTO", GRASS[2], 1);
+            }
+        } else {
+            font::draw(c, r.x + 7, r.y + 6, "CLUB", GRASS[2], 1);
+            if ui.auto_club {
+                let x = r.x + r.w - 14 - font::width("AUTO", 1);
+                font::draw(c, x, r.y + 6, "AUTO", GRASS[2], 1);
+            }
+            let y = if lay.club_scale == 1 { 16 } else { 15 };
+            font::draw(c, r.x + 7, r.y + y, &club, INK, lay.club_scale);
         }
-        let y = if lay.club_scale == 1 { 16 } else { 15 };
-        font::draw(c, r.x + 7, r.y + y, &club, INK, lay.club_scale);
         let ax = r.x + r.w - 10;
         for k in 0..3 {
             c.rect(ax + 1 - k, r.y + 8 + k, 1 + 2 * k, 1, INK);

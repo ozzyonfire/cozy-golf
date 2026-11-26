@@ -269,6 +269,45 @@ fn level_swing(club: &str) -> Swing {
 }
 
 #[test]
+fn starter_bag_carry_increases_in_order_and_replays_exactly() {
+    let world = flat_lie('F');
+    let mut previous = None;
+    for club in &world.clubs {
+        let swing = level_swing(&club.id);
+        let shot = world.simulate(&swing);
+        let carry = if club.launch_deg == 0.0 {
+            assert!(shot.path.iter().all(|point| !point.airborne));
+            0.0
+        } else {
+            shot.contact().unwrap().dist_xy(world.ball.pos)
+        };
+        assert!(previous.is_none_or(|last| carry > last), "{} carried {carry} tiles after {previous:?}", club.id);
+        previous = Some(carry);
+
+        let encoded = serde_json::to_string(&swing).unwrap();
+        let replay = world.simulate(&serde_json::from_str(&encoded).unwrap());
+        assert_eq!(replay.end.ball.pos, shot.end.ball.pos);
+        assert_eq!(replay.end.tick, shot.end.tick);
+        assert_eq!(
+            serde_json::to_value((&replay.path, &replay.events)).unwrap(),
+            serde_json::to_value((&shot.path, &shot.events)).unwrap(),
+        );
+    }
+}
+
+#[test]
+fn sand_wedge_is_the_most_forgiving_bunker_club() {
+    let world = flat_lie('S');
+    let sand = world.club("sand_wedge").unwrap();
+    let sand_lie = world.stance(sand.launch_deg, 0.0, ShotType::Normal).lie;
+    for club in world.clubs.iter().filter(|club| club.id != sand.id) {
+        let lie = world.stance(club.launch_deg, 0.0, ShotType::Normal).lie;
+        assert!(sand_lie.window.sweet > lie.window.sweet, "{}", club.id);
+        assert!(sand_lie.distance > lie.distance, "{}", club.id);
+    }
+}
+
+#[test]
 fn shot_types_trade_carry_for_rollout_or_height() {
     let world = flat_lie('F');
     let wedge = Swing { power: 0.9, ..level_swing("wedge") };
@@ -313,7 +352,7 @@ fn auto_club_and_power_use_the_selected_shots_target_point() {
     assert_eq!(pick(&world, target, ShotType::Normal), "putter");
     for shot_type in [ShotType::Punch, ShotType::Flop] {
         let club = pick(&world, target, shot_type);
-        assert_eq!(club, "wedge");
+        assert_eq!(shot_type.for_loft(world.club(&club).unwrap().launch_deg), shot_type);
         let power = world.power_for(&club, target.aim_deg, target.distance, Spin::NONE, shot_type);
         let swing = Swing { shot_type, aim_deg: target.aim_deg, power, ..level_swing(&club) };
         let preview = world.simulate(&swing);
@@ -331,6 +370,7 @@ fn auto_club_and_power_use_the_selected_shots_target_point() {
 
     let far = aim::Target { distance: 20.0, ..target };
     assert_eq!(pick(&world, far, ShotType::Flop), "wedge");
+    assert_eq!(pick(&world, aim::Target { distance: 0.4, ..target }, ShotType::Flop), "lob_wedge");
 }
 
 #[test]
@@ -554,18 +594,17 @@ fn sidehill_preview_matches_the_pure_strike_and_replays() {
 #[test]
 fn auto_club_selects_for_distance_and_lie() {
     use golf_sim::aim::{Target, auto_club};
-    let fairway = flat_lie('F');
     let pick = |world: &World, distance| {
         let target = Target { aim_deg: 0.0, distance };
         world.clubs[auto_club(world, target, Spin::NONE, ShotType::Normal).unwrap()].id.clone()
     };
-    for (distance, expected) in [(11.0, "driver"), (8.0, "iron"), (4.0, "wedge")] {
-        assert_eq!(pick(&fairway, distance), expected);
-    }
     assert_eq!(pick(&flat_lie('G'), 11.0), "putter");
-    assert_eq!(pick(&flat_lie('S'), 4.0), "wedge");
-    let near_wedge_limit = fairway.reach(&Swing { power: 0.97, ..level_swing("wedge") });
-    assert_eq!(pick(&fairway, near_wedge_limit), "iron");
+    assert_eq!(pick(&flat_lie('S'), 4.0), "sand_wedge");
+    let fairway = flat_lie('F');
+    for club in fairway.clubs.iter().filter(|club| club.launch_deg > 0.0) {
+        let target = fairway.reach(&level_swing(&club.id)) - 0.01;
+        assert_eq!(pick(&fairway, target), club.id);
+    }
 }
 
 #[test]
@@ -581,14 +620,14 @@ fn auto_club_uses_the_players_bag_and_variant_reach() {
     variant.id = upgrade.id.clone();
     variant.speed *= speed_scale;
 
-    let normal_reach = world.reach(&level_swing("driver"));
+    let normal_reach = world.reach(&level_swing("iron"));
     let far = Target { aim_deg: 0.0, distance: normal_reach + 0.6 };
     assert_eq!(world.clubs[auto_club(&world, far, Spin::NONE, ShotType::Normal).unwrap()].id, "driver");
     world.clubs.push(variant);
     world.clubs.reverse();
     assert_eq!(world.clubs[auto_club(&world, far, Spin::NONE, ShotType::Normal).unwrap()].id, "long_driver");
-    world.clubs.retain(|club| club.id != "iron");
-    let nearer = Target { distance: normal_reach - 2.0, ..far };
+    let driver_reach = world.reach(&level_swing("driver"));
+    let nearer = Target { distance: driver_reach - 0.01, ..far };
     assert_eq!(world.clubs[auto_club(&world, nearer, Spin::NONE, ShotType::Normal).unwrap()].id, "driver");
 }
 
@@ -597,10 +636,11 @@ fn manual_club_sticks_until_target_moves_or_the_next_shot() {
     use golf_sim::aim::{ClubSelection, Target};
     let world = flat_lie('F');
     let target = Target { aim_deg: 359.0, distance: 4.0 };
+    let driver = world.clubs.iter().position(|club| club.id == "driver").unwrap();
     let mut selection = ClubSelection::default();
     selection.reset(&world, target, Spin::NONE, ShotType::Normal);
-    assert_eq!(world.clubs[selection.index()].id, "wedge");
-    selection.override_with(0, target);
+    assert_eq!(world.clubs[selection.index()].id, "sand_wedge");
+    selection.override_with(driver, target);
     for distance in [4.2, 4.4, 4.6] {
         selection.retarget(&world, Target { aim_deg: 1.0, distance }, Spin::NONE, ShotType::Normal);
         assert_eq!(world.clubs[selection.index()].id, "driver");
@@ -608,14 +648,14 @@ fn manual_club_sticks_until_target_moves_or_the_next_shot() {
     }
     selection.retarget(&world, Target { distance: 4.8, ..target }, Spin::NONE, ShotType::Normal);
     assert!(selection.is_auto());
-    assert_eq!(world.clubs[selection.index()].id, "wedge");
-    selection.override_with(0, target);
+    assert_eq!(world.clubs[selection.index()].id, "gap_wedge");
+    selection.override_with(driver, target);
     selection.retarget(&world, Target { aim_deg: 15.0, ..target }, Spin::NONE, ShotType::Normal);
     assert!(selection.is_auto());
-    selection.override_with(0, target);
+    selection.override_with(driver, target);
     selection.reset(&world, target, Spin::NONE, ShotType::Normal);
     assert!(selection.is_auto());
-    assert_eq!(world.clubs[selection.index()].id, "wedge");
+    assert_eq!(world.clubs[selection.index()].id, "sand_wedge");
 }
 
 #[test]
@@ -742,12 +782,14 @@ fn spin_changes_power_solution_club_choice_and_dispersion() {
     use golf_sim::aim::{Target, auto_club, dispersion};
     let world = flat_lie('F');
     let spin = Spin { top: 1.0, side: 0.0 };
-    let wedge = Swing { power: 0.95, ..level_swing("wedge") };
-    let distance = (world.reach(&wedge) + world.reach(&Swing { spin, ..wedge.clone() })) / 2.0;
+    let wedge = level_swing("wedge");
+    let threshold = |swing: &Swing| (world.reach(swing) + world.reach(&Swing { spin, ..swing.clone() })) / 2.0;
+    let distance = threshold(&wedge);
     let target = Target { aim_deg: 0.0, distance };
     let auto = |spin| world.clubs[auto_club(&world, target, spin, ShotType::Normal).unwrap()].id.as_str();
     assert_eq!(auto(Spin::NONE), "wedge");
-    assert_eq!(auto(spin), "iron");
+    assert_eq!(auto(spin), "mid_iron");
+    let distance = threshold(&Swing { power: 0.95, ..wedge.clone() });
     let solve = |spin| {
         let power = world.power_for("wedge", 0.0, distance, spin, ShotType::Normal);
         let swing = Swing { power, spin, ..wedge.clone() };

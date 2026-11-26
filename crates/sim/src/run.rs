@@ -80,11 +80,7 @@ impl Run {
                 },
             )?);
         }
-        let starters: Vec<_> = STARTER_CLUBS
-            .iter()
-            .filter_map(|id| clubs.iter().find(|club| club.id == *id).cloned())
-            .collect();
-        if starters.len() != STARTER_CLUBS.len() {
+        if !STARTER_CLUBS.iter().all(|id| clubs.iter().any(|club| club.id == *id)) {
             return Err(vec![Diagnostic {
                 file: "clubs.json".into(),
                 at: "clubs".into(),
@@ -92,6 +88,7 @@ impl Run {
                 hint: Some("load the same clubs used to validate run.json".into()),
             }]);
         }
+        let starters = clubs.to_vec();
         let round = Round::new_with(holes, |hole| {
             World::new(hole, starters.clone(), hole_seeds[0])
         })
@@ -401,9 +398,9 @@ mod tests {
                 original.apply(RunInput::Advance).unwrap();
                 assert_eq!(original.world().club(&id).is_some(), is_club);
                 assert!(
-                    STARTER_CLUBS
+                    original.starters
                         .iter()
-                        .all(|id| original.world().club(id).is_some())
+                        .all(|club| original.world().club(&club.id).is_some())
                 );
             }
         }
@@ -472,6 +469,8 @@ mod tests {
     fn generated_seed_replays_a_gentle_stop_without_scoring_unfinished_hole() {
         let (clubs, data) = content();
         let mut original = Run::new(123, &clubs, data.clone()).unwrap();
+        assert!(original.world().clubs.iter().map(|club| &club.id)
+            .eq(clubs.iter().map(|club| &club.id)));
         let par = original.world().hole.par;
         for _ in 0..par {
             original.apply(putt(0.0)).unwrap();

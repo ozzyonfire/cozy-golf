@@ -76,12 +76,34 @@ right spin. Both axes run from -1 to 1 and default to 0. Positive `top` is
 topspin and positive `side` curves right of travel. Omit `club` to use the
 automatic choice for the pin distance and shot type. `"shot"` accepts
 `"normal"` (the default), `"punch"`, and `"flop"`. The same field works with
-`--preview`, for example `--preview '{"club":"wedge","power":0.7,"shot":"flop"}'`.
+`--preview`, for example `--preview '{"club":"lob_wedge","power":0.7,"shot":"flop"}'`.
 Each `run` shot report includes the effective `shot`.
 The swing meter sets `accuracy` to 0
 for a pure strike, -1 for a full hook, or +1 for a full slice. Check the
 rendered PNGs. After tuning physics or editing a hole, run
 `autoplay` on every hole and read the `verdict`.
+
+## Club bag
+
+`content/clubs.json` lists the eight starter clubs in ascending flat-ground
+carry order. Use these IDs in shots, previews, and `cargo drive best --club ID`.
+
+| ID | Club | Approx. pure full-power carry |
+| --- | --- | ---: |
+| `putter` | Putter | 0 yd |
+| `lob_wedge` | Lob Wedge | 22 yd |
+| `sand_wedge` | Sand Wedge | 41 yd |
+| `gap_wedge` | Gap Wedge | 61 yd |
+| `wedge` | Pitching Wedge | 82 yd |
+| `mid_iron` | 8-Iron | 100 yd |
+| `driver` | Driver | 114 yd |
+| `iron` | 5-Iron | 117 yd |
+
+The table measures the first bounce on level fairway without wind or spin.
+The driver launches lower and can roll farther. The four original IDs keep
+their original shot physics. Acorn Trail starts with the whole bag and appends
+earned variants. Steady Iron still upgrades `iron` and Spin Wedge still
+upgrades `wedge`.
 
 ## Content format (holes)
 
@@ -151,10 +173,12 @@ Second cut takes 5% off nominal distance and tightens the strike window slightly
   ring = move the target, SWING = three-tap meter (below; while it runs a tap
   anywhere counts), club card = next club, double-tap or C = recenter. Keys:
   arrows L/R aim, W/S distance, Up/Down club, Space = meter, Esc cancels.
-  The game picks a club for the target when it moves or resets to the cup.
-  On the green it picks a putter. The club card shows AUTO until you choose
-  a club manually. That override lasts until the target moves 7.5 yards
-  from where you chose it or the next shot starts.
+  AUTO picks the shortest full-power reach that covers the target with the
+  current lie, spin and shot type. When the target is out of range, it uses
+  the club that gets farthest with rollout. For normal shots, it uses the
+  putter on the green and on fringe within 35 yards. The club card shows AUTO
+  until you choose a club manually. That override lasts until the target
+  moves 7.5 yards from where you chose it or the next shot starts.
   Tap or drag the ball beside the club card to set spin. Up adds topspin,
   down adds backspin, and left/right add side spin. Tap the center or press X
   to clear it. Q/E adjust side spin and T/F adjust top/backspin. Spin resets
@@ -179,9 +203,10 @@ Second cut takes 5% off nominal distance and tightens the strike window slightly
   starts on the putter.
 - Flop flies steeply with short carry and a soft bounce. Thick rough and sand
   further shorten it and tighten its strike window. It requires a club with
-  at least 40° of loft, including wedge variants. Selecting FLOP in the HUD
-  picks an eligible club if needed. An explicit flop with a lower-loft club
-  plays as normal. A putter always rolls as normal.
+  at least 40° of loft. The lob wedge gives the steepest flop for short
+  targets. Selecting FLOP in the HUD picks an eligible club if needed.
+  An explicit flop with a lower-loft club plays as normal. A putter always
+  rolls as normal.
 - The dotted outline shows the target-point spread for small power and
   swing-meter timing errors. It uses the same sim as the ring, including the
   current lie, slope, wind, spin and bag upgrades. It is cached with the pure shot
@@ -198,7 +223,8 @@ Second cut takes 5% off nominal distance and tightens the strike window slightly
   the sweet band = pure; leaving the zone = full slice).
 - Lie: the HUD shows the surface under the ball. Rough and thick rough reduce
   nominal distance (15% and 30%) and narrow the meter window. Thick rough also
-  increases miss curve. Use high loft to escape bunkers. Lie effects are tuned
+  increases miss curve. The sand wedge has the widest bunker strike window
+  and loses the least carry in sand. Lie effects are tuned
   together in `crates/sim/src/lie.rs` and run through the same launch for actual shots
   and previews. Putts still use the two-tap meter. Driver `run` reports the
   starting `lie` and ending `surface` of each shot.
