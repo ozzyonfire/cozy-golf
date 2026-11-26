@@ -135,6 +135,12 @@ Holes are tall (portrait): tee near the bottom, cup near the top.
   together in `crates/sim/src/lie.rs` and run through the same launch for actual shots
   and previews. Putts still use the two-tap meter. Driver `run` reports the
   starting `lie` and ending `surface` of each shot.
+- Stance slope: the ground gradient at the ball is split along and across the
+  aim. Noticeable grades change full-swing loft, carry, rollout, strike window
+  or direction through the same lie used by the preview. The lie badge shows
+  the active grade for a right-handed stance. Putts keep their usual slope
+  physics. Driver `run` reports `stance_slope` (degrees) and `slope_effect`
+  per shot. Stage positions with `--ball x,y`.
 - In the sim a miss turns the launch by `MISS_AIM_DEG`, curves the flight
   sideways (`World::curve`, `MISS_CURVE`) and loses `MISS_SPEED_LOSS` speed.
 - Check layouts headlessly: default size is portrait (`--touch true` for touch

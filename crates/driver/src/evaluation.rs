@@ -182,7 +182,7 @@ impl Bot {
                 .map(|best| best.swing)
         } else {
             let swing = plan(world)?;
-            let meter = world.swing_meter(world.club(&swing.club)?);
+            let meter = world.swing_meter(world.club(&swing.club)?, swing.aim_deg);
             Some(strike(swing, meter, self.skill, &mut self.timing))
         }
     }
@@ -270,16 +270,17 @@ fn plan(world: &World) -> Option<Swing> {
     // carry plus expected rollout gives an initial power for the intended target.
     // A slightly shorter or longer preview checks for terrain and wind effects.
     for club in world.clubs.iter().filter(|club| club.launch_deg > 0.0) {
-        let lie = surface.lie(club.launch_deg);
-        let loft = lie.launch_angle(club.launch_deg);
-        let speed = lie.launch_speed(club.speed);
-        let range = speed * speed * math::sin(2.0 * math::rad(loft)) / GRAVITY;
-        let power = math::sqrt(distance / range).min(1.0);
         for offset in [0.0, -13.0, 13.0, -26.0, 26.0] {
+            let aim_deg = base + offset;
+            let lie = world.stance(club.launch_deg, aim_deg).lie;
+            let loft = lie.launch_angle(club.launch_deg);
+            let speed = lie.launch_speed(club.speed);
+            let range = speed * speed * math::sin(2.0 * math::rad(loft)) / GRAVITY;
+            let power = math::sqrt(distance / range).min(1.0);
             for scale in [1.0, 0.87, 1.12] {
                 let swing = Swing {
                     club: club.id.clone(),
-                    aim_deg: base + offset,
+                    aim_deg,
                     power: (power * scale).min(1.0),
                     accuracy: 0.0,
                 };
