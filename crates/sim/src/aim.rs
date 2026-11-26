@@ -3,7 +3,6 @@
 use crate::{Phase, ShotType, Spin, Surface, Swing, V3, World, math};
 use serde::Serialize;
 
-const COMFORTABLE_POWER: f32 = 0.95;
 /// One target tile represents ten yards. Compare to the original override
 /// position so many small edits can add up to a significant move.
 const OVERRIDE_DISTANCE: f32 = 0.75;
@@ -31,10 +30,9 @@ impl Target {
     }
 }
 
-/// Prefer loft when a pure strike can reach at 95% power. For equal loft,
-/// prefer the shorter club. If no club is comfortable, use the shortest
-/// that still reaches at full power, or the farthest contact or finish
-/// after rollout. Normal selects putting clubs on the green and nearby fringe.
+/// Use the shortest simulated reach that covers the target. If no club
+/// reaches, use the one that gets farthest with rollout. Normal selects
+/// putting clubs on the green and nearby fringe.
 pub fn auto_club(world: &World, target: Target, spin: Spin, shot_type: ShotType) -> Option<usize> {
     let surface = world.surface();
     let putting = shot_type == ShotType::Normal
@@ -47,7 +45,6 @@ pub fn auto_club(world: &World, target: Target, spin: Spin, shot_type: ShotType)
     if !has_matching_club && shot_type != ShotType::Normal {
         return auto_club(world, target, spin, ShotType::Normal);
     }
-    let mut comfortable = None::<(usize, f32, f32)>;
     let mut reachable = None::<(usize, f32)>;
     let mut longest = None::<(usize, f32)>;
     for (index, club) in world.clubs.iter().enumerate() {
@@ -57,7 +54,7 @@ pub fn auto_club(world: &World, target: Target, spin: Spin, shot_type: ShotType)
         let mut swing = Swing {
             club: club.id.clone(),
             aim_deg: target.aim_deg,
-            power: COMFORTABLE_POWER,
+            power: 1.0,
             accuracy: 0.0,
             spin,
             shot_type,
@@ -68,31 +65,18 @@ pub fn auto_club(world: &World, target: Target, spin: Spin, shot_type: ShotType)
             swing.power = world.power_for(&club.id, target.aim_deg, target.distance, spin, shot_type);
             reach = world.reach(&swing);
         }
-        if reach >= target.distance {
-            if comfortable.is_none_or(|(_, loft, range)| {
-                club.launch_deg > loft || (club.launch_deg == loft && reach < range)
-            }) {
-                comfortable = Some((index, club.launch_deg, reach));
-            }
-        } else if comfortable.is_none() {
+        if reach >= target.distance && reachable.is_none_or(|(_, range)| reach < range) {
+            reachable = Some((index, reach));
+        } else if reachable.is_none() {
             swing.power = 1.0;
-            let shot = world.simulate(&swing);
-            let reach = shot.aim_point().map_or(0.0, |p| p.dist_xy(world.ball.pos));
-            if reach >= target.distance {
-                if reachable.is_none_or(|(_, range)| reach < range) {
-                    reachable = Some((index, reach));
-                }
-            } else if reachable.is_none() {
-                let finish = reach.max(shot.end.ball.pos.dist_xy(world.ball.pos));
-                if longest.is_none_or(|(_, range)| finish > range) {
-                    longest = Some((index, finish));
-                }
+            let finish = world.simulate(&swing).end.ball.pos.dist_xy(world.ball.pos);
+            let range = contact.map_or(finish, |(at, _)| at.dist_xy(world.ball.pos).max(finish));
+            if longest.is_none_or(|(_, best)| range > best) {
+                longest = Some((index, range));
             }
         }
     }
-    comfortable
-        .map(|(index, _, _)| index)
-        .or_else(|| reachable.or(longest).map(|(index, _)| index))
+    reachable.or(longest).map(|(index, _)| index)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

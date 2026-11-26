@@ -639,8 +639,8 @@ pub fn parse_run_content(
         }
         match &upgrade.reward {
             Reward::Club { base, speed_scale, miss_scale, roll_scale } => {
-                if !STARTER_CLUBS.contains(&base.as_str()) {
-                    d.push(&at, format!("unknown starter club '{base}'"), Some("choose driver, iron, wedge or putter"));
+                if !clubs.iter().any(|club| club.id == *base) {
+                    d.push(&at, format!("unknown starter club '{base}'"), Some("choose an id from clubs.json"));
                 }
                 for (label, scale, min, max) in [
                     ("speed_scale", speed_scale, 0.5, 1.5),
