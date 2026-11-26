@@ -1,3 +1,4 @@
+use golf_sim::content::{ItemEffect, Reward};
 use golf_sim::run::{Run, RunInput, RunPhase};
 use golf_sim::{Event, Round, RoundInput, World};
 use golf_view::{
@@ -32,6 +33,35 @@ impl Game {
         let world = Self::active_world(&self.round, self.run.as_ref());
         self.scene.on_step(world, &events);
         events
+    }
+
+    pub(crate) fn press_pouch(&mut self, slot: usize) {
+        let Some(run) = self.run.as_mut() else { return };
+        let Some(card) = run.pouch().nth(slot) else {
+            return;
+        };
+        let Reward::Item { effect } = card.reward else {
+            return;
+        };
+        if self.pouch_focus != Some(slot) || run.world().can_use_item(effect).is_err() {
+            self.pouch_focus = Some(slot);
+            return;
+        }
+        if let Err(reason) = run.apply(RunInput::UseItem { slot }) {
+            self.toast(reason);
+            return;
+        }
+        self.pouch_focus = None;
+        self.preview = None;
+        self.audio.emit(&[], &[UiTransition::RoundAction]);
+        if effect == ItemEffect::Mulligan {
+            self.scene.rig.recenter();
+            self.reset_target();
+            self.toast("Shot undone");
+        } else if self.selection.is_auto() {
+            self.selection
+                .reset(run.world(), self.target, self.spin, self.shot_type);
+        }
     }
 
     pub(crate) fn start_run(&mut self) {

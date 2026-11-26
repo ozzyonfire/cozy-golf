@@ -1,11 +1,11 @@
 use std::path::{Path, PathBuf};
 
 use golf_driver::evaluation::{Bot, Skill};
-use golf_sim::content::{Reward, RunContent, parse_run_content};
+use golf_sim::content::{ItemEffect, Reward, RunContent, Upgrade, parse_run_content};
 use golf_sim::rng::Rng;
 use golf_sim::run::{Run, RunInput, RunPhase, RunReplay};
-use golf_sim::{Club, Swing};
-use golf_view::run::Screen;
+use golf_sim::{Club, Surface, Swing, World};
+use golf_view::run::{PouchItem, Screen};
 use golf_view::{Canvas, art::Art};
 use serde::Serialize;
 use serde_json::json;
@@ -27,6 +27,42 @@ pub fn load_content(args: &Args, clubs: &[Club]) -> Result<RunContent, String> {
         }
     }
     Ok(data)
+}
+
+pub fn staged_items(args: &Args, clubs: &[Club]) -> Result<Vec<Upgrade>, String> {
+    let Some(ids) = args.get("items") else {
+        return Ok(Vec::new());
+    };
+    let content = load_content(args, clubs)?;
+    let ids: Vec<_> = ids.split(',').map(str::trim).collect();
+    if ids.len() > golf_sim::run::POUCH_CAPACITY {
+        return Err(format!(
+            "--items: at most {} items",
+            golf_sim::run::POUCH_CAPACITY
+        ));
+    }
+    ids.into_iter()
+        .map(|id| {
+            content
+                .upgrades()
+                .iter()
+                .find(|u| u.id == id && matches!(u.reward, Reward::Item { .. }))
+                .cloned()
+                .ok_or_else(|| format!("--items: unknown item '{id}'"))
+        })
+        .collect()
+}
+
+pub fn pouch_ui<'a>(
+    ui: &mut golf_view::Ui,
+    world: &World,
+    cards: impl Iterator<Item = &'a Upgrade>,
+    args: &Args,
+) {
+    ui.pouch = cards
+        .filter_map(|card| PouchItem::from_card(card, world))
+        .collect();
+    ui.pouch_focus = args.get("pouch-focus").and_then(|i| i.parse().ok());
 }
 
 #[derive(Serialize)]
@@ -93,7 +129,9 @@ fn choose(run: &mut Run, policy: &str, picks: &mut Vec<Pick>, rng: &mut Rng) -> 
             .position(|u| {
                 matches!(
                     (&u.reward, policy),
-                    (Reward::Relic { .. }, "relic") | (Reward::Club { .. }, "club")
+                    (Reward::Relic { .. }, "relic")
+                        | (Reward::Club { .. }, "club")
+                        | (Reward::Item { .. }, "item")
                 )
             })
             .unwrap_or(0)
@@ -117,6 +155,24 @@ fn play_hole(run: &mut Run, skill: Skill) -> Result<(), String> {
             run.apply(RunInput::Relief(choice))?;
             continue;
         }
+        let item_slot = run.pouch().position(|card| {
+            let Reward::Item { effect } = card.reward else {
+                return false;
+            };
+            let world = run.world();
+            world.can_use_item(effect).is_ok()
+                && match effect {
+                    ItemEffect::Mulligan => {
+                        world.last_rest.dist_xy(world.hole.cup)
+                            <= world.ball.pos.dist_xy(world.hole.cup)
+                    }
+                    ItemEffect::StillAir => world.surface() != Surface::Green,
+                    _ => true,
+                }
+        });
+        if let Some(slot) = item_slot {
+            run.apply(RunInput::UseItem { slot })?;
+        }
         let swing = bot
             .next_swing(run.world())
             .ok_or("autoplay found no shot")?;
@@ -127,8 +183,8 @@ fn play_hole(run: &mut Run, skill: Skill) -> Result<(), String> {
 
 pub fn simulate(args: &Args) -> Result<(), String> {
     let policy = args.get("picks").unwrap_or("first");
-    if !matches!(policy, "first" | "random" | "relic" | "club") {
-        return Err("--picks must be first, random, relic or club".into());
+    if !matches!(policy, "first" | "random" | "relic" | "club" | "item") {
+        return Err("--picks must be first, random, relic, club or item".into());
     }
     let skill = args.get("skill").unwrap_or("perfect").parse::<Skill>()?;
     let (mut run, mut picks) = setup(args)?;
@@ -183,6 +239,9 @@ fn report(run: &Run, picks: &[Pick], seed: u64) -> serde_json::Value {
         "picks": picks,
         "routes": run.route_picks(),
         "relief": run.relief_taken(),
+        "items_gained": run.items_gained(),
+        "items_used": run.items_used(),
+        "pouch": run.pouch().map(|u| &u.id).collect::<Vec<_>>(),
         "relics": run.relics().map(|(u, _)| &u.id).collect::<Vec<_>>(),
     })
 }
@@ -247,6 +306,13 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
         } else {
             let mut ui = ui_for(run.world(), args, None);
             ui.hole_no = run.index() + 1;
+            super::aim_preview(run.world(), args, &mut ui)?;
+            let staged = staged_items(args, &run.world().clubs)?;
+            if staged.is_empty() {
+                pouch_ui(&mut ui, run.world(), run.pouch(), args);
+            } else {
+                pouch_ui(&mut ui, run.world(), staged.iter(), args);
+            }
             scene.render_run_play(&run, &ui, &mut course, display.ui);
         }
         write_frame_png(

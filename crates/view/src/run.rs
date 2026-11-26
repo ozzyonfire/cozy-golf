@@ -2,13 +2,47 @@
 
 use std::borrow::Cow;
 
-use golf_sim::content::Reward;
+use golf_sim::World;
+use golf_sim::content::{ItemEffect, Reward, Upgrade};
 use golf_sim::run::{HOLES, MAX_ACORNS, Modifier, RoutePreview, Run, RunPhase, START_ACORNS};
 
 use crate::art::Art;
 use crate::hud::{Rect, panel};
 use crate::palette::{CREAM_DARK, GRASS, INK, SAND, SHADOW};
 use crate::{Canvas, font, round, yards};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PouchItem {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub unavailable: Option<&'static str>,
+}
+
+impl PouchItem {
+    pub fn from_card(card: &Upgrade, world: &World) -> Option<Self> {
+        let Reward::Item { effect } = card.reward else {
+            return None;
+        };
+        let unavailable = world.can_use_item(effect).err();
+        Some(Self {
+            id: card.id.clone(),
+            name: card.name.clone(),
+            description: card.description.clone(),
+            unavailable,
+        })
+    }
+}
+
+pub(crate) fn active_item_label(effect: ItemEffect) -> &'static str {
+    match effect {
+        ItemEffect::StillAir => "STILL AIR",
+        ItemEffect::LaserLine => "LASER LINE",
+        ItemEffect::SandRake => "SAND RAKE",
+        ItemEffect::LuckyTee => "LUCKY TEE",
+        ItemEffect::Mulligan => "MULLIGAN",
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
@@ -42,7 +76,7 @@ struct Card {
     id: String,
     name: String,
     description: String,
-    is_club: bool,
+    category: &'static str,
 }
 
 impl Menu {
@@ -59,7 +93,11 @@ impl Menu {
                     id: upgrade.id.clone(),
                     name: upgrade.name.to_uppercase(),
                     description: upgrade.description.to_uppercase(),
-                    is_club: matches!(upgrade.reward, Reward::Club { .. }),
+                    category: match upgrade.reward {
+                        Reward::Club { .. } => "CLUB",
+                        Reward::Relic { .. } => "BALL RELIC",
+                        Reward::Item { .. } => "SINGLE USE",
+                    },
                 })
                 .collect(),
             complete: run.phase() == RunPhase::Complete,
@@ -232,7 +270,7 @@ pub fn layout(w: usize, h: usize, screen: Screen, route_count: usize) -> Layout 
     }
 }
 
-fn icon(c: &mut Canvas, name: &str, x: i32, y: i32) {
+pub(crate) fn icon(c: &mut Canvas, name: &str, x: i32, y: i32) {
     let art = Art::get();
     c.blit(
         art.get_sprite(name).unwrap_or_else(|| art.sprite("ball")),
@@ -316,7 +354,7 @@ pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
                 if r.w < 156 {
                     "PICK AFTER EACH HOLE."
                 } else {
-                    "PICK AN UPGRADE AND YOUR ROUTE."
+                    "PICK A REWARD AND YOUR ROUTE."
                 },
                 1,
             );
@@ -325,7 +363,7 @@ pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
         Screen::Offer => {
             let compact = lay.offers[0].h < 30;
             let header = if compact { 5 } else { 11 };
-            copy(c, r, r.y + header, "PICK AN UPGRADE", 2);
+            copy(c, r, r.y + header, "PICK A REWARD", 2);
             copy(
                 c,
                 r,
@@ -343,11 +381,7 @@ pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
                 let wide = b.h > 45;
                 panel(c, b.x, b.y, b.w, b.h);
                 c.rect(b.x + 2, b.y + 2, b.w - 4, b.h - 5, SAND[4]);
-                let label = if upgrade.is_club {
-                    "CLUB"
-                } else {
-                    "BALL RELIC"
-                };
+                let label = upgrade.category;
                 let category = format!("{}  {label}", i + 1);
                 let name = &upgrade.name;
                 let info = &upgrade.description;
@@ -405,13 +439,7 @@ pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
             if let Some(modifier) = menu.modifier {
                 line(c, r, row(76));
                 copy(c, r, row(85), &modifier.name().to_uppercase(), 2);
-                copy(
-                    c,
-                    r,
-                    row(107),
-                    &bonus_label(modifier.bonus()),
-                    1,
-                );
+                copy(c, r, row(107), &bonus_label(modifier.bonus()), 1);
             }
             round::action(c, lay.action, "TEE OFF");
         }

@@ -47,17 +47,19 @@ commands:
       game does, e.g. --screen-size 2560x1440 --dpi 1 for a big desktop browser.
       --scale N multiplies the output (default 1 with --screen-size, otherwise 2).
       --settle TICKS keeps time running after the last shot so effects play out.
+      --items ID[,ID] supplies a pouch for use_item actions in --shots.
 
   run --screen title|intro|holed|scorecard|summary [--png FILE] [--size WxH | --screen-size WxH] [--zoom min|max|OFFSET] [--muted true]
       Stage a round screen with sample scores. --hole-no N sets the backdrop.
 
   run --screen runstart|offer|route|runintro|runstatus|runend [--seed N] [--replay FILE] [--png FILE]
       [--size WxH | --screen-size WxH] [--zoom min|max|OFFSET]
-      Stage a run screen, optionally using a saved replay.
+      Stage a run screen, optionally using a saved replay. For runstatus, --items ID[,ID]
+      stages the pouch and --pouch-focus SLOT opens its tooltip (zero-based).
 
-  runsim [--seed N] [--skill novice|casual|good|perfect] [--picks first|random|relic|club] [--out FILE]
+  runsim [--seed N] [--skill novice|casual|good|perfect] [--picks first|random|relic|club|item] [--out FILE]
   runsim --replay FILE
-      Autoplay or replay an Acorn Trail run and report scores, offers and picks.
+      Autoplay or replay Acorn Trail and report scores, picks and item activity.
 
   round --replay FILE [--png FILE] [--size WxH | --screen-size WxH] [--zoom min|max|OFFSET]
       Play a round replay and report per-hole scores and the total.
@@ -239,13 +241,23 @@ enum Command {
 enum ScriptAction {
     DeclareUnplayable,
     Relief(ReliefChoice),
+    UseItem { slot: usize },
 }
 
 impl ScriptAction {
-    fn apply(self, world: &mut World) -> Result<Vec<Event>, String> {
+    fn apply(self, world: &mut World, pouch: &mut Vec<golf_sim::content::Upgrade>) -> Result<Vec<Event>, String> {
         let events = match self {
             Self::DeclareUnplayable => world.declare_unplayable(),
             Self::Relief(choice) => world.take_relief(choice),
+            Self::UseItem { slot } => {
+                let Some(card) = pouch.get(slot) else { return Err("no item in that slot (use --items to stage the pouch)".into()) };
+                let golf_sim::content::Reward::Item { effect } = card.reward else {
+                    return Err("that slot does not contain a consumable".into());
+                };
+                world.use_item(effect)?;
+                pouch.remove(slot);
+                Vec::new()
+            }
         };
         if let Some(Event::Rejected { reason }) = events.first() {
             return Err(reason.clone());
@@ -441,7 +453,26 @@ fn set_preview(world: &World, ui: &mut Ui, swing: Swing, automatic: bool) {
     ui.landing = sim.aim_point();
     ui.tree_contact = sim.tree_contact();
     ui.dispersion = ui.landing.and_then(|at| dispersion(world, &pure, at));
-    ui.preview = if ui.putter { golf_view::putt_preview(&sim.path) } else { sim.path };
+    ui.preview = golf_view::preview_path(world, ui.putter, sim.path);
+}
+
+fn aim_preview<'a>(world: &'a World, args: &Args, ui: &mut Ui) -> Result<Option<&'a str>, String> {
+    let spec = args.get("preview").map(serde_json::from_str::<ShotSpec>)
+        .transpose().map_err(|e| format!("--preview: {e}"))?;
+    let target = spec.as_ref().map_or_else(|| Target::cup(world), |s| s.target(world));
+    let spin = spec.as_ref().map_or(Spin::NONE, |s| s.spin);
+    let shot_type = spec.as_ref().map_or(ShotType::Normal, |s| s.shot_type);
+    let suggested = (world.phase == Phase::Aiming).then(|| auto_club(world, target, spin, shot_type))
+        .flatten().map(|index| world.clubs[index].id.as_str());
+    if let Some(spec) = &spec {
+        let swing = spec.resolve(world);
+        set_preview(world, ui, swing, spec.club.is_none());
+    } else if let Some(club) = suggested {
+        let power = world.power_for(club, target.aim_deg, target.distance, spin, shot_type);
+        let swing = Swing { club: club.into(), aim_deg: target.aim_deg, power, accuracy: 0.0, spin, shot_type };
+        set_preview(world, ui, swing, true);
+    }
+    Ok(suggested)
 }
 
 fn render_frame(scene: &mut Scene, display: &Display, world: &World, ui: &Ui, sample_step: usize) -> Canvas {
@@ -508,7 +539,7 @@ fn cmd_validate(args: &Args) -> Result<(), String> {
         Ok(c) => {
             ok.push(format!("clubs.json ({} clubs)", c.len()));
             match run::load_content(args, &c) {
-                Ok(data) => ok.push(format!("run.json ({} upgrades)", data.upgrades().len())),
+                Ok(data) => ok.push(format!("run.json ({} rewards)", data.upgrades().len())),
                 Err(e) => {
                     eprintln!("{e}");
                     errors += 1;
@@ -662,6 +693,7 @@ fn cmd_run(args: &Args) -> Result<(), String> {
     }
     let (mut world, shots) = setup(args)?;
     stage_ball(&mut world, args)?;
+    let mut pouch = run::staged_items(args, &world.clubs)?;
     let (mut scene, display) = new_scene(args)?;
     let mut rec = Recorder {
         dir: args.get("frames").map(PathBuf::from),
@@ -685,6 +717,7 @@ fn cmd_run(args: &Args) -> Result<(), String> {
     let implicit_replay = args.get("replay").is_none()
         && shots.iter().all(|command| matches!(command, Command::Swing(_)));
     let mut relief = Vec::new();
+    let mut items_used = Vec::new();
     for (i, command) in shots.iter().enumerate() {
         if world.phase == Phase::Holed {
             skipped += 1;
@@ -698,7 +731,7 @@ fn cmd_run(args: &Args) -> Result<(), String> {
         } else {
             Vec::new()
         };
-        let mut on_tick = |w: &World, ev: &[Event], club: Option<&str>, aim_deg, automatic| {
+        let mut on_tick = |w: &World, ev: &[Event], club: Option<&str>, aim_deg, automatic, pouch: &[golf_sim::content::Upgrade]| {
             scene.on_step(w, ev);
             record_cues(&mut sfx, w.tick, ev);
             if tracing {
@@ -709,11 +742,12 @@ fn cmd_run(args: &Args) -> Result<(), String> {
                 let mut ui = ui_for(w, args, club);
                 ui.aim_deg = aim_deg;
                 ui.auto_club = automatic;
+                run::pouch_ui(&mut ui, w, pouch.iter(), args);
                 rec.capture(&mut scene, args, w, &ui);
             }
         };
         if !replay_events.is_empty() {
-            on_tick(&world, &replay_events, club.as_deref(), world.aim_to_cup_deg(), false);
+            on_tick(&world, &replay_events, club.as_deref(), world.aim_to_cup_deg(), false, &pouch);
             collect_relief(&replay_events, &mut relief);
         }
         match command {
@@ -723,14 +757,19 @@ fn cmd_run(args: &Args) -> Result<(), String> {
                 let aim_deg = swing.aim_deg;
                 club = Some(swing.club.clone());
                 let report = play(&mut world, swing, automatic, &mut |w, events| {
-                    on_tick(w, events, club.as_deref(), aim_deg, automatic);
+                    on_tick(w, events, club.as_deref(), aim_deg, automatic, &pouch);
                 });
                 collect_relief(&report.events, &mut relief);
                 reports.push(report);
             }
             Command::Action(action) => {
-                let events = action.apply(&mut world).map_err(|e| format!("entry {}: {e}", i + 1))?;
-                on_tick(&world, &events, club.as_deref(), world.aim_to_cup_deg(), false);
+                if let ScriptAction::UseItem { slot } = *action
+                    && let Some(card) = pouch.get(slot)
+                {
+                    items_used.push(serde_json::json!({ "slot": slot, "id": card.id }));
+                }
+                let events = action.apply(&mut world, &mut pouch).map_err(|e| format!("entry {}: {e}", i + 1))?;
+                on_tick(&world, &events, club.as_deref(), world.aim_to_cup_deg(), false, &pouch);
                 collect_relief(&events, &mut relief);
             }
         }
@@ -745,7 +784,8 @@ fn cmd_run(args: &Args) -> Result<(), String> {
         scene.on_step(&world, &ev);
         record_cues(&mut sfx, world.tick, &ev);
         if rec.active() && world.tick % rec.every == 0 {
-            let ui = ui_for(&world, args, club.as_deref());
+            let mut ui = ui_for(&world, args, club.as_deref());
+            run::pouch_ui(&mut ui, &world, pouch.iter(), args);
             rec.capture(&mut scene, args, &world, &ui);
         }
     }
@@ -758,22 +798,9 @@ fn cmd_run(args: &Args) -> Result<(), String> {
     if let Some(f) = args.get("trace") {
         std::fs::write(f, trace).map_err(|e| format!("{f}: {e}"))?;
     }
-    let spec = args.get("preview").map(serde_json::from_str::<ShotSpec>)
-        .transpose().map_err(|e| format!("--preview: {e}"))?;
-    let target = spec.as_ref().map_or_else(|| Target::cup(&world), |s| s.target(&world));
-    let spin = spec.as_ref().map_or(Spin::NONE, |s| s.spin);
-    let shot_type = spec.as_ref().map_or(ShotType::Normal, |s| s.shot_type);
-    let suggested = (world.phase == Phase::Aiming).then(|| auto_club(&world, target, spin, shot_type))
-        .flatten().map(|index| world.clubs[index].id.as_str());
     let mut ui = ui_for(&world, args, club.as_deref());
-    if let Some(spec) = &spec {
-        let swing = spec.resolve(&world);
-        set_preview(&world, &mut ui, swing, spec.club.is_none());
-    } else if let Some(club) = suggested {
-        let power = world.power_for(club, target.aim_deg, target.distance, spin, shot_type);
-        let swing = Swing { club: club.into(), aim_deg: target.aim_deg, power, accuracy: 0.0, spin, shot_type };
-        set_preview(&world, &mut ui, swing, true);
-    }
+    let suggested = aim_preview(&world, args, &mut ui)?;
+    run::pouch_ui(&mut ui, &world, pouch.iter(), args);
     ui.relief_distance = args.num("relief-distance", ui.relief_distance)?;
     if !ui.relief_distance.is_finite() || ui.relief_distance < 0.0 {
         return Err("--relief-distance must be finite and nonnegative".into());
@@ -800,6 +827,7 @@ fn cmd_run(args: &Args) -> Result<(), String> {
         dispersion: Option<Dispersion>,
         shots: Vec<ShotReport>,
         relief: Vec<ReliefTaken>,
+        items_used: Vec<serde_json::Value>,
         skipped_after_holed: usize,
         result: Option<String>,
         last: golf_sim::Snapshot,
@@ -810,11 +838,12 @@ fn cmd_run(args: &Args) -> Result<(), String> {
         hole: &world.hole.name,
         green_speed: world.hole.green_speed(),
         seed: world.seed,
-        wind: world.wind,
+        wind: world.shot_wind(),
         auto_club: suggested,
         dispersion: ui.dispersion,
         shots: reports,
         relief,
+        items_used,
         skipped_after_holed: skipped,
         result: (world.phase == Phase::Holed).then(|| score_name(world.strokes, world.hole.par)),
         last: world.snapshot(),
@@ -832,6 +861,7 @@ fn club_ids(world: &World, only: Option<&str>) -> Vec<String> {
 
 fn cmd_best(args: &Args) -> Result<(), String> {
     let (mut world, shots) = setup(args)?;
+    let mut pouch = run::staged_items(args, &world.clubs)?;
     for command in &shots {
         match command {
             Command::Swing(s) => {
@@ -842,7 +872,7 @@ fn cmd_best(args: &Args) -> Result<(), String> {
                 play(&mut world, swing, s.club.is_none(), &mut |_, _| {});
             }
             Command::Action(action) => {
-                action.apply(&mut world)?;
+                action.apply(&mut world, &mut pouch)?;
             }
         }
     }

@@ -53,6 +53,9 @@ cargo drive run --screen offer --screen-size 1170x2532 --zoom max --png out/offe
 cargo drive run --screen route --seed 1 --size 195x422 --touch true --png out/route.png
 cargo drive run --screen runintro --seed 1 --png out/runintro.png
 cargo drive runsim --seed 1 --skill casual --picks first --out out/trail.json
+cargo drive runsim --seed 2 --skill casual --picks item --out out/items.json
+cargo drive run --screen runstatus --seed 2 --items still_air,sand_rake \
+  --pouch-focus 0 --touch true --png out/pouch.png
 cargo drive runsim --replay out/trail.json              # replay the exact swings and choices
 cargo drive best --hole ... [--shots prefix.json] [--club iron]  # search for the best next shot
 cargo drive autoplay --hole ... --skill casual --trials 30  # seeded scores and casual par verdict
@@ -292,7 +295,7 @@ Second cut takes 5% off nominal distance and tightens the strike window slightly
   lie. Declaring unplayable leaves both relics available.
 - Round replay v1, run replay v2 and unversioned hole replays keep immediate
   stroke and distance, even if the recording ends on a water shot. New
-  round v2, run v3 and v4, and hole v2 replays store the relief inputs. Relief has
+  round v2, run v3 through v5, and hole v2 replays store the relief inputs. Relief has
   no timer. For a bare legacy shot script, a swing after an unresolved
   water shot uses replay before taking the swing.
 - A `cargo drive run --shots` JSON array can mix shots with
@@ -329,7 +332,7 @@ cargo drive run --hole content/holes/03_lily_pond.json \
 ## Acorn Trail
 
 - After each completed hole with another hole ahead and acorns left, pick an
-  upgrade, then tap a route card or press 1, 2, or 3. The route shows par,
+  reward, then tap a route card or press 1, 2, or 3. The route shows par,
   tee-to-cup distance, its modifier, and the acorns earned for par or better.
   The chosen modifier also appears on the hole intro and the in-play hole card.
 - Each position draws two routes, occasionally three, from its run seed.
@@ -344,8 +347,30 @@ cargo drive run --hole content/holes/03_lily_pond.json \
   v2 and v3 play the original unmodified holes through their recorded
   `advance` commands. v2 also keeps its original penalty rules.
 - `runsim --picks random` picks both upgrades and routes with a seeded RNG.
-  `first`, `relic`, and `club` take the first route. The JSON includes selected
+  `first`, `relic`, `club`, and `item` take the first route. The JSON includes selected
   cards in `routes` and the modifier on each reached hole.
+
+### Consumable pouch
+
+- Pick a single-use reward from the third offer slot when the pouch has room.
+  The pouch holds two items across holes. After use, the remaining items slide
+  left. Tap a slot or press J/K for its tooltip, then repeat to use it. Only
+  one next-shot effect can be armed at a time.
+- Mulligan Acorn restores the last shot's starting lie and refunds its stroke
+  and any hazard penalty after the ball is ready to play again. Still Air
+  removes wind for one shot. Laser Line previews the full flight and roll.
+  Sand Rake and Lucky Tee give fairway launch from sand and rough respectively
+  for one shot. The ground keeps its usual bounce and roll.
+- Run replay v5 records `{"type":"use_item","slot":0}` (zero-based slots).
+  Versions 2–4 keep their original offers and rules. Item definitions are
+  `item` rewards in `content/run.json`. The driver reports `items_gained`,
+  `items_used`, and the remaining `pouch`. The `item` policy prefers
+  consumables and uses them when applicable. `random` can also pick items.
+- For a hole script, pass `--items laser_line,still_air` to supply the opening
+  pouch, then mix `{"type":"use_item","slot":0}` into `run --shots`. End the
+  script on an item use and pass `--preview` and `--png` to inspect an armed
+  shot. For an in-run screenshot use `--screen runstatus` with `--items`
+  or a replay that already contains pouch rewards.
 
 ## Art
 

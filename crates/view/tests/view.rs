@@ -176,6 +176,22 @@ fn putt_dots_follow_the_initial_fraction_of_a_bending_path() {
 }
 
 #[test]
+fn laser_line_keeps_the_full_putt_roll_for_rendering() {
+    use golf_sim::{PathPoint, V3, content::ItemEffect};
+
+    let mut world = world();
+    let path = [0.0, 1.0, 3.0].map(|x| PathPoint {
+        pos: V3::new(x, 0.0, 0.0),
+        airborne: false,
+    });
+    let ordinary = golf_view::preview_path(&world, true, path.to_vec());
+    assert!(ordinary.last().unwrap().pos.x <= 1.2);
+    world.use_item(ItemEffect::LaserLine).unwrap();
+    let full = golf_view::preview_path(&world, true, path.to_vec());
+    assert_eq!(full.last().unwrap().pos, path[2].pos);
+}
+
+#[test]
 fn zoom_keeps_the_hud_in_place_and_reuses_its_pixels() {
     use golf_view::{Ui, display::Display};
 

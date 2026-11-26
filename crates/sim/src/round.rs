@@ -104,6 +104,10 @@ impl Round {
         &self.world
     }
 
+    pub(crate) fn use_item(&mut self, effect: crate::content::ItemEffect) -> Result<(), &'static str> {
+        self.world.use_item(effect)
+    }
+
     pub fn index(&self) -> usize {
         self.index
     }

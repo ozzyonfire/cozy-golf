@@ -254,6 +254,7 @@ struct Game {
     /// dimensions in logical pixels. Convert the latter with this factor.
     dpi: f32,
     pending: Option<RoundInput>,
+    pouch_focus: Option<usize>,
     relief_distance: f32,
     acc: f32,
     toast: Option<(String, f32)>,
@@ -300,6 +301,7 @@ impl Game {
             display: Display::native(view::W, view::H),
             dpi: 1.0,
             pending: None,
+            pouch_focus: None,
             relief_distance: 0.0,
             acc: 0.0,
             toast: None,
@@ -320,6 +322,7 @@ impl Game {
         self.meter = None;
         self.gesture = Gesture::Idle;
         self.pending = None;
+        self.pouch_focus = None;
         self.relief_distance = 0.0;
         self.preview = None;
         self.putt_zoom = None;
@@ -424,6 +427,14 @@ impl Game {
         let n_clubs = self.world().clubs.len();
 
         if self.world().phase == Phase::Aiming && self.meter.is_none() && self.pending.is_none() {
+            for (slot, key) in [KeyCode::J, KeyCode::K].into_iter().enumerate() {
+                if is_key_pressed(key) {
+                    self.press_pouch(slot);
+                }
+            }
+            if is_key_pressed(KeyCode::Escape) {
+                self.pouch_focus = None;
+            }
             if is_key_pressed(KeyCode::U) && self.world().can_declare_unplayable() {
                 self.pending = Some(RoundInput::DeclareUnplayable);
             }
@@ -470,6 +481,7 @@ impl Game {
             }
         }
         if is_key_pressed(KeyCode::Space) {
+            self.pouch_focus = None;
             self.meter_press();
         }
         if is_key_pressed(KeyCode::Escape) && self.meter.take().is_some() {
@@ -696,7 +708,16 @@ impl Game {
             Ptr::Down(p) => {
                 let (x, y) = self.display.ui.native(p.x, p.y);
                 let (wx, wy) = self.display.world.native(p.x, p.y);
-                self.gesture = if lay.sound.contains(x, y) {
+                let slot = lay.pouch.into_iter().position(|r| r.contains(x, y))
+                    .filter(|&slot| aiming && self.meter.is_none()
+                        && self.run.as_ref().is_some_and(|run| slot < run.pouch().len()));
+                if slot.is_none() {
+                    self.pouch_focus = None;
+                }
+                self.gesture = if let Some(slot) = slot {
+                    self.press_pouch(slot);
+                    Gesture::Button
+                } else if lay.sound.contains(x, y) {
                     self.audio.toggle_mute();
                     Gesture::Button
                 } else if self.meter.is_some() || lay.swing.contains(x, y) {
@@ -935,7 +956,7 @@ impl Game {
         let landing = sim.aim_point();
         let dispersion = landing.and_then(|p| dispersion(w, &swing, p));
         let tree_contact = sim.tree_contact();
-        let path = if club.launch_deg == 0.0 { view::putt_preview(&sim.path) } else { sim.path };
+        let path = view::preview_path(w, club.launch_deg == 0.0, sim.path);
         self.preview = Some(Preview { key, power, landing, tree_contact, path, dispersion });
     }
 
@@ -960,6 +981,10 @@ impl Game {
             tree_contact: p.and_then(|p| p.tree_contact),
             dispersion: p.and_then(|p| p.dispersion.clone()),
             relief_distance: self.relief_distance,
+            pouch: self.run.iter().flat_map(|run| {
+                run.pouch().filter_map(|card| view::run::PouchItem::from_card(card, run.world()))
+            }).collect(),
+            pouch_focus: self.pouch_focus,
             toast: self.toast.as_ref().map(|(m, _)| m.clone()),
         }
     }

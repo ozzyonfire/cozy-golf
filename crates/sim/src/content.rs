@@ -588,6 +588,9 @@ pub enum Reward {
     Relic {
         rule: Relic,
     },
+    Item {
+        effect: ItemEffect,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -599,6 +602,16 @@ pub enum Relic {
     Mulligan,
     SoftBounce,
     GreenGrip,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemEffect {
+    Mulligan,
+    StillAir,
+    LaserLine,
+    SandRake,
+    LuckyTee,
 }
 
 #[derive(Clone, Debug)]
@@ -638,8 +651,8 @@ pub fn parse_run_content(
             d.push("upgrades", format!("starter club '{id}' is missing"), Some("define it in clubs.json"));
         }
     }
-    if data.upgrades.len() < crate::run::HOLES + 1 {
-        d.push("upgrades", "too few upgrades to deal three new offers between every hole", Some("define at least ten upgrades"));
+    if data.upgrades.iter().filter(|u| !matches!(u.reward, Reward::Item { .. })).count() < crate::run::HOLES + 1 {
+        d.push("upgrades", "too few upgrades to deal three new offers between every hole", Some("define at least ten clubs or relics"));
     }
     for (i, upgrade) in data.upgrades.iter().enumerate() {
         let at = format!("upgrades[{i}]");
@@ -673,6 +686,11 @@ pub fn parse_run_content(
             Reward::Relic { rule } => {
                 if data.upgrades[..i].iter().any(|u| matches!(u.reward, Reward::Relic { rule: other } if other == *rule)) {
                     d.push(&at, "duplicate relic rule", Some("use each passive rule only once"));
+                }
+            }
+            Reward::Item { effect } => {
+                if data.upgrades[..i].iter().any(|u| matches!(u.reward, Reward::Item { effect: other } if other == *effect)) {
+                    d.push(&at, "duplicate item effect", Some("use each consumable effect only once"));
                 }
             }
         }
