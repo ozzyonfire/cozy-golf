@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# One-shot verification for a change. Prints a compact summary and exits
+# non-zero if any check fails. Run it from any worktree.
+#   scripts/verify.sh            everything
+#   scripts/verify.sh quick      tests + validate only
+set -uo pipefail
+cd "$(dirname "$0")/.."
+
+fail=0
+step() { printf '%-10s %s\n' "$1" "$2"; }
+
+cargo build -q --profile drive -p golf-driver || { step build FAIL; exit 1; }
+D=target/drive/golf-driver
+
+if out=$(cargo test -q --workspace 2>&1); then
+  passed=$(grep -oE '[0-9]+ passed' <<<"$out" | awk '{s+=$1} END {print s}')
+  step tests "ok ($passed passed)"
+else
+  step tests FAIL; grep -E 'FAILED|panicked|error' <<<"$out" | head -20; fail=1
+fi
+
+if out=$($D validate 2>&1); then step validate ok
+else step validate FAIL; grep -v '^ok' <<<"$out" | head -20; fail=1; fi
+
+[ "${1:-}" = quick ] && exit $fail
+
+for hole in content/holes/*.json; do
+  line=$($D autoplay --hole "$hole" --skill casual --trials 30)
+  summary=$(python3 -c 'import json,sys
+d=json.loads(sys.stdin.read()); t=d["distribution"]
+print(d["verdict"], "par", d["par"], "mean %.2f" % t["mean"], "p90 %g" % t["p90"], "unfinished %.0f%%" % t["unfinished_pct"])' <<<"$line")
+  step autoplay "$(basename "$hole" .json): $summary"
+  [[ $summary == ok* ]] || fail=1
+done
+
+# The longest hole has the largest terrain cache, so it is the worst case.
+bench=$($D bench --hole content/holes/05_foxglove_ridge.json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["verdict"], "%.2f ms/frame, preview %.2f ms" % (d["frame_ms"], d["preview_sim_ms"]))')
+step bench "$bench"; [[ $bench == ok* ]] || fail=1
+
+done=0
+for seed in $(seq 1 10); do
+  phase=$($D runsim --seed "$seed" --skill casual --picks first | python3 -c 'import json,sys; print(json.load(sys.stdin)["phase"])')
+  [ "$phase" = complete ] && done=$((done + 1))
+done
+step runsim "$done/10 casual runs complete"
+
+exit $fail
