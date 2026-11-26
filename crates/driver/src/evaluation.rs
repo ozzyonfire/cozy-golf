@@ -1,5 +1,5 @@
 //! Seeded play trials for par calibration. The human bot plans from pure-shot
-//! previews, then strikes once with timing error from the three-tap meter.
+//! previews, then strikes once with timing error from the swing meter (two taps for putts).
 
 use crate::search::search;
 use golf_sim::math::{self, V3};
@@ -181,7 +181,10 @@ impl Bot {
                 .next()
                 .map(|best| best.swing)
         } else {
-            plan(world).map(|swing| strike(swing, self.skill, &mut self.timing))
+            plan(world).map(|swing| {
+                let putt = world.club(&swing.club).is_some_and(|c| c.launch_deg == 0.0);
+                strike(swing, putt, self.skill, &mut self.timing)
+            })
         }
     }
 }
@@ -212,18 +215,18 @@ fn play(mut world: World, skill: Skill, cap: u32, record_shots: bool) -> Trial {
     }
 }
 
-fn strike(mut swing: Swing, skill: Skill, rng: &mut Rng) -> Swing {
+fn strike(mut swing: Swing, putt: bool, skill: Skill, rng: &mut Rng) -> Swing {
     // Sum of 12 uniform samples, centered to approximate N(0, 1) with unit variance.
     let mut timing_error = |sigma| ((0..12).map(|_| rng.next_f32()).sum::<f32>() - 6.0) * sigma;
     let (power_sigma, accuracy_sigma) = skill.timing_sigma();
-    let mut meter = Meter::start();
+    let mut meter = if putt { Meter::putt() } else { Meter::start() };
     // A late full-power tap sees the cursor on its way back down.
     let lock = (swing.power + timing_error(power_sigma)).max(0.0);
     meter.advance(lock * RISE_SECS);
-    meter.tap();
+    let putted = meter.tap();
     // Zero cursor is the sweet line. A late tap can run out for a full slice.
     let elapsed = (meter.cursor + timing_error(accuracy_sigma)).max(0.0);
-    let outcome = meter.advance(elapsed * FALL_SECS).or_else(|| meter.tap());
+    let outcome = putted.or_else(|| meter.advance(elapsed * FALL_SECS)).or_else(|| meter.tap());
     if let Some(Outcome::Hit { power, accuracy }) = outcome {
         swing.power = power;
         swing.accuracy = accuracy;

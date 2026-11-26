@@ -10,6 +10,9 @@
 //!   tap 3: accuracy from how far the cursor is from the line: early (above)
 //!          hooks, late (below) slices. Passing the zone hits a full slice.
 //! ```
+//!
+//! Putts use a two-tap meter (`Meter::putt`): tap 1 starts, tap 2 sets the
+//! power and strikes at once, always pure. There's no accuracy phase.
 
 /// Seconds for the cursor to rise from 0 to full power.
 pub const RISE_SECS: f32 = 1.1;
@@ -41,6 +44,8 @@ pub struct Meter {
     /// Cursor position: 0 = sweet line, 1 = full power, down to -ACC_ZONE.
     pub cursor: f32,
     pub stage: Stage,
+    /// Two-tap putting meter: the power tap strikes, with accuracy 0.
+    pub putt: bool,
 }
 
 impl Default for Meter {
@@ -52,7 +57,12 @@ impl Default for Meter {
 impl Meter {
     /// Tap 1.
     pub fn start() -> Meter {
-        Meter { cursor: 0.0, stage: Stage::Rising }
+        Meter { cursor: 0.0, stage: Stage::Rising, putt: false }
+    }
+
+    /// Tap 1 for a putt: the next tap strikes.
+    pub fn putt() -> Meter {
+        Meter { putt: true, ..Meter::start() }
     }
 
     pub fn power(&self) -> Option<f32> {
@@ -84,9 +94,12 @@ impl Meter {
         }
     }
 
-    /// Taps 2 and 3.
+    /// Taps 2 and 3 (just tap 2 for a putt).
     pub fn tap(&mut self) -> Option<Outcome> {
         match self.stage {
+            Stage::Rising | Stage::Falling if self.putt => {
+                Some(Outcome::Hit { power: self.cursor.clamp(0.0, 1.0), accuracy: 0.0 })
+            }
             Stage::Rising | Stage::Falling => {
                 self.stage = Stage::Locked { power: self.cursor.clamp(0.0, 1.0) };
                 None
