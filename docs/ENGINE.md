@@ -47,7 +47,7 @@ The only input to hole physics is a `Swing` (`club, power, aim, accuracy, spin, 
 Declaring an unplayable lie and taking relief are explicit round and run
 inputs. The sim tracks water entry, validates drop locations, and resolves
 the chosen rule. Touch gestures, swing meter timing, zoom and camera pans
-live in the host.
+live in `golf-app`, outside the sim but still headless.
 
 **Why:** if a player action can't be written as sim input, the driver can't
 reproduce it, and bugs in it can't be pinned down. A narrow boundary also
@@ -127,15 +127,17 @@ and are easy for an agent to read and write.
 ```
 sim      pure rules + physics          (serde, libm only)
  └ view  pixels from (world, ui)       (sim)
-    ├ driver  headless CLI: run, screenshot, search, autoplay, bench
-    └ game    macroquad host: window, input, upload frame
+    └ app   input, gestures, menus, Ui  (sim, view)
+       ├ driver  headless CLI: run, play, screenshot, search, autoplay, bench
+       └ game    macroquad host: map input, upload frame, sound, files
 ```
 
 The dependency rules are the principles made mechanical. The sim *can't* touch
 a clock or a window because it doesn't depend on anything that has one. The
-view can't read input because input lives only in `game`. The driver and the
-game are two hosts on the same core, so anything the game can show, the driver
-can show.
+view can't read input because input is resolved in `app`, which has no
+window either: hosts translate their events into `golf_app::Input`. The
+driver and the game are two hosts on the same `App`, so anything the game can
+show or do, the driver can show and do.
 
 ## How this scales to the roguelike
 

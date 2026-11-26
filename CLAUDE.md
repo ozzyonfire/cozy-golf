@@ -12,8 +12,9 @@ in `docs/ENGINE.md`; read it before changing architecture.
 |---|---|---|
 | `crates/sim` (`golf-sim`) | rules + physics: `World::step(Option<&Swing>) -> Vec<Event>` at a fixed 60 Hz | serde, libm only |
 | `crates/view` (`golf-view`) | `Scene` → pixels, all software at the native size (phone portrait 195×422 reference, adapts per device): cached terrain layer (per-pixel materials, animated water + cloud shadows), depth-sorted sprites, fx, in-canvas HUD | sim |
-| `crates/driver` (`golf-driver`) | headless CLI: validate / run / best / autoplay, JSON out, PNG screenshots | sim, view |
-| `crates/game` (`golf`) | macroquad host only: window, input, builds `Ui`, uploads the world and UI canvases as textures | sim, view, macroquad |
+| `crates/app` (`golf-app`) | everything the player interacts with, headless: `App::input(Input)`, `App::tick(dt)`, `App::render()`/`ui()`; target, AUTO club, spin, shot type, meter taps, pointer/pinch/key gestures, relief panel, menus, preview cache, camera; queues sound cues and file `Request`s for the host | sim, view, serde |
+| `crates/driver` (`golf-driver`) | headless CLI: validate / run / play / best / autoplay, JSON out, PNG screenshots; stages every screen through `App` | sim, view, app |
+| `crates/game` (`golf`) | thin macroquad host: maps window/touch/mouse/keys to `golf_app::Input`, ticks the app, uploads its canvases, plays sounds, reads and writes records and replays | sim, view, app, macroquad |
 | `content/` | holes (`holes/*.json`), clubs, hand-drawn sprites (`art/sprites.txt`), example shot scripts | n/a |
 
 ## Hard rules
@@ -22,6 +23,9 @@ in `docs/ENGINE.md`; read it before changing architecture.
    time-seeded RNG in `crates/sim`. All randomness comes from `rng::Rng` seeded
    by the world seed. Use `math::{sin,cos,sqrt,atan2}` (libm), never `f32::sin`,
    so native and wasm produce identical results and replays stay valid.
+   `crates/app` follows the same rules: the host passes `dt`, the Acorn Trail
+   seed and file contents in, and serves the app's `Request`s. Interaction
+   logic goes in `golf-app`, never in `crates/game`, so the driver runs it.
 2. **Only `Swing` goes into hole physics.** The round wraps swings in
    `RoundInput::Swing` and takes an explicit `RoundInput::Advance` between
    holes. `RoundInput::DeclareUnplayable` and `RoundInput::Relief` (and their
@@ -55,6 +59,8 @@ cargo drive run --hole content/holes/01_willow_bend.json \
 cargo drive run --hole ... --shots content/shots/03_example.json --frames out/f --every 6
 cargo drive run --replay replays/01_willow_bend.json --png out/r.png   # replay a hole
 cargo drive round --replay replays/latest-round.json --png out/round.png
+cargo drive play --script content/scripts/01_meter_swing.json --touch true  # taps, keys, waits, PNGs
+cargo drive play --hole content/holes/01_willow_bend.json --script s.json --png out/s.png
 cargo drive run --screen title --png out/title.png      # also intro, holed, scorecard, summary
 cargo drive run --screen offer --screen-size 1170x2532 --zoom max --png out/offer.png
 cargo drive run --screen route --seed 1 --size 195x422 --touch true --png out/route.png
@@ -205,7 +211,17 @@ three holes give the player different choices around hazards.
   work. Leaving the green or holing restores the regular zoom.
   The view stays within the map bounds unless aim framing needs extra space
   to clear the fixed HUD.
-- Input (`game`): one pointer for touch + mouse (mouse ignored once a touch is
+- Input lives in `golf-app` (`crates/app/src/input.rs`); the game only maps
+  macroquad events to `golf_app::Input` (physical pixels, app-level `Key`s).
+  `cargo drive play --script FILE` feeds the same `App` a JSON list of steps:
+  `{"tap":[x,y]}` (UI native px), `{"tap":{"world":[x,y]}}`, named targets
+  such as `{"tap":"swing"}`, `"club_up"`, `"club_down"`, `"spin"`, `"flop"`,
+  `"drop_beside"`, `"action"`, `"card1"`, `"ball"` or `"ring"`, `{"drag":{"from":P,"to":P}}`,
+  `{"pinch":{"at":P,"from":40,"to":80}}`, `{"key":"space"}`,
+  `{"hold":"left","secs":0.5}`, `{"wait":SECS}` (60 Hz ticks) and
+  `{"png":"out/x.png"}`. It prints the state after every step. Golden
+  input tests are in `crates/app/src/tests.rs`.
+  One pointer for touch + mouse (mouse ignored once a touch is
   seen); a second finger turns it into a pinch. Drag = pan, tap course = set
   the target (aim + distance, `Scene::screen_to_ground`), drag starting on the
   ring = move the target, SWING = three-tap meter (below; while it runs a tap
