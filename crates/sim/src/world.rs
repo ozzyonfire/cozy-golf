@@ -895,7 +895,7 @@ mod tests {
     fn skipping_stone_carries_over_water_once() {
         let ordinary = fixture("FTFWFFFFFFFFG", [0.0, 0.0], vec![]);
         let upgraded = fixture("FTFWFFFFFFFFG", [0.0, 0.0], vec![Relic::WaterSkip]);
-        let swing = shot("driver", 0.44);
+        let swing = shot("driver", 0.38);
         let baseline = ordinary.simulate(&swing);
         assert!(matches!(baseline.events.last(), Some(Event::Penalty { surface: Surface::Water, .. })));
         let skipped = upgraded.simulate(&swing);
@@ -998,7 +998,7 @@ mod tests {
     #[test]
     fn four_leaf_preempts_water_relief_until_it_is_spent() {
         let w = fixture("FTFWFFFFFFFFG", [0.0, 0.0], vec![Relic::Mulligan]);
-        let swing = shot("driver", 0.44);
+        let swing = shot("driver", 0.38);
         let free = w.simulate(&swing).end;
         assert_eq!(free.phase, Phase::Aiming);
         assert_eq!(free.ball.pos, w.ball.pos);

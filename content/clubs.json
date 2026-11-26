@@ -6,7 +6,8 @@
     { "id": "gap_wedge",  "name": "Gap Wedge",      "speed": 8.3,  "launch_deg": 52.0 },
     { "id": "wedge",      "name": "Pitching Wedge", "speed": 9.5,  "launch_deg": 48.0 },
     { "id": "mid_iron",   "name": "8-Iron",         "speed": 10.8, "launch_deg": 34.0 },
-    { "id": "driver",     "name": "Driver",         "speed": 16.0, "launch_deg": 14.0 },
-    { "id": "iron",       "name": "5-Iron",         "speed": 13.0, "launch_deg": 24.0 }
+    { "id": "iron",       "name": "5-Iron",         "speed": 13.0, "launch_deg": 24.0 },
+    { "id": "3_wood",     "name": "3-Wood",         "speed": 15.3, "launch_deg": 19.0 },
+    { "id": "driver",     "name": "Driver",         "speed": 18.7, "launch_deg": 14.0 }
   ]
 }

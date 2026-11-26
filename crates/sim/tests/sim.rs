@@ -142,7 +142,7 @@ fn meadow() -> World {
 fn power_for_lands_the_preview_on_the_target_distance() {
     let w = meadow();
     let aim = w.aim_to_cup_deg();
-    for (club, dist) in [("driver", 9.0), ("iron", 7.0), ("wedge", 4.0), ("putter", 2.0)] {
+    for (club, dist) in [("driver", 10.0), ("3_wood", 8.0), ("iron", 7.0), ("wedge", 4.0), ("putter", 2.0)] {
         let power = w.power_for(club, aim, dist, Spin::NONE, ShotType::Normal);
         let got = w.reach(&Swing { club: club.into(), aim_deg: aim, power, accuracy: 0.0, spin: Spin::NONE, shot_type: ShotType::Normal });
         assert!((got - dist).abs() < 0.1, "{club}: wanted {dist}, reached {got} at power {power}");
@@ -271,6 +271,7 @@ fn level_swing(club: &str) -> Swing {
 #[test]
 fn starter_bag_carry_increases_in_order_and_replays_exactly() {
     let world = flat_lie('F');
+    assert_eq!(world.clubs.last().unwrap().id, "driver");
     let mut previous = None;
     for club in &world.clubs {
         let swing = level_swing(&club.id);
@@ -620,14 +621,13 @@ fn auto_club_uses_the_players_bag_and_variant_reach() {
     variant.id = upgrade.id.clone();
     variant.speed *= speed_scale;
 
-    let normal_reach = world.reach(&level_swing("iron"));
+    let normal_reach = world.reach(&level_swing("driver"));
     let far = Target { aim_deg: 0.0, distance: normal_reach + 0.6 };
     assert_eq!(world.clubs[auto_club(&world, far, Spin::NONE, ShotType::Normal).unwrap()].id, "driver");
     world.clubs.push(variant);
     world.clubs.reverse();
     assert_eq!(world.clubs[auto_club(&world, far, Spin::NONE, ShotType::Normal).unwrap()].id, "long_driver");
-    let driver_reach = world.reach(&level_swing("driver"));
-    let nearer = Target { distance: driver_reach - 0.01, ..far };
+    let nearer = Target { distance: normal_reach - 0.01, ..far };
     assert_eq!(world.clubs[auto_club(&world, nearer, Spin::NONE, ShotType::Normal).unwrap()].id, "driver");
 }
 
@@ -703,7 +703,7 @@ fn wind_and_sidehill_shift_the_dispersion_outline() {
 }
 
 #[test]
-fn legacy_swing_matches_recorded_zero_spin_result() {
+fn driver_swing_with_legacy_fields_matches_the_retuned_trace() {
     let world = World::new(hole("01_willow_bend.json"), clubs(), 1);
     let old = r#"{"club":"driver","aim_deg":-67.61986,"power":0.9,"accuracy":0.34}"#;
     let swing: Swing = serde_json::from_str(old).unwrap();
@@ -712,11 +712,11 @@ fn legacy_swing_matches_recorded_zero_spin_result() {
     assert!(serde_json::to_value(&swing).unwrap().get("spin").is_none());
     assert!(serde_json::to_value(&swing).unwrap().get("shot").is_none());
 
-    // Recorded with cargo drive on Willow Bend before spin was introduced.
+    // Recorded with cargo drive run --trace on Willow Bend with the expanded bag.
     let shot = world.simulate(&swing);
-    assert_eq!(shot.contact(), Some(V3::new(7.3368726, 12.44031, 0.43288508)));
-    assert_eq!(shot.end.ball.pos, V3::new(7.8156548, 11.759448, 0.46128455));
-    assert_eq!(shot.end.tick, 76);
+    assert_eq!(shot.contact(), Some(V3::new(8.388684, 10.201513, 0.5)));
+    assert_eq!(shot.end.ball.pos, V3::new(9.124116, 8.717906, 0.5));
+    assert_eq!(shot.end.tick, 109);
     assert_eq!(shot.end.strokes, 1);
 }
 

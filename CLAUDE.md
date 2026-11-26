@@ -85,7 +85,7 @@ rendered PNGs. After tuning physics or editing a hole, run
 
 ## Club bag
 
-`content/clubs.json` lists the eight starter clubs in ascending flat-ground
+`content/clubs.json` lists the nine starter clubs in ascending flat-ground
 carry order. Use these IDs in shots, previews, and `cargo drive best --club ID`.
 
 | ID | Club | Approx. pure full-power carry |
@@ -96,14 +96,18 @@ carry order. Use these IDs in shots, previews, and `cargo drive best --club ID`.
 | `gap_wedge` | Gap Wedge | 61 yd |
 | `wedge` | Pitching Wedge | 82 yd |
 | `mid_iron` | 8-Iron | 100 yd |
-| `driver` | Driver | 114 yd |
 | `iron` | 5-Iron | 117 yd |
+| `3_wood` | 3-Wood | 134 yd |
+| `driver` | Driver | 155 yd |
 
 The table measures the first bounce on level fairway without wind or spin.
-The driver launches lower and can roll farther. The four original IDs keep
-their original shot physics. Acorn Trail starts with the whole bag and appends
-earned variants. Steady Iron still upgrades `iron` and Spin Wedge still
-upgrades `wedge`.
+Acorn Trail starts with the whole bag and appends earned variants. Steady Iron
+still upgrades `iron` and Spin Wedge still upgrades `wedge`.
+
+The original IDs still resolve. Recordings made with the old `driver` speed
+use the new carry for `driver` and `long_driver`, which can also change where
+later shots start or when a run reaches the next offer. Replay with the
+original clubs and run content via `--content` to reproduce those rounds.
 
 ## Content format (holes)
 
