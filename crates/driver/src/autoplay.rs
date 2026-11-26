@@ -1,4 +1,4 @@
-use crate::{Args, Command, REPLAY_VERSION, Replay, ScriptAction, ShotSpec, load_clubs, load_hole, print_json};
+use crate::{Args, Command, REPLAY_VERSION, Replay, ScriptAction, ShotSpec, load_clubs, load_hole};
 use golf_driver::evaluation::{
     DEFAULT_MAX_STROKES, DEFAULT_TRIALS, Distribution, Evaluation, Skill, evaluate,
 };
@@ -90,7 +90,7 @@ pub(super) fn run(args: &Args) -> Result<(), String> {
         result: String,
         steps: Vec<Step>,
     }
-    print_json(&Out {
+    let report = Out {
         hole: &world.hole.name,
         par,
         seed: world.seed,
@@ -111,6 +111,7 @@ pub(super) fn run(args: &Args) -> Result<(), String> {
             "not holed".into()
         },
         steps,
-    });
+    };
+    println!("{}", serde_json::to_string(&report).expect("serializable autoplay report"));
     Ok(())
 }

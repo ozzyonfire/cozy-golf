@@ -14,10 +14,50 @@ use golf_sim::{Hole, World, parse_clubs};
 use golf_view::{Camera, Scene, native_size};
 
 fn world() -> World {
+    hole_world("01_willow_bend")
+}
+
+fn hole_world(id: &str) -> World {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../content");
-    let hole = Hole::parse("h", &std::fs::read_to_string(format!("{root}/holes/01_willow_bend.json")).unwrap()).unwrap();
+    let hole = Hole::parse("h", &std::fs::read_to_string(format!("{root}/holes/{id}.json")).unwrap()).unwrap();
     let clubs = parse_clubs("c", &std::fs::read_to_string(format!("{root}/clubs.json")).unwrap()).unwrap();
     World::new(hole, clubs, 1)
+}
+
+#[test]
+fn desktop_preview_frames_the_landing_between_the_top_cards() {
+    use golf_sim::{ShotType, Spin, Swing};
+    use golf_view::{Canvas, Ui, palette};
+
+    let world = hole_world("05_foxglove_ridge");
+    let swing = Swing {
+        club: "3_wood".into(),
+        power: 0.7,
+        aim_deg: world.aim_to_cup_deg(),
+        accuracy: 0.0,
+        spin: Spin::NONE,
+        shot_type: ShotType::Normal,
+    };
+    let landing = world.simulate(&swing).aim_point().unwrap();
+    let mut ui = Ui::idle(&world);
+    ui.club = "3-Wood".into();
+    ui.landing = Some(landing);
+    let mut scene = Scene::new();
+    scene.set_viewport(480, 270);
+    scene.rig.snap(&world);
+    assert!(scene.world_to_screen(landing).1 < 0.0);
+
+    let mut canvas = Canvas::new(480, 270, palette::INK);
+    scene.render_world(&world, &ui, &mut canvas);
+    let (_, y) = scene.world_to_screen(landing);
+    assert!((7.0..37.0).contains(&y), "{y}");
+    let camera = scene.rig.camera();
+    scene.render_world(&world, &ui, &mut canvas);
+    assert_eq!(scene.rig.camera(), camera);
+    scene.rig.pan(&world, 0.0, 50.0);
+    let manual = scene.rig.camera();
+    scene.render_world(&world, &ui, &mut canvas);
+    assert_eq!(scene.rig.camera(), manual);
 }
 
 #[test]

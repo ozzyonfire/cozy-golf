@@ -89,11 +89,13 @@ pub struct Rig {
     putting: bool,
     view: (f32, f32),
     ui_to_world: f32,
+    landing_offset: P,
+    landing_in_gap: bool,
 }
 
 impl Default for Rig {
     fn default() -> Self {
-        Rig { centre: (0.0, 0.0), manual: false, snapped: false, putting: false, view: (crate::W as f32, crate::H as f32), ui_to_world: 1.0 }
+        Rig { centre: (0.0, 0.0), manual: false, snapped: false, putting: false, view: (crate::W as f32, crate::H as f32), ui_to_world: 1.0, landing_offset: (0.0, 0.0), landing_in_gap: false }
     }
 }
 
@@ -105,6 +107,11 @@ const FRAME_MARGIN_X: f32 = 36.0;
 const FRAME_MARGIN_TOP: f32 = 64.0;
 // The lie card can show both components of the stance above the meter.
 const FRAME_MARGIN_BOTTOM: f32 = 122.0;
+// Below the hole, wind and swing hint cards, including their shadows.
+const LANDING_HUD_TOP: f32 = 56.0;
+// Ring on the left and a tag up to six characters wide on the right.
+const LANDING_LEFT: f32 = 7.0;
+const LANDING_RIGHT: f32 = 35.0;
 
 impl Rig {
     pub fn set_viewport(&mut self, w: usize, h: usize, ui_to_world: f32) {
@@ -199,6 +206,62 @@ impl Rig {
         )
     }
 
+    pub(crate) fn frame_landing(&mut self, world: &World, ui: &crate::Ui) {
+        self.landing_offset = (0.0, 0.0);
+        self.landing_in_gap = false;
+        let Some(landing) = ui.landing.filter(|_| world.phase == Phase::Aiming) else { return };
+        if self.manual || self.putting {
+            return;
+        }
+        let ball = top(world.ball.pos);
+        let land = top(landing);
+        let (w, h) = self.view;
+        let (left, top, right, bottom) = self.landing_limits(ui.hud);
+        let land_x = land.0 - self.centre.0 + w / 2.0;
+        let ball_x = ball.0 - self.centre.0 + w / 2.0;
+        let x_margin = FRAME_MARGIN_X * self.ui_to_world;
+        let dx = (land_x - land_x.clamp(left, right))
+            .clamp((ball_x - w + x_margin).min(0.0), (ball_x - x_margin).max(0.0));
+        let land_y = land.1 - self.centre.1 + h / 2.0;
+        let ball_y = ball.1 - self.centre.1 + h / 2.0;
+        let aim_top = if ui.hud { top } else { top + 20.0 };
+        let mut dy = (land_y - aim_top).min(0.0).max((ball_y - bottom).min(0.0));
+        if ui.hud && land_y - dy < top {
+            // Wide HUDs can fit a target between the cards while the ball
+            // sits to the right of the lie badge, above the swing meter.
+            let scale = self.ui_to_world;
+            let (ui_w, ui_h) = ((w / scale).round() as usize, (h / scale).round() as usize);
+            let gap_top = 18.0 * scale + 1.0;
+            let gap_bottom = 37.0 * scale - 6.0;
+            if ui_w >= 320
+                && gap_top <= gap_bottom
+                && let Some((gap_left, gap_right)) = crate::hud::top_card_gap(world, ui_w as i32)
+                && land_x - dx >= gap_left as f32 * scale + LANDING_LEFT
+                && land_x - dx <= gap_right as f32 * scale - LANDING_RIGHT
+                && ball_x - dx >= 128.0 * scale
+                && ball_x - dx <= w - 90.0 * scale
+            {
+                let meter = crate::hud::layout(ui_w, ui_h, &ui.club, !ui.putter).meter;
+                let gap_dy = land_y - land_y.clamp(gap_top, gap_bottom);
+                if ball_y - gap_dy <= (meter.y - 6) as f32 * scale {
+                    dy = gap_dy;
+                    self.landing_in_gap = true;
+                }
+            }
+        }
+        self.landing_offset = (dx, dy);
+    }
+
+    pub(crate) fn landing_limits(&self, hud: bool) -> (f32, f32, f32, f32) {
+        let (w, h) = self.view;
+        let top = if self.landing_in_gap || !hud { 7.0 } else { LANDING_HUD_TOP * self.ui_to_world + 6.0 };
+        let bottom = if hud { h - FRAME_MARGIN_BOTTOM * self.ui_to_world } else { h - 7.0 };
+        // Very narrow or short world canvases still need valid clamp limits.
+        let left = LANDING_LEFT.min(w / 2.0);
+        let top = top.min(h / 2.0);
+        (left, top, (w - LANDING_RIGHT).max(left), bottom.max(top))
+    }
+
     /// Advance one sim tick.
     pub fn on_step(&mut self, world: &World, events: &[Event]) {
         if events.iter().any(|e| matches!(e, Event::Swing { .. })) {
@@ -226,6 +289,7 @@ impl Rig {
 
     /// Jump straight to the framing target (new hole, first frame).
     pub fn snap(&mut self, world: &World) {
+        self.landing_offset = (0.0, 0.0);
         self.snapped = true;
         self.manual = false;
         let b = Bounds::of(&world.hole);
@@ -237,6 +301,7 @@ impl Rig {
     }
 
     pub fn unsnap(&mut self) {
+        self.landing_offset = (0.0, 0.0);
         self.putting = false;
         self.snapped = false;
         self.manual = false;
@@ -246,18 +311,22 @@ impl Rig {
     pub fn pan(&mut self, world: &World, dx: f32, dy: f32) {
         self.manual = true;
         let b = Bounds::of(&world.hole);
-        self.centre = self.clamp((self.centre.0 - dx, self.centre.1 - dy), &b);
+        let (ox, oy) = self.landing_offset;
+        self.landing_offset = (0.0, 0.0);
+        self.centre = self.clamp((self.centre.0 + ox - dx, self.centre.1 + oy - dy), &b);
     }
 
     /// Map pixel under a native screen pixel.
     pub fn screen_to_map(&self, x: f32, y: f32) -> (f32, f32) {
-        (self.centre.0 + x - self.view.0 / 2.0, self.centre.1 + y - self.view.1 / 2.0)
+        (self.centre.0 + self.landing_offset.0 + x - self.view.0 / 2.0,
+         self.centre.1 + self.landing_offset.1 + y - self.view.1 / 2.0)
     }
 
     /// Move the view so map pixel `map` sits under native screen pixel `at`
     /// (zoom anchoring). Counts as manual camera control.
     pub fn put(&mut self, world: &World, map: (f32, f32), at: (f32, f32)) {
         self.manual = true;
+        self.landing_offset = (0.0, 0.0);
         let b = Bounds::of(&world.hole);
         self.centre = self.clamp((map.0 - at.0 + self.view.0 / 2.0, map.1 - at.1 + self.view.1 / 2.0), &b);
     }
@@ -267,6 +336,9 @@ impl Rig {
     }
 
     pub fn camera(&self) -> Camera {
-        Camera { ox: (self.view.0 / 2.0 - self.centre.0).round(), oy: (self.view.1 / 2.0 - self.centre.1).round() }
+        Camera {
+            ox: (self.view.0 / 2.0 - self.centre.0 - self.landing_offset.0).round(),
+            oy: (self.view.1 / 2.0 - self.centre.1 - self.landing_offset.1).round(),
+        }
     }
 }

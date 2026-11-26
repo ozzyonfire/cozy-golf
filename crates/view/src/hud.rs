@@ -65,6 +65,7 @@ impl Layout {
 }
 
 const CARD_H: i32 = 31;
+const WIND_W: i32 = 60;
 const SPIN_RADIUS: f32 = 13.0;
 const SPIN_POINT_RADIUS: f32 = 9.0;
 
@@ -490,6 +491,17 @@ fn draw_relief(c: &mut Canvas, options: ReliefOptions, ui: &State<'_>, show_soun
     }
 }
 
+fn full_card_width(name: &str, info: &str) -> i32 {
+    font::width(name, 2).max(font::width(info, 1)) + 14
+}
+
+/// Clear space between the wide top cards, above the swing hint.
+pub(crate) fn top_card_gap(world: &World, width: i32) -> Option<(i32, i32)> {
+    let info = format!("PAR {}  SHOT {}  PIN {}Y", world.hole.par, world.strokes, yards(world.ball.pos.dist_xy(world.hole.cup)));
+    let hole_card = full_card_width(&world.hole.name.to_uppercase(), &info);
+    (hole_card + WIND_W + 18 <= width).then_some((6 + hole_card + 2, width - WIND_W - 6))
+}
+
 pub(crate) fn draw(c: &mut Canvas, ui: &State<'_>, show_sound: bool) {
     let w = c.w as i32;
     let lay = layout(c.w, c.h, &ui.club, ui.can_spin && !ui.putting);
@@ -500,8 +512,8 @@ pub(crate) fn draw(c: &mut Canvas, ui: &State<'_>, show_sound: bool) {
     // Narrow screens get compact cards so the hole card and wind never overlap.
     let name = ui.name.to_uppercase();
     let info = format!("PAR {}  SHOT {}  PIN {}Y", ui.par, ui.strokes, ui.pin);
-    let full_w = font::width(&name, 2).max(font::width(&info, 1)) + 14;
-    let compact = full_w + 60 + 18 > w;
+    let full_w = full_card_width(&name, &info);
+    let compact = full_w + WIND_W + 18 > w;
     let card_h = CARD_H + if ui.green_speed.is_some() { 10 } else { 0 };
     let wind_w = if compact {
         let max_info_w = w - 44 - 18 - 14;
@@ -518,7 +530,7 @@ pub(crate) fn draw(c: &mut Canvas, ui: &State<'_>, show_sound: bool) {
         panel(c, 6, 6, full_w, card_h);
         font::draw(c, 13, 11, &name, INK, 2);
         font::draw(c, 13, 26, &info, GRASS[2], 1);
-        60
+        WIND_W
     };
 
     if let Some(speed) = ui.green_speed {

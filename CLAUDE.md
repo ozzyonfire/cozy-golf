@@ -81,7 +81,9 @@ Each `run` shot report includes the effective `shot`.
 The swing meter sets `accuracy` to 0
 for a pure strike, -1 for a full hook, or +1 for a full slice. Check the
 rendered PNGs. After tuning physics or editing a hole, run
-`autoplay` on every hole and read the `verdict`.
+`autoplay` on every hole and read the top-level `verdict`. Autoplay writes
+one JSON object on one line, with the selected skill's distribution, the
+casual distribution when needed, and the first trial's shots.
 
 ## Club bag
 
@@ -211,15 +213,16 @@ Second cut takes 5% off nominal distance and tightens the strike window slightly
   targets. Selecting FLOP in the HUD picks an eligible club if needed.
   An explicit flop with a lower-loft club plays as normal. A putter always
   rolls as normal.
-- The dotted outline shows the target-point spread for small power and
-  swing-meter timing errors. It uses the same sim as the ring, including the
+- The dotted outline rounds the corners of the sampled target-point spread
+  for small power and swing-meter timing errors. It uses the same sim as the ring, including the
   current lie, slope, wind, spin and bag upgrades. It is cached with the pure shot
   preview and hidden for putts and while the ball moves. Driver `run` reports
-  the outline and its width and depth in tiles.
+  the rounded outline and the full sampled width and depth in tiles.
 - Putts show evenly spaced dots along the first 40% of the simulated pure
-  roll, measured along the path. The dots are cached with the preview.
-  On the green, downhill grain follows the same height gradient as rolling
-  physics, and the hole card shows the green speed.
+  roll, measured along the path. The larger white dots are cached with the
+  preview. On the green, tapered trails of green dots show downhill grain
+  using the same height gradient as rolling physics. The hole card shows
+  the green speed.
 - Three-tap meter (`sim/src/meter.rs`, pure, host passes dt): tap 1 starts,
   cursor rises 0→1 and bounces back (back at 0 = cancelled); tap 2 locks power
   (the ink notch marks the target's power); the cursor falls toward the white
@@ -250,16 +253,19 @@ Second cut takes 5% off nominal distance and tightens the strike window slightly
 - Check layouts headlessly: default size is portrait (`--touch true` for touch
   hints); `--size 480x270` for desktop, `422x195` for landscape phones,
   `293x633` / `146x316` for zoomed out / in.
-- Aim framing converts the HUD margins (`FRAME_MARGIN_*` in camera.rs) to
-  world canvas pixels at the current zoom to keep the ball clear of the HUD.
+- Aim framing converts HUD margins to world canvas pixels at the current
+  zoom. It keeps the ball clear and gives the target ring and its label room
+  below or between the top cards. An arrow with the target label points
+  toward a landing point outside the clear view.
 
 ## Penalty relief
 
 - Water costs one stroke. The reference is the last horizontal crossing of
   the water boundary, including crossings while airborne. Drop beside uses
   the nearest legal drop on a ⅛-tile grid within two tiles (20 yards).
-  Back on line starts at the first available spot on the ray from the cup
-  through the reference and out toward the edge of the course. Move along
+  Back on line starts about 1¼ tiles past the reference or drop beside,
+  whichever is farther along the ray from the cup. The panel finds a
+  playable spot and uses a closer drop when the ray runs out of room. Move along
   the ray to choose any playable distance. Requests over hazards snap to
   nearby playable ground on the same line.
 - Lateral and line drops keep the ball at least as far from the cup as the
@@ -288,9 +294,10 @@ Second cut takes 5% off nominal distance and tightens the strike window slightly
   `{"type":"relief","choice":"drop_beside"}`. Other choices are
   `{"type":"relief","choice":"back_on_line","distance":1.5}` and
   `{"type":"relief","choice":"replay"}`. Distance is in tiles behind the
-  reference and defaults to the first playable drop. Reports include the
+  reference. A scripted choice without a distance still uses the first
+  playable drop. Reports include the
   relief reason, choice, placement and total strokes. Autoplay chooses
-  drop beside when available, then the default line drop, then replay.
+  drop beside when available, then the first playable line drop, then replay.
 - To stage the panel, end a shot script with water or an unplayable
   declaration. `--screen relief` checks that the panel is open.
   `--relief-distance` moves marker 2 in the screenshot.
@@ -298,7 +305,7 @@ Second cut takes 5% off nominal distance and tightens the strike window slightly
 ```sh
 cargo drive run --hole content/holes/03_lily_pond.json \
   --shot '{"club":"driver","aim_deg":-61,"power":0.55}' \
-  --screen relief --relief-distance 1.5 --touch true --png out/relief.png
+  --screen relief --touch true --png out/relief.png
 ```
 
 ## Trees

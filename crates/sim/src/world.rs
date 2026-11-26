@@ -329,7 +329,7 @@ impl World {
             surface: self.surface(),
             wind: self.wind,
             dist_to_cup: self.ball.pos.dist_xy(self.hole.cup),
-            relief: self.relief_options(0.0),
+            relief: self.relief_options(self.default_relief_distance()),
         }
     }
 
@@ -933,11 +933,16 @@ mod tests {
         let drops = w.relief_options(0.0).unwrap();
         let ray = entry - w.hole.cup;
         let farther = w.relief_options(1.8).unwrap().line.unwrap();
+        let default_distance = w.default_relief_distance();
+        let default = w.snapshot().relief.unwrap().line.unwrap();
         assert!(entry.dist_xy(farther) > entry.dist_xy(drops.line.unwrap()));
+        assert!(entry.dist_xy(default) >= 1.25);
+        assert!(drops.beside.unwrap().dist_xy(default) >= 1.2);
         for (choice, at) in [
             (ReliefChoice::DropBeside, drops.beside.unwrap()),
             (ReliefChoice::BackOnLine { distance: 0.0 }, drops.line.unwrap()),
             (ReliefChoice::BackOnLine { distance: 1.8 }, farther),
+            (ReliefChoice::BackOnLine { distance: default_distance }, default),
             (ReliefChoice::Replay, drops.replay),
         ] {
             assert_eq!(at, w.hole.on_ground(at.x, at.y));

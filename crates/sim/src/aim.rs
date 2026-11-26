@@ -81,7 +81,7 @@ pub fn auto_club(world: &World, target: Target, spin: Spin, shot_type: ShotType)
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Dispersion {
-    /// Convex outline of the sampled aim points in ground coordinates.
+    /// Rounded convex hull of the sampled aim points in ground coordinates.
     pub outline: Vec<V3>,
     /// Full world-space width across the aim and depth along it, in tiles.
     pub width: f32,
@@ -127,12 +127,30 @@ pub fn dispersion(world: &World, swing: &Swing, pure_aim: V3) -> Option<Dispersi
     };
     let width = extent(across);
     let depth = extent(along);
-    let outline = convex_hull(points);
-    (outline.len() >= 3).then_some(Dispersion {
-        outline,
+    let hull = convex_hull(points);
+    (hull.len() >= 3).then(|| Dispersion {
+        outline: round_corners(&hull),
         width,
         depth,
     })
+}
+
+fn round_corners(hull: &[V3]) -> Vec<V3> {
+    let mut outline = Vec::with_capacity(hull.len() * 6);
+    for (i, &corner) in hull.iter().enumerate() {
+        let prev = hull[(i + hull.len() - 1) % hull.len()];
+        let next = hull[(i + 1) % hull.len()];
+        let start = corner + (prev - corner) * 0.4;
+        let end = corner + (next - corner) * 0.4;
+        // A quadratic corner stays within the sampled hull, including when
+        // a tree or uneven lie puts the pure strike off-centre.
+        for step in 0..=5 {
+            let t = step as f32 / 5.0;
+            let u = 1.0 - t;
+            outline.push(start * (u * u) + corner * (2.0 * u * t) + end * (t * t));
+        }
+    }
+    outline
 }
 
 fn convex_hull(mut points: Vec<V3>) -> Vec<V3> {
