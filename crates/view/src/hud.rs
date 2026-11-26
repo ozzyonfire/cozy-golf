@@ -64,6 +64,8 @@ pub(crate) struct State<'a> {
     phase: Phase,
     club: Cow<'a, str>,
     meter: Option<Meter>,
+    /// Putter selected: two-tap meter without the accuracy zone.
+    putting: bool,
     target_power: f32,
     help: bool,
     touch: bool,
@@ -83,6 +85,10 @@ impl<'a> State<'a> {
             phase: world.phase,
             club: Cow::Borrowed(&ui.club),
             meter: ui.meter,
+            putting: ui.meter.map_or_else(
+                || world.clubs.iter().any(|c| c.name == ui.club && c.launch_deg == 0.0),
+                |m| m.putt,
+            ),
             target_power: ui.target_power,
             help: ui.help,
             touch: ui.touch,
@@ -102,6 +108,7 @@ impl<'a> State<'a> {
             wind: self.wind,
             phase: self.phase,
             meter: self.meter,
+            putting: self.putting,
             target_power: self.target_power,
             help: self.help,
             touch: self.touch,
@@ -185,6 +192,7 @@ fn swing_button(c: &mut Canvas, b: Circle, ui: &State<'_>, enabled: bool) {
     c.ellipse((cx, cy + if active { 1.0 } else { 0.0 }), r, r, INK, 1.0);
     c.ellipse((cx, cy + if active { 1.0 } else { 0.0 }), r - 1.0, r - 1.0, if active { YELLOW } else { CREAM }, 1.0);
     let label = match ui.meter.map(|m| m.stage) {
+        None if ui.putting => "PUTT",
         None => "SWING",
         Some(Stage::Rising | Stage::Falling) => "POWER",
         Some(Stage::Locked { .. }) => "HIT!",
@@ -198,15 +206,19 @@ fn swing_button(c: &mut Canvas, b: Circle, ui: &State<'_>, enabled: bool) {
 /// accuracy zone sits around the line; a notch marks the power that reaches
 /// the target ring.
 fn meter(c: &mut Canvas, r: Rect, ui: &State<'_>) {
-    let span = 1.0 + ACC_ZONE;
-    let x_of = |v: f32| r.x + ((v + ACC_ZONE) / span * r.w as f32).round() as i32;
+    // Putts have no accuracy phase, so power uses the whole track.
+    let zone = if ui.putting { 0.0 } else { ACC_ZONE };
+    let span = 1.0 + zone;
+    let x_of = |v: f32| r.x + ((v + zone) / span * r.w as f32).round() as i32;
     panel(c, r.x - 4, r.y - 4, r.w + 8, r.h + 8);
     c.rect(r.x, r.y, r.w, r.h, CREAM_DARK);
-    // Accuracy zone and sweet band.
-    let (z0, z1) = (x_of(-ACC_ZONE), x_of(ACC_ZONE));
-    c.rect(z0, r.y, z1 - z0, r.h, mix(CREAM_DARK, YELLOW, 0.45));
-    let (s0, s1) = (x_of(-SWEET), x_of(SWEET));
-    c.rect(s0, r.y, (s1 - s0).max(1), r.h, GRASS[4]);
+    if !ui.putting {
+        // Accuracy zone and sweet band.
+        let (z0, z1) = (x_of(-ACC_ZONE), x_of(ACC_ZONE));
+        c.rect(z0, r.y, z1 - z0, r.h, mix(CREAM_DARK, YELLOW, 0.45));
+        let (s0, s1) = (x_of(-SWEET), x_of(SWEET));
+        c.rect(s0, r.y, (s1 - s0).max(1), r.h, GRASS[4]);
+    }
     // Power fill.
     let fill_to = ui.meter.map(|m| m.power().unwrap_or(m.cursor.max(0.0)));
     if let Some(p) = fill_to {
@@ -220,8 +232,10 @@ fn meter(c: &mut Canvas, r: Rect, ui: &State<'_>) {
     for k in 1..4 {
         c.rect(x_of(k as f32 / 4.0), r.y + r.h - 3, 1, 3, INK);
     }
-    // Sweet line.
-    c.rect(x_of(0.0), r.y - 1, 1, r.h + 2, WHITE);
+    if !ui.putting {
+        // Sweet line.
+        c.rect(x_of(0.0), r.y - 1, 1, r.h + 2, WHITE);
+    }
     // Target notch: a little ink triangle above the track.
     let tx = x_of(ui.target_power);
     for k in 0..3 {

@@ -137,6 +137,21 @@ fn swing_meter_three_taps() {
 }
 
 #[test]
+fn putting_meter_strikes_on_the_power_tap() {
+    use golf_sim::meter::*;
+    let mut m = Meter::putt();
+    for _ in 0..33 {
+        assert_eq!(m.advance(1.0 / 60.0), None);
+    }
+    let Some(Outcome::Hit { power, accuracy }) = m.tap() else { panic!("putt should strike on tap 2") };
+    assert!((power - 0.5).abs() < 0.02 && accuracy == 0.0, "{power} {accuracy}");
+
+    // Still cancels if the cursor comes all the way back.
+    let mut m = Meter::putt();
+    assert_eq!((0..600).find_map(|_| m.advance(1.0 / 60.0)), Some(Outcome::Cancelled));
+}
+
+#[test]
 fn old_shot_json_without_accuracy_still_parses() {
     let s: Swing = serde_json::from_str(r#"{"club":"iron","aim_deg":10,"power":0.5}"#).unwrap();
     assert_eq!(s.accuracy, 0.0);

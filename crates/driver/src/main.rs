@@ -177,7 +177,8 @@ impl From<&Swing> for ShotSpec {
 }
 
 /// `--meter '{"cursor":0.6}'` (waiting for the power tap) or
-/// `--meter '{"cursor":0.05,"power":0.7}'` (power set, waiting for accuracy).
+/// `--meter '{"cursor":0.05,"power":0.7}'` (power set, waiting for accuracy),
+/// `--meter '{"cursor":0.4,"putt":true}'` (two-tap putting meter).
 fn parse_meter(v: &str) -> Result<golf_sim::meter::Meter, String> {
     use golf_sim::meter::{Meter, Stage};
     #[derive(Deserialize)]
@@ -185,10 +186,12 @@ fn parse_meter(v: &str) -> Result<golf_sim::meter::Meter, String> {
     struct M {
         cursor: f32,
         power: Option<f32>,
+        #[serde(default)]
+        putt: bool,
     }
-    let m: M = serde_json::from_str(v).map_err(|e| format!("--meter: {e} (expected {{\"cursor\": 0.6, \"power\"?: 0.7}})"))?;
+    let m: M = serde_json::from_str(v).map_err(|e| format!("--meter: {e} (expected {{\"cursor\": 0.6, \"power\"?: 0.7, \"putt\"?: true}})"))?;
     let stage = m.power.map_or(Stage::Rising, |power| Stage::Locked { power });
-    Ok(Meter { cursor: m.cursor, stage })
+    Ok(Meter { cursor: m.cursor, stage, putt: m.putt })
 }
 
 /// Same format the game writes to replays/.

@@ -450,14 +450,15 @@ impl Game {
     }
 
     /// SWING button / Space / any tap while the meter runs: start the meter,
-    /// set power, then set accuracy (three taps).
+    /// set power, then set accuracy (three taps; a putt strikes on the power tap).
     fn meter_press(&mut self) {
         if self.world().phase != Phase::Aiming || self.pending.is_some() {
             return;
         }
         match &mut self.meter {
             None => {
-                self.meter = Some(Meter::start());
+                let putt = self.world().clubs.get(self.club_idx).is_some_and(|c| c.launch_deg == 0.0);
+                self.meter = Some(if putt { Meter::putt() } else { Meter::start() });
                 self.audio.emit(&[], &[UiTransition::MeterStarted]);
             }
             Some(m) => {
