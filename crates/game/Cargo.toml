@@ -2,11 +2,12 @@
 name = "golf"
 version.workspace = true
 edition.workspace = true
-description = "The playable game: macroquad window/input host around golf-sim + golf-view."
+description = "The playable game: a thin macroquad host (window, input mapping, textures, sound, files) around golf-app."
 
 [dependencies]
 golf-sim.workspace = true
 golf-view.workspace = true
+golf-app.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 macroquad = { workspace = true, features = ["audio"] }

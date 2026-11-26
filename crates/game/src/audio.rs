@@ -2,8 +2,8 @@
 
 mod synth;
 
-use golf_sim::{Event, Surface};
-use golf_view::sfx::{self, Cue, UiTransition};
+use golf_sim::Surface;
+use golf_view::sfx::Cue;
 use macroquad::audio::{PlaySoundParams, Sound, load_sound_from_bytes, play_sound, stop_sound};
 use synth::Clip;
 
@@ -31,8 +31,12 @@ impl Audio {
         self.muted
     }
 
-    pub fn toggle_mute(&mut self) {
-        self.muted = !self.muted;
+    /// Follow the app's mute toggle: store it and silence playing sounds.
+    pub fn set_muted(&mut self, muted: bool) {
+        if muted == self.muted {
+            return;
+        }
+        self.muted = muted;
         preference::save(self.muted);
         if self.muted {
             for (_, sound) in &self.sounds {
@@ -41,11 +45,12 @@ impl Audio {
         }
     }
 
-    pub fn emit(&self, events: &[Event], ui: &[UiTransition]) {
+    /// Play the app's queued cues.
+    pub fn play(&self, cues: &[Cue]) {
         if self.muted {
             return;
         }
-        for cue in sfx::cues(events, ui) {
+        for &cue in cues {
             let (clip, volume) = match cue {
                 Cue::SwingWhoosh { strength } => (Clip::Swing, 0.14 + 0.42 * strength),
                 Cue::Bounce {
