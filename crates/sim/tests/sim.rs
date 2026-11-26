@@ -67,6 +67,7 @@ fn bad_hole_reports_located_diagnostics() {
     let text: Vec<String> = diags.iter().map(|d| d.to_string()).collect();
     let all = text.join("\n");
     assert!(all.contains("surface[row 0, col 1]: error: unknown surface 'X'"), "{all}");
+    assert!(all.contains("H thick rough"), "{all}");
     assert!(all.contains("surface[row 1]"), "{all}");
     assert!(all.contains("par"), "{all}");
     assert!(all.contains("cup"), "{all}");
@@ -133,7 +134,8 @@ fn swing_meter_three_taps() {
     assert!(matches!(out, Some(Outcome::Hit { accuracy, .. }) if accuracy == 1.0));
 
     // Early accuracy tap hooks.
-    assert!(accuracy_at(0.1) < 0.0 && accuracy_at(-0.1) > 0.0 && accuracy_at(0.02) == 0.0);
+    let window = Window::STANDARD;
+    assert!(window.accuracy_at(0.1) < 0.0 && window.accuracy_at(-0.1) > 0.0 && window.accuracy_at(0.02) == 0.0);
 }
 
 #[test]
@@ -182,4 +184,116 @@ fn a_fast_vertical_landing_at_the_cup_bounces() {
     w.ball.airborne = true;
     assert!(matches!(w.step(None).as_slice(), [Event::Bounce { surface: Surface::Green, .. }]));
     assert_eq!(w.phase, Phase::Moving);
+}
+
+fn flat_lie(surface: char) -> World {
+    let width = 32;
+    let mut rows = vec!["F".repeat(width); 5];
+    rows[0].replace_range(29..30, "G");
+    rows[1].replace_range(1..2, "T");
+    rows[2].replace_range(1..2, &surface.to_string());
+    let src = serde_json::json!({
+        "name": "Flat lies", "par": 3, "tee": [1, 1], "cup": [29, 0],
+        "surface": rows, "height": vec!["0".repeat(width); 5], "wind": [0, 0],
+    });
+    let mut w = World::new(Hole::parse("lies.json", &src.to_string()).unwrap(), clubs(), 1);
+    w.ball.pos = w.hole.on_ground(1.5, 2.5);
+    w.last_rest = w.ball.pos;
+    assert_eq!(w.surface(), Surface::from_char(surface).unwrap());
+    w
+}
+
+fn level_swing(club: &str) -> Swing {
+    Swing { club: club.into(), aim_deg: 0.0, power: 1.0, accuracy: 0.0 }
+}
+
+#[test]
+fn lies_change_launch_and_wedges_escape_sand_with_less_loss() {
+    for (tile, club, distance) in [
+        ('T', "iron", 1.0),
+        ('F', "iron", 1.0),
+        ('R', "iron", 0.85),
+        ('H', "iron", 0.70),
+        ('S', "driver", 0.45),
+        ('S', "iron", 0.45),
+        ('S', "wedge", 0.85),
+        ('G', "driver", 0.65 * 0.65),
+        ('G', "putter", 1.0),
+    ] {
+        let mut w = flat_lie(tile);
+        let base_speed = w.club(club).unwrap().speed;
+        let events = w.step(Some(&level_swing(club)));
+        let [Event::Swing { speed, .. }] = events.as_slice() else { panic!("{events:?}") };
+        assert!(((speed / base_speed).powi(2) - distance).abs() < 0.0001, "{tile} {club}: {speed}");
+    }
+}
+
+#[test]
+fn meter_uses_the_lie_for_accuracy_and_timeout() {
+    use golf_sim::meter::{FALL_SECS, Outcome, Stage};
+    for (tile, sweet, zone) in [
+        ('T', 0.035, 0.16),
+        ('F', 0.035, 0.16),
+        ('R', 0.027, 0.14),
+        ('H', 0.014, 0.09),
+        ('S', 0.024, 0.13),
+        ('G', 0.035, 0.16),
+    ] {
+        let w = flat_lie(tile);
+        let mut m = w.swing_meter(w.club("iron").unwrap());
+        assert!(!m.putt);
+        assert_eq!((m.window.sweet, m.window.zone), (sweet, zone));
+        m.stage = Stage::Locked { power: 0.5 };
+        m.cursor = sweet - 0.001;
+        assert_eq!(m.tap(), Some(Outcome::Hit { power: 0.5, accuracy: 0.0 }));
+        m.cursor = sweet + 0.001;
+        assert!(matches!(m.tap(), Some(Outcome::Hit { accuracy, .. }) if accuracy < 0.0));
+        m.cursor = -zone + 0.001;
+        assert_eq!(m.advance(0.002 * FALL_SECS), Some(Outcome::Hit { power: 0.5, accuracy: 1.0 }));
+
+        let mut putt = w.swing_meter(w.club("putter").unwrap());
+        putt.cursor = 0.5;
+        assert_eq!(putt.tap(), Some(Outcome::Hit { power: 0.5, accuracy: 0.0 }));
+    }
+}
+
+#[test]
+fn preview_solves_and_clamps_power_for_the_lie() {
+    let fairway = flat_lie('F');
+    let thick = flat_lie('H');
+    let swing = level_swing("iron");
+    let max_thick = thick.reach(&swing);
+    let max_fairway = fairway.reach(&swing);
+    assert!(max_thick < max_fairway);
+    assert_eq!(thick.power_for("iron", 0.0, (max_thick + max_fairway) / 2.0), 1.0);
+
+    let target = max_thick * 0.7;
+    let power = thick.power_for("iron", 0.0, target);
+    assert!(power > fairway.power_for("iron", 0.0, target));
+    let swing = Swing { power, ..swing };
+    let preview = thick.simulate(&swing).contact().unwrap();
+    assert!((thick.ball.pos.dist_xy(preview) - target).abs() < 0.1);
+    let mut played = thick;
+    played.step(Some(&swing));
+    let first_contact = loop {
+        if let Some(Event::Bounce { at, .. }) = played.step(None).first() {
+            break *at;
+        }
+        assert_eq!(played.phase, Phase::Moving);
+    };
+    assert_eq!(first_contact, preview);
+}
+
+#[test]
+fn thick_rough_adds_miss_curve_and_replays_deterministically() {
+    let swing = Swing { accuracy: 0.6, ..level_swing("iron") };
+    let thick = flat_lie('H');
+    let rough = flat_lie('R');
+    let first = thick.simulate(&swing);
+    let repeat = thick.simulate(&swing);
+    assert!(first.end.curve > rough.simulate(&swing).end.curve);
+    assert_eq!(first.end.tick, repeat.end.tick);
+    assert_eq!(first.end.ball.pos, repeat.end.ball.pos);
+    assert_eq!(serde_json::to_string(&first.path).unwrap(), serde_json::to_string(&repeat.path).unwrap());
+    assert_eq!(serde_json::to_string(&first.events).unwrap(), serde_json::to_string(&repeat.events).unwrap());
 }

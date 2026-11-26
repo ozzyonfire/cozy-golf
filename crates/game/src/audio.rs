@@ -49,7 +49,7 @@ impl Audio {
             let (clip, volume) = match cue {
                 Cue::SwingWhoosh { strength } => (Clip::Swing, 0.14 + 0.42 * strength),
                 Cue::Bounce {
-                    surface: Surface::Green | Surface::Rough,
+                    surface: Surface::Green | Surface::Rough | Surface::ThickRough,
                 } => (Clip::SoftBounce, 0.35),
                 Cue::Bounce { .. } => (Clip::Bounce, 0.42),
                 Cue::Splash => (Clip::Splash, 0.6),

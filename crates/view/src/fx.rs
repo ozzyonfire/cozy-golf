@@ -66,7 +66,7 @@ impl Fx {
                     let p = world.last_rest;
                     match world.hole.surface_at(p.x, p.y) {
                         Surface::Sand => Self::burst(&mut self.parts, rng, p, Debris::Sand, 10, 1.0),
-                        Surface::Fairway | Surface::Rough | Surface::Tee if speed > 4.0 => {
+                        Surface::Fairway | Surface::Rough | Surface::ThickRough | Surface::Tee if speed > 4.0 => {
                             Self::burst(&mut self.parts, rng, p, Debris::Grass, 4, 0.8);
                         }
                         _ => {}

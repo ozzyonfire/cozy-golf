@@ -2,7 +2,7 @@
 //! passes `dt`). Its outcome becomes the `power` and `accuracy` of a `Swing`.
 //!
 //! ```text
-//!   -ACC_ZONE   0 (sweet line)                      1 (full power)
+//!   -zone   0 (sweet line)                      1 (full power)
 //!      |=====|==|============================================|
 //!   tap 1: cursor starts at 0 and rises; it bounces at full power and
 //!          falls back. Reaching 0 again without tap 2 cancels the swing.
@@ -18,10 +18,22 @@
 pub const RISE_SECS: f32 = 1.1;
 /// Seconds per unit of meter for the fall after power is locked.
 pub const FALL_SECS: f32 = 0.8;
-/// Cursor distance either side of the sweet line that maps to accuracy ±1.
-pub const ACC_ZONE: f32 = 0.16;
-/// Within this of the line the strike is pure (accuracy 0).
-pub const SWEET: f32 = 0.035;
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Window {
+    /// Cursor distance either side of the sweet line that maps to accuracy ±1.
+    pub zone: f32,
+    /// Within this of the line the strike is pure (accuracy 0).
+    pub sweet: f32,
+}
+
+impl Window {
+    pub const STANDARD: Self = Self { zone: 0.16, sweet: 0.035 };
+
+    /// Negative (hook) when early, positive (slice) when late.
+    pub fn accuracy_at(self, cursor: f32) -> f32 {
+        if cursor.abs() <= self.sweet { 0.0 } else { (-cursor / self.zone).clamp(-1.0, 1.0) }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Stage {
@@ -41,9 +53,10 @@ pub enum Outcome {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Meter {
-    /// Cursor position: 0 = sweet line, 1 = full power, down to -ACC_ZONE.
+    /// Cursor position: 0 = sweet line, 1 = full power, down to the late edge of the accuracy zone.
     pub cursor: f32,
     pub stage: Stage,
+    pub window: Window,
     /// Two-tap putting meter: the power tap strikes, with accuracy 0.
     pub putt: bool,
 }
@@ -57,7 +70,11 @@ impl Default for Meter {
 impl Meter {
     /// Tap 1.
     pub fn start() -> Meter {
-        Meter { cursor: 0.0, stage: Stage::Rising, putt: false }
+        Self::start_with(Window::STANDARD)
+    }
+
+    pub fn start_with(window: Window) -> Meter {
+        Meter { cursor: 0.0, stage: Stage::Rising, window, putt: false }
     }
 
     /// Tap 1 for a putt: the next tap strikes.
@@ -89,7 +106,7 @@ impl Meter {
             }
             Stage::Locked { power } => {
                 self.cursor -= dt / FALL_SECS;
-                (self.cursor <= -ACC_ZONE).then_some(Outcome::Hit { power, accuracy: 1.0 })
+                (self.cursor <= -self.window.zone).then_some(Outcome::Hit { power, accuracy: 1.0 })
             }
         }
     }
@@ -104,13 +121,7 @@ impl Meter {
                 self.stage = Stage::Locked { power: self.cursor.clamp(0.0, 1.0) };
                 None
             }
-            Stage::Locked { power } => Some(Outcome::Hit { power, accuracy: accuracy_at(self.cursor) }),
+            Stage::Locked { power } => Some(Outcome::Hit { power, accuracy: self.window.accuracy_at(self.cursor) }),
         }
     }
-}
-
-/// Accuracy for an accuracy tap at `cursor`: 0 inside the sweet band,
-/// negative (hook) when early, positive (slice) when late.
-pub fn accuracy_at(cursor: f32) -> f32 {
-    if cursor.abs() <= SWEET { 0.0 } else { (-cursor / ACC_ZONE).clamp(-1.0, 1.0) }
 }

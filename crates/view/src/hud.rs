@@ -5,11 +5,11 @@
 use std::borrow::Cow;
 
 use crate::font;
-use crate::palette::{CREAM, CREAM_DARK, GRASS, INK, RED, SHADOW, WHITE, YELLOW, mix};
+use crate::palette::{CREAM, CREAM_DARK, FOREST, GRASS, INK, PUTTING, RED, SAND, SHADOW, WATER, WHITE, YELLOW, mix};
 use crate::raster::Canvas;
 use crate::{Ui, yards};
-use golf_sim::meter::{ACC_ZONE, SWEET, Meter, Stage};
-use golf_sim::{Phase, V3, World};
+use golf_sim::meter::{Meter, Stage, Window};
+use golf_sim::{Phase, Surface, V3, World};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Rect {
@@ -63,9 +63,11 @@ pub(crate) struct State<'a> {
     wind: V3,
     phase: Phase,
     club: Cow<'a, str>,
+    lie: Option<Surface>,
     meter: Option<Meter>,
     /// Putter selected: two-tap meter without the accuracy zone.
     putting: bool,
+    window: Window,
     target_power: f32,
     help: bool,
     touch: bool,
@@ -76,6 +78,8 @@ pub(crate) struct State<'a> {
 impl<'a> State<'a> {
     pub fn new(world: &'a World, ui: &'a Ui) -> Self {
         let hole = &world.hole;
+        let lie = (world.phase == Phase::Aiming).then(|| world.surface());
+        let loft = world.clubs.iter().find(|c| c.name == ui.club).map(|c| c.launch_deg);
         Self {
             name: Cow::Borrowed(&hole.name),
             par: hole.par,
@@ -85,9 +89,11 @@ impl<'a> State<'a> {
             phase: world.phase,
             club: Cow::Borrowed(&ui.club),
             meter: ui.meter,
-            putting: ui.meter.map_or_else(
-                || world.clubs.iter().any(|c| c.name == ui.club && c.launch_deg == 0.0),
-                |m| m.putt,
+            lie,
+            putting: ui.meter.map_or(loft == Some(0.0), |m| m.putt),
+            window: ui.meter.map_or_else(
+                || lie.map_or(Window::STANDARD, |s| s.lie(loft.unwrap_or(0.0)).window),
+                |m| m.window,
             ),
             target_power: ui.target_power,
             help: ui.help,
@@ -109,6 +115,8 @@ impl<'a> State<'a> {
             phase: self.phase,
             meter: self.meter,
             putting: self.putting,
+            window: self.window,
+            lie: self.lie,
             target_power: self.target_power,
             help: self.help,
             touch: self.touch,
@@ -207,16 +215,16 @@ fn swing_button(c: &mut Canvas, b: Circle, ui: &State<'_>, enabled: bool) {
 /// the target ring.
 fn meter(c: &mut Canvas, r: Rect, ui: &State<'_>) {
     // Putts have no accuracy phase, so power uses the whole track.
-    let zone = if ui.putting { 0.0 } else { ACC_ZONE };
+    let zone = if ui.putting { 0.0 } else { ui.window.zone };
     let span = 1.0 + zone;
     let x_of = |v: f32| r.x + ((v + zone) / span * r.w as f32).round() as i32;
     panel(c, r.x - 4, r.y - 4, r.w + 8, r.h + 8);
     c.rect(r.x, r.y, r.w, r.h, CREAM_DARK);
     if !ui.putting {
         // Accuracy zone and sweet band.
-        let (z0, z1) = (x_of(-ACC_ZONE), x_of(ACC_ZONE));
+        let (z0, z1) = (x_of(-zone), x_of(zone));
         c.rect(z0, r.y, z1 - z0, r.h, mix(CREAM_DARK, YELLOW, 0.45));
-        let (s0, s1) = (x_of(-SWEET), x_of(SWEET));
+        let (s0, s1) = (x_of(-ui.window.sweet), x_of(ui.window.sweet));
         c.rect(s0, r.y, (s1 - s0).max(1), r.h, GRASS[4]);
     }
     // Power fill.
@@ -244,10 +252,35 @@ fn meter(c: &mut Canvas, r: Rect, ui: &State<'_>) {
     c.rect(tx, r.y, 1, r.h, INK);
     // Cursor.
     if let Some(m) = ui.meter {
-        let x = x_of(m.cursor);
+        let x = x_of(m.cursor.clamp(-zone, 1.0));
         c.rect(x - 1, r.y - 2, 3, r.h + 4, INK);
         c.rect(x, r.y - 1, 1, r.h + 2, WHITE);
     }
+}
+
+fn lie_badge(c: &mut Canvas, lay: Layout, surface: Surface) {
+    let (name, color) = match surface {
+        Surface::Tee => ("TEE", GRASS[4]),
+        Surface::Fairway => ("FAIRWAY", GRASS[3]),
+        Surface::Rough => ("ROUGH", GRASS[2]),
+        Surface::ThickRough => ("THICK ROUGH", GRASS[1]),
+        Surface::Green => ("GREEN", PUTTING[3]),
+        Surface::Sand => ("BUNKER", SAND[3]),
+        Surface::Water => ("WATER", WATER[2]),
+        Surface::OutOfBounds => ("OUT OF BOUNDS", FOREST[2]),
+    };
+    let label = if matches!(surface, Surface::Rough | Surface::ThickRough) {
+        let penalty = ((1.0 - surface.lie(0.0).distance) * 100.0).round() as u32;
+        Cow::Owned(format!("{name} -{penalty}%"))
+    } else {
+        Cow::Borrowed(name)
+    };
+    let x = if lay.sound.y < lay.meter.y { lay.sound.x + lay.sound.w + 5 } else { lay.meter.x - 4 };
+    let y = lay.meter.y - 22;
+    panel(c, x, y, font::width(&label, 1) + 23, 14);
+    c.rect(x + 5, y + 4, 7, 6, INK);
+    c.rect(x + 6, y + 5, 5, 4, color);
+    font::draw(c, x + 17, y + 4, &label, INK, 1);
 }
 
 pub(crate) fn draw(c: &mut Canvas, ui: &State<'_>, show_sound: bool) {
@@ -263,6 +296,12 @@ pub(crate) fn draw(c: &mut Canvas, ui: &State<'_>, show_sound: bool) {
     let full_w = font::width(&name, 2).max(font::width(&info, 1)) + 14;
     let compact = full_w + 60 + 18 > w;
     let wind_w = if compact {
+        let max_info_w = w - 44 - 18 - 14;
+        let info = if font::width(&info, 1) <= max_info_w {
+            info
+        } else {
+            format!("PAR {} SHOT {} {}Y", ui.par, ui.strokes, ui.pin)
+        };
         panel(c, 6, 6, font::width(&name, 1).max(font::width(&info, 1)) + 14, CARD_H);
         font::draw(c, 13, 12, &name, INK, 1);
         font::draw(c, 13, 23, &info, GRASS[2], 1);
@@ -308,7 +347,8 @@ pub(crate) fn draw(c: &mut Canvas, ui: &State<'_>, show_sound: bool) {
         swing_button(c, lay.swing, ui, ui.phase == Phase::Aiming);
 
         // Swing meter (while aiming).
-        if ui.phase == Phase::Aiming {
+        if let Some(surface) = ui.lie {
+            lie_badge(c, lay, surface);
             meter(c, lay.meter, ui);
         }
 

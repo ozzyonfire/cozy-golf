@@ -3,6 +3,7 @@
 
 use crate::content::{Club, ClubTuning, Hole, Relic, Surface};
 use crate::math::{self, V3};
+use crate::meter::Meter;
 use crate::rng::{Rng, hash_str};
 use serde::{Deserialize, Serialize};
 
@@ -190,6 +191,18 @@ impl World {
         self.clubs.iter().find(|c| c.id == id)
     }
 
+    pub fn surface(&self) -> Surface {
+        self.hole.surface_at(self.ball.pos.x, self.ball.pos.y)
+    }
+
+    pub fn swing_meter(&self, club: &Club) -> Meter {
+        if club.launch_deg == 0.0 {
+            Meter::putt()
+        } else {
+            Meter::start_with(self.surface().lie(club.launch_deg).window)
+        }
+    }
+
     /// World-space angle from the ball to the cup.
     pub fn aim_to_cup_deg(&self) -> f32 {
         let d = self.hole.cup - self.ball.pos;
@@ -204,7 +217,7 @@ impl World {
             strokes: self.strokes,
             par: self.hole.par,
             ball: self.ball,
-            surface: self.hole.surface_at(self.ball.pos.x, self.ball.pos.y),
+            surface: self.surface(),
             wind: self.wind,
             dist_to_cup: self.ball.pos.dist_xy(self.hole.cup),
         }
@@ -284,16 +297,14 @@ impl World {
         self.soft_bounce_used = false;
         let miss = s.accuracy.clamp(-1.0, 1.0);
         let is_putter = club.launch_deg == 0.0;
-        let tight_lie = !is_putter
-            && self.hole.surface_at(self.ball.pos.x, self.ball.pos.y) == Surface::Green;
-        // A lofted club nips the ball up off the close-cut turf.
-        let lie_speed = if tight_lie { 0.65 } else { 1.0 };
-        let loft = if tight_lie { club.launch_deg.max(38.0) } else { club.launch_deg };
-        let speed = club.speed * lie_speed * s.power.clamp(0.0, 1.0) * (1.0 - MISS_SPEED_LOSS * miss.abs());
+        let lie = self.surface().lie(club.launch_deg);
+        let loft = lie.launch_angle(club.launch_deg);
+        let speed = lie.launch_speed(club.speed) * s.power.clamp(0.0, 1.0)
+            * (1.0 - MISS_SPEED_LOSS * miss.abs());
         // Positive angles turn clockwise on screen (+x toward +y), i.e. right of the line.
         let aim_error = if is_putter { MISS_AIM_DEG * 0.5 } else { MISS_AIM_DEG };
         let (a, th) = (math::rad(s.aim_deg + miss * aim_error * tuning.miss), math::rad(loft));
-        self.curve = miss * MISS_CURVE * tuning.miss;
+        self.curve = miss * MISS_CURVE * tuning.miss * lie.miss_curve;
         let horiz = speed * math::cos(th);
         self.ball.vel = V3::new(math::cos(a) * horiz, math::sin(a) * horiz, speed * math::sin(th));
         self.ball.airborne = self.ball.vel.z > 0.0;
