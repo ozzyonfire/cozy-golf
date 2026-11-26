@@ -372,11 +372,16 @@ impl Run {
                 self.routes.clear();
                 let next = self.index() + 1;
                 self.hole_seeds[next] = route.preview.seed;
+                // Route history records the generated hole name, without the card suffix.
+                let played_route = RoutePreview {
+                    name: route.hole.name.clone(),
+                    ..route.preview
+                };
                 self.round.replace_next_hole(route.hole);
                 self.route_picks.push(RoutePick {
                     hole: next + 1,
                     index: *index,
-                    route: route.preview,
+                    route: played_route,
                 });
                 return self.advance(RunInput::ChooseRoute { index: *index });
             }
@@ -551,22 +556,31 @@ fn route_options(hole_seed: u64, index: usize) -> Result<Vec<Route>, Vec<Diagnos
         let modifier = remaining[(rng.next_u64() % remaining.len() as u64) as usize];
         choices.push((rng.next_u64(), modifier));
     }
-    choices
-        .into_iter()
-        .map(|(seed, modifier)| {
-            let hole = r#gen::generate_route(seed, hole_params(index), Some(modifier))?
-                .validate("generated route")?;
-            let preview = RoutePreview {
-                seed,
-                name: hole.name.clone(),
-                par: hole.par,
-                yards: (hole.tee.dist_xy(hole.cup) * 10.0).round() as i32,
-                modifier,
-                bonus_acorns: modifier.bonus(),
-            };
-            Ok(Route { preview, hole })
-        })
-        .collect()
+    let mut routes: Vec<Route> = Vec::with_capacity(choices.len());
+    for (seed, modifier) in choices {
+        let hole = r#gen::generate_route(seed, hole_params(index), Some(modifier))?
+            .validate("generated route")?;
+        // Keep the generated hole intact. Its name seeds tree placement and terrain.
+        let duplicates = routes
+            .iter()
+            .filter(|route| route.hole.name == hole.name)
+            .count();
+        let name = if duplicates == 0 {
+            hole.name.clone()
+        } else {
+            format!("{} {}", hole.name, duplicates + 1)
+        };
+        let preview = RoutePreview {
+            seed,
+            name,
+            par: hole.par,
+            yards: (hole.tee.dist_xy(hole.cup) * 10.0).round() as i32,
+            modifier,
+            bonus_acorns: modifier.bonus(),
+        };
+        routes.push(Route { preview, hole });
+    }
+    Ok(routes)
 }
 
 fn score_acorns(acorns: u32, strokes: u32, par: u32, modifier: Option<Modifier>) -> u32 {
@@ -978,6 +992,7 @@ mod tests {
     #[test]
     fn generated_routes_include_two_and_three_distinct_choices() {
         let mut counts = [false; 4];
+        let mut saw_duplicate_hole_name = false;
         for seed in 0..32 {
             for index in 1..HOLES {
                 let first = route_options(seed, index).unwrap();
@@ -995,6 +1010,14 @@ mod tests {
                             .iter()
                             .all(|other| other.preview.modifier != route.preview.modifier)
                     );
+                    assert!(
+                        first[..i]
+                            .iter()
+                            .all(|other| other.preview.name != route.preview.name)
+                    );
+                    saw_duplicate_hole_name |= first[..i]
+                        .iter()
+                        .any(|other| other.hole.name == route.hole.name);
                     assert_eq!(
                         route.preview.yards,
                         (route.hole.tee.dist_xy(route.hole.cup) * 10.0).round() as i32
@@ -1003,5 +1026,6 @@ mod tests {
             }
         }
         assert_eq!(counts, [false, false, true, true]);
+        assert!(saw_duplicate_hole_name);
     }
 }
