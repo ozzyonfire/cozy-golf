@@ -1,6 +1,7 @@
 {
   "name": "Foxglove Ridge",
   "par": 5,
+  "green_speed": 11,
   "tee": [4, 47],
   "cup": [8, 5],
   "trees": [[7.15, 31.5, "oak"], [11.9, 17.5, "pine"], [8.5, 14.5, "bush"]],

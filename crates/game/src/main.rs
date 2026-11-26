@@ -105,7 +105,7 @@ mod disk {
 struct Preview {
     /// Everything the preview depends on. Includes the hole and wind, so a
     /// new hole with the ball on the same spot can't reuse a stale preview.
-    key: (String, Target, V3, u64, V3, Stance, Spin, ShotType, u64, u32),
+    key: (String, Target, V3, u64, f32, V3, Stance, Spin, ShotType, u64, u32),
     power: f32,
     path: Vec<PathPoint>,
     landing: Option<V3>,
@@ -244,6 +244,8 @@ struct Game {
     touch_mode: bool,
     /// Zoom: offset from the default integer scale for this screen.
     zoom: i32,
+    /// Manual zoom override for the current visit to the green.
+    putt_zoom: Option<i32>,
     /// After a zoom: keep this map pixel under this physical screen point.
     zoom_anchor: Option<((f32, f32), Vec2)>,
     last_tap: f64,
@@ -292,6 +294,7 @@ impl Game {
             fingers: HashMap::new(),
             touch_mode: false,
             zoom: 0,
+            putt_zoom: None,
             zoom_anchor: None,
             last_tap: -1.0,
             display: Display::native(view::W, view::H),
@@ -319,6 +322,7 @@ impl Game {
         self.pending = None;
         self.relief_distance = 0.0;
         self.preview = None;
+        self.putt_zoom = None;
         self.zoom_anchor = None;
         self.last_tap = -1.0;
         self.acc = 0.0;
@@ -668,7 +672,12 @@ impl Game {
     fn zoom_by(&mut self, dz: i32, at: Vec2) {
         let (x, y) = self.display.world.native(at.x, at.y);
         let map = self.scene.rig.screen_to_map(x, y);
-        self.zoom += dz;
+        let zoom = self.display.zoom() + dz;
+        if view::Rig::putting_framing(self.world(), self.club().launch_deg == 0.0) {
+            self.putt_zoom = Some(zoom);
+        } else {
+            self.zoom = zoom;
+        }
         self.zoom_anchor = Some((map, at));
     }
 
@@ -911,7 +920,7 @@ impl Game {
         let w = self.world();
         let club = self.club();
         let stance = w.stance(club.launch_deg, self.target.aim_deg, self.shot_type);
-        let key = (club.id.clone(), self.target, w.ball.pos, w.hole.fingerprint(), w.wind, stance, self.spin, self.shot_type, w.seed, w.strokes);
+        let key = (club.id.clone(), self.target, w.ball.pos, w.hole.fingerprint(), w.hole.green_speed(), w.wind, stance, self.spin, self.shot_type, w.seed, w.strokes);
         if self.preview.as_ref().is_some_and(|p| p.key == key) {
             return;
         }
@@ -928,7 +937,8 @@ impl Game {
         let landing = sim.aim_point();
         let dispersion = landing.and_then(|p| dispersion(w, &swing, p));
         let tree_contact = sim.tree_contact();
-        self.preview = Some(Preview { key, power, landing, tree_contact, path: sim.path, dispersion });
+        let path = if club.launch_deg == 0.0 { view::putt_preview(&sim.path) } else { sim.path };
+        self.preview = Some(Preview { key, power, landing, tree_contact, path, dispersion });
     }
 
     fn ui(&self) -> Ui {
@@ -941,6 +951,7 @@ impl Game {
             hole_no: self.run.as_ref().map_or(self.round.index(), golf_sim::run::Run::index) + 1,
             club: self.club().name.clone(),
             auto_club: self.selection.is_auto(),
+            putter: self.club().launch_deg == 0.0,
             spin: self.spin,
             shot_type: self.shot_type,
             aim_deg: self.target.aim_deg,
@@ -959,8 +970,20 @@ impl Game {
         self.dpi = screen_dpi_scale();
         let pw = (screen_width() * self.dpi).round().max(1.0) as usize;
         let ph = (screen_height() * self.dpi).round().max(1.0) as usize;
-        let display = Display::for_screen(pw, ph, self.zoom, Some(self.dpi));
-        self.zoom = display.zoom();
+        let world = Self::active_world(&self.round, self.run.as_ref());
+        let putting = view::Rig::putting_framing(world, self.club().launch_deg == 0.0);
+        let base = Display::for_screen(pw, ph, self.zoom, Some(self.dpi));
+        let display = if putting {
+            let zoom = self.putt_zoom.unwrap_or_else(|| view::Rig::putting_zoom(world, &base));
+            Display::for_screen(pw, ph, zoom, Some(self.dpi))
+        } else {
+            self.putt_zoom = None;
+            self.zoom = base.zoom();
+            base
+        };
+        if self.putt_zoom.is_some() {
+            self.putt_zoom = Some(display.zoom());
+        }
         if (display.world.w, display.world.h) != (self.world_canvas.w, self.world_canvas.h) {
             self.world_canvas = Canvas::new(display.world.w, display.world.h, view::palette::SKY[0]);
             self.world_texture = layer_texture(&self.world_canvas);
@@ -977,6 +1000,7 @@ impl Game {
             let (x, y) = display.world.native(at.x, at.y);
             self.scene.rig.put(world, map, (x, y));
         }
+        self.scene.rig.set_putting(world, putting, world_changed);
     }
 
     fn draw(&mut self) {
@@ -1042,6 +1066,7 @@ async fn main() {
     loop {
         game.fit_screen();
         game.update();
+        game.fit_screen();
         game.draw();
         next_frame().await;
     }

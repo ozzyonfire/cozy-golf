@@ -23,7 +23,7 @@ fn write_frame(
         scene.render_round(world, ui, &mut course, display.ui);
         display.composite(&course, scene.ui_canvas())
     } else {
-        render_frame(scene, display, world, &ui_for(world, args, None))
+        render_frame(scene, display, world, &ui_for(world, args, None), 1)
     };
     write_frame_png(args, Path::new(path), frame)
 }

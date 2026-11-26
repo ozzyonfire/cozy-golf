@@ -1,6 +1,7 @@
 {
   "name": "Fern Creek",
   "par": 4,
+  "green_speed": 10.5,
   "tee": [10, 35],
   "cup": [8, 2],
   "trees": [[8.45, 24.6, "oak"], [4.45, 13.4, "pine"]],

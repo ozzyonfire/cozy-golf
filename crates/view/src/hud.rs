@@ -71,6 +71,7 @@ const SPIN_POINT_RADIUS: f32 = 9.0;
 pub(crate) struct State<'a> {
     name: Cow<'a, str>,
     par: u32,
+    green_speed: Option<f32>,
     pin: i32,
     strokes: u32,
     wind: V3,
@@ -120,6 +121,7 @@ impl<'a> State<'a> {
         Self {
             name: Cow::Borrowed(&hole.name),
             par: hole.par,
+            green_speed: stance.filter(|s| s.surface == Surface::Green).map(|_| hole.green_speed()),
             pin: yards(world.ball.pos.dist_xy(hole.cup)),
             strokes: world.strokes,
             wind: world.wind,
@@ -161,6 +163,7 @@ impl<'a> State<'a> {
             can_spin: self.can_spin,
             toast: self.toast.map(|s| Cow::Owned(s.into_owned())),
             par: self.par,
+            green_speed: self.green_speed,
             pin: self.pin,
             strokes: self.strokes,
             wind: self.wind,
@@ -485,6 +488,7 @@ pub(crate) fn draw(c: &mut Canvas, ui: &State<'_>, show_sound: bool) {
     let info = format!("PAR {}  SHOT {}  PIN {}Y", ui.par, ui.strokes, ui.pin);
     let full_w = font::width(&name, 2).max(font::width(&info, 1)) + 14;
     let compact = full_w + 60 + 18 > w;
+    let card_h = CARD_H + if ui.green_speed.is_some() { 10 } else { 0 };
     let wind_w = if compact {
         let max_info_w = w - 44 - 18 - 14;
         let info = if font::width(&info, 1) <= max_info_w {
@@ -492,16 +496,20 @@ pub(crate) fn draw(c: &mut Canvas, ui: &State<'_>, show_sound: bool) {
         } else {
             format!("PAR {} SHOT {} {}Y", ui.par, ui.strokes, ui.pin)
         };
-        panel(c, 6, 6, font::width(&name, 1).max(font::width(&info, 1)) + 14, CARD_H);
+        panel(c, 6, 6, font::width(&name, 1).max(font::width(&info, 1)) + 14, card_h);
         font::draw(c, 13, 12, &name, INK, 1);
         font::draw(c, 13, 23, &info, GRASS[2], 1);
         44
     } else {
-        panel(c, 6, 6, full_w, CARD_H);
+        panel(c, 6, 6, full_w, card_h);
         font::draw(c, 13, 11, &name, INK, 2);
         font::draw(c, 13, 26, &info, GRASS[2], 1);
         60
     };
+
+    if let Some(speed) = ui.green_speed {
+        font::draw(c, 13, 6 + CARD_H - 2, &format!("GREEN {speed:.1}"), GRASS[2], 1);
+    }
 
     let (wx, wy) = (ui.wind.x, ui.wind.y);
     let strength = ui.wind.len_xy();

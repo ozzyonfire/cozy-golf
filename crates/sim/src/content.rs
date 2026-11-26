@@ -133,6 +133,9 @@ impl Surface {
 
 // ---------------------------------------------------------------- holes
 
+const DEFAULT_GREEN_SPEED: f32 = 10.0;
+const GREEN_SPEED_RANGE: std::ops::RangeInclusive<f32> = 8.0..=12.0;
+
 /// The on-disk hole format, also used when authoring holes procedurally.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -148,6 +151,9 @@ pub struct HoleFile {
     /// Fixed wind [x, y] in tiles/s². Omit to roll it from the seed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) wind: Option<[f32; 2]>,
+    /// Stimp-like speed. Higher values reduce green and fringe rolling friction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) green_speed: Option<f32>,
     /// Tree bases in continuous world coordinates, with the species name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) trees: Vec<(f32, f32, String)>,
@@ -166,6 +172,7 @@ pub struct Hole {
     pub tee: V3,
     pub cup: V3,
     pub wind: Option<V3>,
+    green_speed: f32,
     /// Surface height of ponds: the lowest land tile bordering water.
     pub water_level: f32,
     pub(crate) trees: Arc<Trees>,
@@ -271,6 +278,15 @@ impl HoleFile {
             d.push("wind", "wind stronger than 3.0 is not playable", None);
         }
 
+        let green_speed = f.green_speed.unwrap_or(DEFAULT_GREEN_SPEED);
+        if !GREEN_SPEED_RANGE.contains(&green_speed) {
+            d.push(
+                "green_speed",
+                format!("green speed {green_speed} is out of range"),
+                Some("use a value from 8 to 12, or omit green_speed for the default of 10"),
+            );
+        }
+
         let mut authored = Vec::with_capacity(f.trees.len());
         for (i, (x, y, name)) in f.trees.iter().enumerate() {
             let at = format!("trees[{i}]");
@@ -309,6 +325,7 @@ impl HoleFile {
                 tee: V3::ZERO,
                 cup: V3::ZERO,
                 wind: f.wind.map(|[x, y]| V3::new(x, y, 0.0)),
+                green_speed,
                 water_level,
                 trees: Arc::default(),
                 fingerprint: 0,
@@ -376,6 +393,14 @@ impl Hole {
     /// Stable identity of the hole's geometry (for render caches and seeding decor).
     pub fn fingerprint(&self) -> u64 {
         self.fingerprint
+    }
+
+    pub fn green_speed(&self) -> f32 {
+        self.green_speed
+    }
+
+    pub(crate) fn green_friction_scale(&self) -> f32 {
+        DEFAULT_GREEN_SPEED / self.green_speed
     }
 
     pub fn trees(&self) -> &[Tree] {
