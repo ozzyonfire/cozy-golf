@@ -63,6 +63,7 @@ pub(crate) struct State<'a> {
     wind: V3,
     phase: Phase,
     club: Cow<'a, str>,
+    auto_club: bool,
     lie: Option<Surface>,
     slope_rows: [Option<(&'static str, i32)>; 2],
     meter: Option<Meter>,
@@ -106,6 +107,7 @@ impl<'a> State<'a> {
             wind: world.wind,
             phase: world.phase,
             club: Cow::Borrowed(&ui.club),
+            auto_club: ui.auto_club,
             meter: ui.meter,
             lie: stance.map(|s| s.surface),
             slope_rows,
@@ -126,6 +128,7 @@ impl<'a> State<'a> {
         State {
             name: Cow::Owned(self.name.into_owned()),
             club: Cow::Owned(self.club.into_owned()),
+            auto_club: self.auto_club,
             toast: self.toast.map(|s| Cow::Owned(s.into_owned())),
             par: self.par,
             pin: self.pin,
@@ -371,6 +374,10 @@ pub(crate) fn draw(c: &mut Canvas, ui: &State<'_>, show_sound: bool) {
         let r = lay.club;
         panel(c, r.x, r.y, r.w, r.h);
         font::draw(c, r.x + 7, r.y + 6, "CLUB", GRASS[2], 1);
+        if ui.auto_club {
+            let x = r.x + r.w - 14 - font::width("AUTO", 1);
+            font::draw(c, x, r.y + 6, "AUTO", GRASS[2], 1);
+        }
         font::draw(c, r.x + 7, r.y + 15, &club, INK, 2);
         let ax = r.x + r.w - 10;
         for k in 0..3 {

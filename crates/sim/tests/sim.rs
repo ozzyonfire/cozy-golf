@@ -391,3 +391,114 @@ fn sidehill_preview_matches_the_pure_strike_and_replays() {
         assert_eq!(report(&preview), report(&replay));
     }
 }
+
+#[test]
+fn auto_club_selects_for_distance_and_lie() {
+    use golf_sim::aim::{Target, auto_club};
+    let fairway = flat_lie('F');
+    let pick = |world: &World, distance| {
+        let target = Target { aim_deg: 0.0, distance };
+        world.clubs[auto_club(world, target).unwrap()].id.clone()
+    };
+    for (distance, expected) in [(11.0, "driver"), (8.0, "iron"), (4.0, "wedge")] {
+        assert_eq!(pick(&fairway, distance), expected);
+    }
+    assert_eq!(pick(&flat_lie('G'), 11.0), "putter");
+    assert_eq!(pick(&flat_lie('S'), 4.0), "wedge");
+    let near_wedge_limit = fairway.reach(&Swing { power: 0.97, ..level_swing("wedge") });
+    assert_eq!(pick(&fairway, near_wedge_limit), "iron");
+}
+
+#[test]
+fn auto_club_uses_the_players_bag_and_variant_reach() {
+    use golf_sim::aim::{Target, auto_club};
+    let mut world = flat_lie('F');
+    let run = content::parse_run_content(
+        "run.json", include_str!("../../../content/run.json"), &world.clubs,
+    ).unwrap();
+    let upgrade = run.upgrades().iter().find(|u| u.id == "long_driver").unwrap();
+    let content::Reward::Club { base, speed_scale, .. } = &upgrade.reward else { panic!() };
+    let mut variant = world.club(base).unwrap().clone();
+    variant.id = upgrade.id.clone();
+    variant.speed *= speed_scale;
+
+    let normal_reach = world.reach(&level_swing("driver"));
+    let far = Target { aim_deg: 0.0, distance: normal_reach + 0.6 };
+    assert_eq!(world.clubs[auto_club(&world, far).unwrap()].id, "driver");
+    world.clubs.push(variant);
+    world.clubs.reverse();
+    assert_eq!(world.clubs[auto_club(&world, far).unwrap()].id, "long_driver");
+    world.clubs.retain(|club| club.id != "iron");
+    let nearer = Target { distance: normal_reach - 2.0, ..far };
+    assert_eq!(world.clubs[auto_club(&world, nearer).unwrap()].id, "driver");
+}
+
+#[test]
+fn manual_club_sticks_until_target_moves_or_the_next_shot() {
+    use golf_sim::aim::{ClubSelection, Target};
+    let world = flat_lie('F');
+    let target = Target { aim_deg: 359.0, distance: 4.0 };
+    let mut selection = ClubSelection::default();
+    selection.reset(&world, target);
+    assert_eq!(world.clubs[selection.index()].id, "wedge");
+    selection.override_with(0, target);
+    for distance in [4.2, 4.4, 4.6] {
+        selection.retarget(&world, Target { aim_deg: 1.0, distance });
+        assert_eq!(world.clubs[selection.index()].id, "driver");
+        assert!(!selection.is_auto());
+    }
+    selection.retarget(&world, Target { distance: 4.8, ..target });
+    assert!(selection.is_auto());
+    assert_eq!(world.clubs[selection.index()].id, "wedge");
+    selection.override_with(0, target);
+    selection.retarget(&world, Target { aim_deg: 15.0, ..target });
+    assert!(selection.is_auto());
+    selection.override_with(0, target);
+    selection.reset(&world, target);
+    assert!(selection.is_auto());
+    assert_eq!(world.clubs[selection.index()].id, "wedge");
+}
+
+#[test]
+fn dispersion_grows_with_miss_prone_lies_and_longer_shots() {
+    use golf_sim::aim::dispersion;
+    let fairway = flat_lie('F');
+    let rough = flat_lie('R');
+    let thick = flat_lie('H');
+    let sample = |world: &World, swing: &Swing| {
+        dispersion(world, swing, world.simulate(swing).contact().unwrap())
+    };
+    let iron = |world: &World| Swing {
+        power: world.power_for("iron", 0.0, 5.8),
+        ..level_swing("iron")
+    };
+    let fair = sample(&fairway, &iron(&fairway)).unwrap();
+    let rougher = sample(&rough, &iron(&rough)).unwrap();
+    let thickest = sample(&thick, &iron(&thick)).unwrap();
+    assert!(fair.width < rougher.width && rougher.width < thickest.width,
+        "{fair:?}, {rougher:?}, {thickest:?}");
+    let wedge = sample(&fairway, &level_swing("wedge")).unwrap();
+    let driver = sample(&fairway, &level_swing("driver")).unwrap();
+    assert!(driver.width > wedge.width && driver.depth > wedge.depth, "{driver:?}, {wedge:?}");
+    assert_eq!(driver, sample(&fairway, &level_swing("driver")).unwrap());
+    assert!(sample(&fairway, &level_swing("putter")).is_none());
+}
+
+#[test]
+fn wind_and_sidehill_shift_the_dispersion_outline() {
+    use golf_sim::aim::dispersion;
+    let level = stance_world(0, 0);
+    let sidehill = stance_world(0, 1);
+    let mut crosswind = level.clone();
+    crosswind.wind.y = -1.5;
+    let swing = Swing { power: 0.8, ..level_swing("iron") };
+    let centre_y = |world: &World| {
+        let pure = world.simulate(&swing).contact().unwrap();
+        let outline = dispersion(world, &swing, pure).unwrap().outline;
+        let min = outline.iter().map(|v| v.y).fold(f32::INFINITY, f32::min);
+        let max = outline.iter().map(|v| v.y).fold(f32::NEG_INFINITY, f32::max);
+        (min + max) / 2.0
+    };
+    assert!(centre_y(&sidehill) < centre_y(&level) - 0.2);
+    assert!(centre_y(&crosswind) < centre_y(&level) - 0.2);
+}

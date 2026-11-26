@@ -21,6 +21,7 @@ pub mod sfx;
 mod terrain;
 
 use art::Art;
+use golf_sim::aim::Dispersion;
 use golf_sim::meter::Meter;
 use golf_sim::{Event, PathPoint, Phase, Surface, V3, World, math};
 use palette::{INK, SHADOW, WHITE};
@@ -89,6 +90,7 @@ pub struct Ui {
     pub touch: bool,
     pub hole_no: usize,
     pub club: String,
+    pub auto_club: bool,
     pub aim_deg: f32,
     /// Power whose pure strike reaches the target (the notch on the meter).
     pub target_power: f32,
@@ -98,6 +100,7 @@ pub struct Ui {
     pub preview: Vec<PathPoint>,
     /// Where that shot first meets the ground (`ShotSim::contact`): the ring.
     pub landing: Option<V3>,
+    pub dispersion: Option<Dispersion>,
     pub toast: Option<String>,
 }
 
@@ -118,11 +121,13 @@ impl Ui {
             touch: false,
             hole_no: 1,
             club: world.clubs.first().map(|c| c.name.clone()).unwrap_or_default(),
+            auto_club: false,
             aim_deg: world.aim_to_cup_deg(),
             target_power: 0.0,
             meter: None,
             preview: Vec::new(),
             landing: None,
+            dispersion: None,
             toast: None,
         }
     }
@@ -445,6 +450,9 @@ impl Scene {
         if world.phase != Phase::Aiming || ui.preview.len() < 2 {
             return;
         }
+        if let Some(dispersion) = &ui.dispersion {
+            draw_dispersion(out, cam, dispersion);
+        }
         let putt = !ui.preview.iter().any(|p| p.airborne);
         let mark = |out: &mut Canvas, p: V3| {
             let (x, y) = snap(cam.project(p + V3::new(0.0, 0.0, BALL_LIFT)));
@@ -478,6 +486,27 @@ impl Scene {
             out.rect_blend(lx - 2, ly - 2, lw + 4, 9, INK, 0.55);
             font::draw(out, lx, ly, &label, WHITE, 1);
         }
+    }
+}
+
+fn draw_dispersion(out: &mut Canvas, cam: &Camera, dispersion: &Dispersion) {
+    let Some((first, rest)) = dispersion.outline.split_first() else { return };
+    let mut from = cam.project(*first);
+    let mut next_dot = 0.0;
+    for point in rest.iter().chain([first]) {
+        let to = cam.project(*point);
+        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+        let length = math::sqrt(dx * dx + dy * dy);
+        while next_dot < length {
+            let t = next_dot / length;
+            let x = (from.0 + dx * t).round() as i32;
+            let y = (from.1 + dy * t).round() as i32;
+            out.blend(x, y + 1, INK, 0.48);
+            out.blend(x, y, palette::CREAM, 0.68);
+            next_dot += 3.0;
+        }
+        next_dot -= length;
+        from = to;
     }
 }
 

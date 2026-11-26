@@ -64,9 +64,9 @@ cargo drive bench --hole ...                           # ms per frame vs budget
 Art review loop: change art/palette/terrain → `cargo drive art` and a `--png`
 (plus `--crop` on the detail) → look at it → iterate. For motion use `--contact`.
 
-Shots: `{"club", "power" 0..1, "aim_deg"?, "accuracy"?}` (aim absolute, world
+Shots: `{"club"?, "power" 0..1, "aim_deg"?, "accuracy"?}` (aim absolute, world
 space, 0° = +x) or `"aim_offset_deg"` relative to the cup; default aims at the
-cup. `accuracy` is the swing meter's strike: 0 pure, -1 full hook, +1 full slice. Look at the
+cup. Omit `club` to use the automatic choice for the pin distance. `accuracy` is the swing meter's strike: 0 pure, -1 full hook, +1 full slice. Look at the
 PNGs (Read tool) to check visuals. After tuning physics or editing a hole, run
 `autoplay` on every hole and read the `verdict`.
 
@@ -115,6 +115,10 @@ Holes are tall (portrait): tee near the bottom, cup near the top.
   ring = move the target, SWING = three-tap meter (below; while it runs a tap
   anywhere counts), club card = next club, double-tap or C = recenter. Keys:
   arrows L/R aim, W/S distance, Up/Down club, Space = meter, Esc cancels.
+  The game picks a club for the target when it moves or resets to the cup.
+  On the green it picks a putter. The club card shows AUTO until you choose
+  a club manually. That override lasts until the target moves 7.5 yards
+  from where you chose it or the next shot starts.
   Hit areas come from `hud::layout`, the same rects that are drawn.
 
 ## Swing
@@ -124,6 +128,11 @@ Holes are tall (portrait): tee near the bottom, cup near the top.
   preview keyed on club, aim, distance, ball, hole fingerprint and wind. The
   ring is drawn at the preview's `ShotSim::contact()` with its carry in yards
   (`YARDS_PER_UNIT` = 10); the hole card shows the pin distance.
+- The dotted outline shows the first-contact spread for small power and
+  swing-meter timing errors. It uses the same sim as the ring, including the
+  current lie, slope, wind and bag upgrades. It is cached with the pure shot
+  preview and hidden for putts and while the ball moves. Driver `run` reports
+  the outline and its width and depth in tiles.
 - Three-tap meter (`sim/src/meter.rs`, pure, host passes dt): tap 1 starts,
   cursor rises 0→1 and bounces back (back at 0 = cancelled); tap 2 locks power
   (the ink notch marks the target's power); the cursor falls toward the white

@@ -2,6 +2,7 @@
 //! Everything prints JSON to stdout; diagnostics go to stderr.
 
 use golf_driver::search::search;
+use golf_sim::aim::{Dispersion, Target, auto_club, dispersion};
 use golf_sim::{Club, Event, Hole, Phase, Surface, Swing, V3, World, parse_clubs, score_name};
 use golf_view::{Scene, Ui, display::Display, raster::Canvas};
 use golf_view::sfx::{self, Cue};
@@ -28,12 +29,13 @@ commands:
       A shot is {\"club\": \"iron\", \"power\": 0.8} plus optional
       \"aim_deg\" (absolute, world space) or \"aim_offset_deg\" (relative to the cup),
       and \"accuracy\" (swing meter: 0 pure, -1 full hook, +1 full slice).
+      Omit \"club\" to auto-select by distance to the cup.
       --png writes the final frame, --frames writes one PNG every N ticks
       while the ball moves, --contact tiles those frames into one sheet
       (--crop x,y,w,h zooms ×3 on a native-pixel region; also applies to --png), --trace writes one JSON snapshot per tick.
       --sfx includes a timeline of shot audio cues at their sim ticks.
       --ball x,y starts the ball at a playable world position for staging a lie.
-      Final-frame staging: --preview SHOT (aim arc, ring, meter notch), --toast TEXT,
+      Final-frame staging: --preview SHOT (aim arc, ring, dispersion, meter notch), --toast TEXT,
       --meter '{\"cursor\":0.6}' or '{\"cursor\":0.05,\"power\":0.7}' (swing meter),
       --hud false, --muted true, --touch true (touch hints). --size WxH sets the native
       viewport (default phone portrait 195x422; desktop 480x270).
@@ -147,7 +149,8 @@ fn load_hole(path: &str) -> Result<Hole, String> {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ShotSpec {
-    club: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    club: Option<String>,
     power: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     aim_deg: Option<f32>,
@@ -163,17 +166,26 @@ fn is_zero(v: &f32) -> bool {
 }
 
 impl ShotSpec {
-    fn resolve_aim(&self, w: &World) -> f32 {
-        self.aim_deg.unwrap_or_else(|| w.aim_to_cup_deg() + self.aim_offset_deg.unwrap_or(0.0))
+    fn target(&self, world: &World) -> Target {
+        let cup = Target::cup(world);
+        Target {
+            aim_deg: self.aim_deg.unwrap_or(cup.aim_deg + self.aim_offset_deg.unwrap_or(0.0)),
+            ..cup
+        }
     }
-    fn resolve(&self, w: &World) -> Swing {
-        Swing { club: self.club.clone(), aim_deg: self.resolve_aim(w), power: self.power, accuracy: self.accuracy }
+
+    fn resolve(&self, world: &World) -> Swing {
+        let target = self.target(world);
+        let club = self.club.clone().unwrap_or_else(|| {
+            auto_club(world, target).map(|index| world.clubs[index].id.clone()).unwrap_or_default()
+        });
+        Swing { club, aim_deg: target.aim_deg, power: self.power, accuracy: self.accuracy }
     }
 }
 
 impl From<&Swing> for ShotSpec {
     fn from(s: &Swing) -> Self {
-        ShotSpec { club: s.club.clone(), power: s.power, aim_deg: Some(s.aim_deg), aim_offset_deg: None, accuracy: s.accuracy }
+        ShotSpec { club: Some(s.club.clone()), power: s.power, aim_deg: Some(s.aim_deg), aim_offset_deg: None, accuracy: s.accuracy }
     }
 }
 
@@ -211,6 +223,8 @@ struct Replay {
 #[derive(Serialize)]
 struct ShotReport {
     swing: Swing,
+    auto_club: Option<String>,
+    dispersion: Option<Dispersion>,
     lie: Surface,
     stance_slope: Option<golf_sim::lie::StanceSlope>,
     slope_effect: Option<golf_sim::lie::SlopeEffect>,
@@ -221,8 +235,15 @@ struct ShotReport {
     phase: Phase,
 }
 
-fn play(world: &mut World, spec: &ShotSpec, on_tick: &mut dyn FnMut(&World, &[Event])) -> ShotReport {
-    let swing = spec.resolve(world);
+fn play(
+    world: &mut World,
+    swing: Swing,
+    automatic: bool,
+    on_tick: &mut dyn FnMut(&World, &[Event]),
+) -> ShotReport {
+    let pure = Swing { accuracy: 0.0, ..swing.clone() };
+    let dispersion = world.simulate(&pure).contact().and_then(|at| dispersion(world, &pure, at));
+    let auto_club = automatic.then(|| swing.club.clone());
     let stance = world.club(&swing.club).filter(|_| swing.aim_deg.is_finite())
         .map(|c| world.stance(c.launch_deg, swing.aim_deg));
     let lie = stance.map_or_else(|| world.surface(), |s| s.surface);
@@ -235,6 +256,8 @@ fn play(world: &mut World, spec: &ShotSpec, on_tick: &mut dyn FnMut(&World, &[Ev
     }
     ShotReport {
         swing,
+        auto_club,
+        dispersion,
         lie,
         stance_slope: stance.map(|s| s.slope),
         slope_effect: stance.map(|s| s.lie.slope_effect),
@@ -338,6 +361,18 @@ fn ui_for(world: &World, args: &Args, club: Option<&str>) -> Ui {
         ui.club = c.name.clone();
     }
     ui
+}
+
+fn set_preview(world: &World, ui: &mut Ui, swing: Swing, automatic: bool) {
+    ui.auto_club = automatic;
+    ui.club = world.club(&swing.club).map(|club| club.name.clone()).unwrap_or_default();
+    ui.aim_deg = swing.aim_deg;
+    ui.target_power = swing.power;
+    let pure = Swing { accuracy: 0.0, ..swing };
+    let sim = world.simulate(&pure);
+    ui.landing = sim.contact();
+    ui.dispersion = ui.landing.and_then(|at| dispersion(world, &pure, at));
+    ui.preview = sim.path;
 }
 
 fn render_frame(scene: &mut Scene, display: &Display, world: &World, ui: &Ui) -> Canvas {
@@ -543,7 +578,10 @@ fn cmd_run(args: &Args) -> Result<(), String> {
             skipped += 1;
             continue;
         }
-        club = Some(spec.club.clone());
+        let swing = spec.resolve(&world);
+        let automatic = spec.club.is_none();
+        club = Some(swing.club.clone());
+        let aim_deg = swing.aim_deg;
         let mut on_tick = |w: &World, ev: &[Event]| {
             scene.on_step(w, ev);
             record_cues(&mut sfx, w.tick, ev);
@@ -552,12 +590,13 @@ fn cmd_run(args: &Args) -> Result<(), String> {
                 trace.push('\n');
             }
             if rec.active() && (w.phase != Phase::Moving || w.tick.is_multiple_of(rec.every)) {
-                let mut ui = ui_for(w, args, Some(&spec.club));
-                ui.aim_deg = spec.resolve_aim(w);
+                let mut ui = ui_for(w, args, club.as_deref());
+                ui.aim_deg = aim_deg;
+                ui.auto_club = automatic;
                 rec.capture(&mut scene, w, &ui);
             }
         };
-        reports.push(play(&mut world, spec, &mut on_tick));
+        reports.push(play(&mut world, swing, automatic, &mut on_tick));
     }
     // Keep time running so effects (splashes, sparkles) play out on camera.
     let settle: u64 = args.num("settle", 0)?;
@@ -579,18 +618,21 @@ fn cmd_run(args: &Args) -> Result<(), String> {
     if let Some(f) = args.get("trace") {
         std::fs::write(f, trace).map_err(|e| format!("{f}: {e}"))?;
     }
+    let spec = args.get("preview").map(serde_json::from_str::<ShotSpec>)
+        .transpose().map_err(|e| format!("--preview: {e}"))?;
+    let target = spec.as_ref().map_or_else(|| Target::cup(&world), |s| s.target(&world));
+    let suggested = (world.phase == Phase::Aiming).then(|| auto_club(&world, target))
+        .flatten().map(|index| world.clubs[index].id.as_str());
+    let mut ui = ui_for(&world, args, club.as_deref());
+    if let Some(spec) = &spec {
+        let swing = spec.resolve(&world);
+        set_preview(&world, &mut ui, swing, spec.club.is_none());
+    } else if let Some(club) = suggested {
+        let power = world.power_for(club, target.aim_deg, target.distance);
+        let swing = Swing { club: club.into(), aim_deg: target.aim_deg, power, accuracy: 0.0 };
+        set_preview(&world, &mut ui, swing, true);
+    }
     if let Some(f) = args.get("png") {
-        let mut ui = ui_for(&world, args, club.as_deref());
-        if let Some(aim) = args.get("preview") {
-            let spec: ShotSpec = serde_json::from_str(aim).map_err(|e| format!("--preview: {e}"))?;
-            let swing = spec.resolve(&world);
-            ui.club = world.club(&swing.club).map(|c| c.name.clone()).unwrap_or_default();
-            ui.aim_deg = swing.aim_deg;
-            ui.target_power = swing.power;
-            let sim = world.simulate(&Swing { accuracy: 0.0, ..swing });
-            ui.landing = sim.contact();
-            ui.preview = sim.path;
-        }
         if let Some(t) = args.get("toast") {
             ui.toast = Some(t.to_string());
         }
@@ -607,6 +649,8 @@ fn cmd_run(args: &Args) -> Result<(), String> {
         hole: &'a str,
         seed: u64,
         wind: V3,
+        auto_club: Option<&'a str>,
+        dispersion: Option<Dispersion>,
         shots: Vec<ShotReport>,
         skipped_after_holed: usize,
         result: Option<String>,
@@ -618,6 +662,8 @@ fn cmd_run(args: &Args) -> Result<(), String> {
         hole: &world.hole.name,
         seed: world.seed,
         wind: world.wind,
+        auto_club: suggested,
+        dispersion: ui.dispersion,
         shots: reports,
         skipped_after_holed: skipped,
         result: (world.phase == Phase::Holed).then(|| score_name(world.strokes, world.hole.par)),
@@ -637,7 +683,8 @@ fn club_ids(world: &World, only: Option<&str>) -> Vec<String> {
 fn cmd_best(args: &Args) -> Result<(), String> {
     let (mut world, shots) = setup(args)?;
     for s in &shots {
-        play(&mut world, s, &mut |_, _| {});
+        let swing = s.resolve(&world);
+        play(&mut world, swing, s.club.is_none(), &mut |_, _| {});
     }
     if world.phase == Phase::Holed {
         return Err("ball is already holed".into());
@@ -660,7 +707,6 @@ fn cmd_bench(args: &Args) -> Result<(), String> {
     let n: u32 = args.num("frames", 300)?;
     let (mut scene, display) = new_scene(args)?;
     let mut ui = ui_for(&world, args, None);
-    let swing = Swing { club: world.clubs[0].id.clone(), aim_deg: world.aim_to_cup_deg(), power: 0.8, accuracy: 0.0 };
     let (vw, vh) = scene.viewport();
     let mut canvas = Canvas::new(vw, vh, golf_view::palette::INK);
     let t0 = std::time::Instant::now();
@@ -673,7 +719,13 @@ fn cmd_bench(args: &Args) -> Result<(), String> {
     // The game caches the preview until aim/club/power change, so an idle
     // frame simulates nothing; time the simulation separately.
     let t_sim = std::time::Instant::now();
-    ui.preview = w.simulate(&swing).path;
+    let target = Target::cup(&w);
+    if let Some(index) = auto_club(&w, target) {
+        let club = w.clubs[index].id.clone();
+        let power = w.power_for(&club, target.aim_deg, target.distance);
+        let swing = Swing { club, aim_deg: target.aim_deg, power, accuracy: 0.0 };
+        set_preview(&w, &mut ui, swing, true);
+    }
     let sim_ms = t_sim.elapsed().as_secs_f64() * 1000.0;
     let t1 = std::time::Instant::now();
     for _ in 0..n {
