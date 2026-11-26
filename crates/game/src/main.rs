@@ -1004,7 +1004,7 @@ impl Game {
     fn draw(&mut self) {
         let ui_layer = self.display.ui;
         let ui_changed = if let (Some(run), Some(screen)) = (&self.run, self.run_screen) {
-            self.scene.render_run(run, screen, &mut self.world_canvas, ui_layer)
+            self.scene.render_run(run, screen, self.touch_mode, &mut self.world_canvas, ui_layer)
         } else if let Some(screen) = self.round_screen {
             let ui = Self::round_ui(&self.round, &self.records, screen, self.score_page, self.audio.muted());
             self.scene.render_round(self.round.world(), ui, &mut self.world_canvas, ui_layer)

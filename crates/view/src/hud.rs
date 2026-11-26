@@ -73,6 +73,7 @@ const SPIN_POINT_RADIUS: f32 = 9.0;
 pub(crate) struct State<'a> {
     name: Cow<'a, str>,
     par: u32,
+    modifier: Option<golf_sim::run::Modifier>,
     green_speed: Option<f32>,
     pin: i32,
     strokes: u32,
@@ -123,6 +124,7 @@ impl<'a> State<'a> {
         Self {
             name: Cow::Borrowed(&hole.name),
             par: hole.par,
+            modifier: None,
             green_speed: stance.filter(|s| s.surface == Surface::Green).map(|_| hole.green_speed()),
             pin: yards(world.ball.pos.dist_xy(hole.cup)),
             strokes: world.strokes,
@@ -155,6 +157,11 @@ impl<'a> State<'a> {
         self.relief.is_some()
     }
 
+    pub fn with_modifier(mut self, modifier: Option<golf_sim::run::Modifier>) -> Self {
+        self.modifier = modifier;
+        self
+    }
+
     pub fn into_owned(self) -> State<'static> {
         State {
             name: Cow::Owned(self.name.into_owned()),
@@ -165,6 +172,7 @@ impl<'a> State<'a> {
             can_spin: self.can_spin,
             toast: self.toast.map(|s| Cow::Owned(s.into_owned())),
             par: self.par,
+            modifier: self.modifier,
             green_speed: self.green_speed,
             pin: self.pin,
             strokes: self.strokes,
@@ -514,7 +522,8 @@ pub(crate) fn draw(c: &mut Canvas, ui: &State<'_>, show_sound: bool) {
     let info = format!("PAR {}  SHOT {}  PIN {}Y", ui.par, ui.strokes, ui.pin);
     let full_w = full_card_width(&name, &info);
     let compact = full_w + WIND_W + 18 > w;
-    let card_h = CARD_H + if ui.green_speed.is_some() { 10 } else { 0 };
+    let modifier_h = if ui.modifier.is_some() { 10 } else { 0 };
+    let card_h = CARD_H + modifier_h + if ui.green_speed.is_some() { 10 } else { 0 };
     let wind_w = if compact {
         let max_info_w = w - 44 - 18 - 14;
         let info = if font::width(&info, 1) <= max_info_w {
@@ -533,8 +542,14 @@ pub(crate) fn draw(c: &mut Canvas, ui: &State<'_>, show_sound: bool) {
         WIND_W
     };
 
+    let extra_y = 6 + CARD_H - 2;
+    if let Some(modifier) = ui.modifier {
+        let label = modifier.name().to_uppercase();
+        c.rect(12, extra_y - 2, font::width(&label, 1) + 3, 9, SAND[3]);
+        font::draw(c, 13, extra_y, &label, INK, 1);
+    }
     if let Some(speed) = ui.green_speed {
-        font::draw(c, 13, 6 + CARD_H - 2, &format!("GREEN {speed:.1}"), GRASS[2], 1);
+        font::draw(c, 13, extra_y + modifier_h, &format!("GREEN {speed:.1}"), GRASS[2], 1);
     }
 
     let (wx, wy) = (ui.wind.x, ui.wind.y);
@@ -635,7 +650,7 @@ pub(crate) fn draw(c: &mut Canvas, ui: &State<'_>, show_sound: bool) {
     };
     if let Some(hint) = hint {
         let hw = font::width(hint, 1);
-        let (hx, hy) = ((w - hw) / 2, 6 + CARD_H + 8);
+        let (hx, hy) = ((w - hw) / 2, 6 + card_h + 8);
         panel(c, hx - 5, hy - 4, hw + 10, 13);
         font::draw(c, hx, hy, hint, INK, 1);
     }

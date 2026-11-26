@@ -74,7 +74,8 @@ impl Game {
 
     pub(crate) fn update_run_screen(&mut self, screen: Screen) {
         let ui = self.display.ui;
-        let layout = run::layout(ui.w, ui.h, screen);
+        let route_count = self.run.as_ref().map_or(0, |run| run.routes().len());
+        let layout = run::layout(ui.w, ui.h, screen, route_count);
         let pointer = self
             .pointer_events()
             .into_iter()
@@ -87,28 +88,40 @@ impl Game {
             is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space) || hit(layout.action)
         };
         match screen {
-            Screen::Start if action() => self.run_screen = None,
+            Screen::Start | Screen::Intro if action() => self.run_screen = None,
             Screen::End if action() => self.reset_round(round::Screen::Title),
-            Screen::Offer => {
+            Screen::Offer | Screen::Route => {
                 let keys = [KeyCode::Key1, KeyCode::Key2, KeyCode::Key3];
+                let count = if screen == Screen::Route {
+                    route_count
+                } else {
+                    keys.len()
+                };
                 let Some(index) = layout
                     .offers
                     .into_iter()
                     .zip(keys)
+                    .take(count)
                     .position(|(r, key)| hit(r) || is_key_pressed(key))
                 else {
                     return;
                 };
                 if let Some(run) = &mut self.run {
-                    let advance = run
-                        .apply(RunInput::Choose { index })
-                        .and_then(|()| run.apply(RunInput::Advance));
-                    if let Err(e) = advance {
-                        eprintln!("run could not advance: {e}");
+                    let input = if screen == Screen::Offer {
+                        RunInput::Choose { index }
+                    } else {
+                        RunInput::ChooseRoute { index }
+                    };
+                    if let Err(e) = run.apply(input) {
+                        eprintln!("run choice rejected: {e}");
                         return;
                     }
-                    self.reset_hole();
-                    self.run_screen = None;
+                    self.run_screen = if screen == Screen::Offer {
+                        Some(Screen::Route)
+                    } else {
+                        self.reset_hole();
+                        Some(Screen::Intro)
+                    };
                 }
             }
             _ => return,

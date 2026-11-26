@@ -6,7 +6,8 @@ use crate::content::{ClubTuning, Reward, RunContent, STARTER_CLUBS, Upgrade};
 use crate::r#gen::{self, Params};
 use crate::rng::Rng;
 use crate::{
-    Club, Diagnostic, Event, Hole, HoleScore, Phase, ReliefChoice, Round, RoundInput, RoundTotal, Swing, World,
+    Club, Diagnostic, Event, Hole, HoleScore, Phase, ReliefChoice, Round, RoundInput, RoundTotal,
+    Swing, World,
 };
 
 pub const HOLES: usize = 9;
@@ -20,6 +21,7 @@ pub enum RunInput {
     DeclareUnplayable,
     Relief(ReliefChoice),
     Choose { index: usize },
+    ChooseRoute { index: usize },
     Advance,
 }
 
@@ -33,7 +35,83 @@ pub struct RunReplay {
 
 impl RunReplay {
     pub const LEGACY_VERSION: u32 = 2;
-    pub const VERSION: u32 = 3;
+    pub const LINEAR_VERSION: u32 = 3;
+    pub const VERSION: u32 = 4;
+
+    pub fn supports(version: u32) -> bool {
+        matches!(
+            version,
+            Self::LEGACY_VERSION | Self::LINEAR_VERSION | Self::VERSION
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Modifier {
+    Breezy,
+    FastGreens,
+    NarrowFairway,
+    Wooded,
+    Soggy,
+    GoldenHour,
+}
+
+impl Modifier {
+    const MILD: [Self; 3] = [Self::FastGreens, Self::Soggy, Self::GoldenHour];
+    const HARD: [Self; 3] = [Self::Breezy, Self::NarrowFairway, Self::Wooded];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Breezy => "Breezy",
+            Self::FastGreens => "Fast Greens",
+            Self::NarrowFairway => "Narrow Fairway",
+            Self::Wooded => "Wooded",
+            Self::Soggy => "Soggy",
+            Self::GoldenHour => "Golden Hour",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Breezy => "Stronger wind",
+            Self::FastGreens => "Putts roll farther",
+            Self::NarrowFairway => "More thick rough",
+            Self::Wooded => "Extra trees",
+            Self::Soggy => "Less fairway roll",
+            Self::GoldenHour => "Bonus acorns",
+        }
+    }
+
+    pub fn bonus(self) -> u32 {
+        match self {
+            Self::FastGreens | Self::Soggy => 1,
+            Self::GoldenHour => 2,
+            Self::Breezy | Self::NarrowFairway | Self::Wooded => 3,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RoutePreview {
+    pub seed: u64,
+    pub name: String,
+    pub par: u32,
+    pub yards: i32,
+    pub modifier: Modifier,
+    pub bonus_acorns: u32,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct RoutePick {
+    pub hole: usize,
+    pub index: usize,
+    pub route: RoutePreview,
+}
+
+struct Route {
+    preview: RoutePreview,
+    hole: Hole,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -41,6 +119,7 @@ impl RunReplay {
 pub enum RunPhase {
     Playing,
     Offer,
+    Route,
     Ready,
     Complete,
     AcornsSpent,
@@ -48,6 +127,7 @@ pub enum RunPhase {
 
 pub struct Run {
     seed: u64,
+    version: u32,
     hole_seeds: Vec<u64>,
     offer_rng: Rng,
     round: Round,
@@ -57,30 +137,43 @@ pub struct Run {
     starters: Vec<Club>,
     acquired: Vec<usize>,
     offers: Vec<usize>,
+    routes: Vec<Route>,
+    route_picks: Vec<RoutePick>,
     acorns: u32,
     phase: RunPhase,
 }
 
 impl Run {
     pub fn new(seed: u64, clubs: &[Club], content: RunContent) -> Result<Self, Vec<Diagnostic>> {
+        Self::with_version(seed, clubs, content, RunReplay::VERSION)
+    }
+
+    pub fn with_version(
+        seed: u64,
+        clubs: &[Club],
+        content: RunContent,
+        version: u32,
+    ) -> Result<Self, Vec<Diagnostic>> {
+        if !RunReplay::supports(version) {
+            return Err(vec![Diagnostic {
+                file: "run replay".into(),
+                at: "version".into(),
+                message: format!("unsupported run replay version {version}"),
+                hint: Some("use run replay version 2, 3 or 4".into()),
+            }]);
+        }
         let mut rng = Rng::new(seed);
         let mut hole_seeds = Vec::with_capacity(HOLES);
         let mut holes = Vec::with_capacity(HOLES);
         for index in 0..HOLES {
             let hole_seed = rng.next_u64();
             hole_seeds.push(hole_seed);
-            let par = [3, 3, 4, 3, 4, 4, 5, 4, 5][index];
-            let difficulty = 0.1 + 0.7 * index as f32 / (HOLES - 1) as f32;
-            holes.push(r#gen::generate(
-                hole_seed,
-                Params {
-                    par,
-                    difficulty,
-                    size: None,
-                },
-            )?);
+            holes.push(r#gen::generate(hole_seed, hole_params(index))?);
         }
-        if !STARTER_CLUBS.iter().all(|id| clubs.iter().any(|club| club.id == *id)) {
+        if !STARTER_CLUBS
+            .iter()
+            .all(|id| clubs.iter().any(|club| club.id == *id))
+        {
             return Err(vec![Diagnostic {
                 file: "clubs.json".into(),
                 at: "clubs".into(),
@@ -92,9 +185,11 @@ impl Run {
         let round = Round::new_with(holes, |hole| {
             World::new(hole, starters.clone(), hole_seeds[0])
         })
-        .expect("run generates nine holes");
+        .expect("run generates nine holes")
+        .with_legacy_penalties(version == RunReplay::LEGACY_VERSION);
         Ok(Self {
             seed,
+            version,
             hole_seeds,
             offer_rng: rng,
             round,
@@ -104,14 +199,11 @@ impl Run {
             relief_taken: Vec::new(),
             acquired: Vec::new(),
             offers: Vec::new(),
+            routes: Vec::new(),
+            route_picks: Vec::new(),
             acorns: START_ACORNS,
             phase: RunPhase::Playing,
         })
-    }
-
-    pub fn with_legacy_penalties(mut self, legacy: bool) -> Self {
-        self.round = self.round.with_legacy_penalties(legacy);
-        self
     }
 
     pub fn world(&self) -> &World {
@@ -134,6 +226,18 @@ impl Run {
     }
     pub fn hole_seeds(&self) -> &[u64] {
         &self.hole_seeds
+    }
+
+    pub fn routes(&self) -> impl ExactSizeIterator<Item = &RoutePreview> {
+        self.routes.iter().map(|route| &route.preview)
+    }
+
+    pub fn route_picks(&self) -> &[RoutePick] {
+        &self.route_picks
+    }
+
+    pub fn modifier(&self) -> Option<Modifier> {
+        self.route_picks.last().map(|pick| pick.route.modifier)
     }
 
     /// Show the running cost on the current hole before the score is posted.
@@ -167,7 +271,7 @@ impl Run {
 
     pub fn replay(&self) -> RunReplay {
         RunReplay {
-            version: if self.world().legacy_penalties { RunReplay::LEGACY_VERSION } else { RunReplay::VERSION },
+            version: self.version,
             seed: self.seed,
             inputs: self.input.clone(),
         }
@@ -198,24 +302,50 @@ impl Run {
                 if self.phase != RunPhase::Offer || *index >= self.offers.len() {
                     return rejected("choose one of the three current offers");
                 }
+                self.phase = if self.version >= RunReplay::VERSION {
+                    let next = self.index() + 1;
+                    self.routes = match route_options(self.hole_seeds[next], next) {
+                        Ok(routes) => routes,
+                        Err(errors) => {
+                            return vec![Event::Rejected {
+                                reason: errors
+                                    .iter()
+                                    .map(ToString::to_string)
+                                    .collect::<Vec<_>>()
+                                    .join("\n"),
+                            }];
+                        }
+                    };
+                    RunPhase::Route
+                } else {
+                    RunPhase::Ready
+                };
                 self.acquired.push(self.offers[*index]);
                 self.offers.clear();
-                self.phase = RunPhase::Ready;
                 self.input.push(RunInput::Choose { index: *index });
                 return Vec::new();
             }
+            Some(RunInput::ChooseRoute { index }) => {
+                if self.phase != RunPhase::Route || *index >= self.routes.len() {
+                    return rejected("choose one of the current routes");
+                }
+                let route = self.routes.swap_remove(*index);
+                self.routes.clear();
+                let next = self.index() + 1;
+                self.hole_seeds[next] = route.preview.seed;
+                self.round.replace_next_hole(route.hole);
+                self.route_picks.push(RoutePick {
+                    hole: next + 1,
+                    index: *index,
+                    route: route.preview,
+                });
+                return self.advance(RunInput::ChooseRoute { index: *index });
+            }
             Some(RunInput::Advance) => {
                 if self.phase != RunPhase::Ready {
-                    return rejected("choose an upgrade before advancing");
+                    return rejected("choose the next route to advance this run");
                 }
-                let seed = self.hole_seeds[self.index() + 1];
-                let (clubs, tuning, relics) = self.loadout();
-                let events = self.round.advance_with(|hole: Hole| {
-                    World::new(hole, clubs, seed).with_upgrades(tuning, relics)
-                });
-                self.phase = RunPhase::Playing;
-                self.input.push(RunInput::Advance);
-                return events;
+                return self.advance(RunInput::Advance);
             }
             Some(_) if self.phase != RunPhase::Playing => return rejected("no hole is in play"),
             Some(RunInput::Swing(swing)) => Some(RoundInput::Swing(swing.clone())),
@@ -232,13 +362,14 @@ impl Run {
             self.input.push(input);
         }
         let hole = self.index() + 1;
-        self.relief_taken.extend(events.iter().filter_map(|event| match event {
-            Event::Relief(taken) => Some((hole, *taken)),
-            _ => None,
-        }));
+        self.relief_taken
+            .extend(events.iter().filter_map(|event| match event {
+                Event::Relief(taken) => Some((hole, *taken)),
+                _ => None,
+            }));
         let world = self.world();
         if world.phase == Phase::Holed {
-            self.acorns = score_acorns(self.acorns, world.strokes, world.hole.par);
+            self.acorns = score_acorns(self.acorns, world.strokes, world.hole.par, self.modifier());
             self.phase = if self.round.is_complete() {
                 RunPhase::Complete
             } else if self.acorns == 0 {
@@ -251,6 +382,17 @@ impl Run {
             self.acorns = 0;
             self.phase = RunPhase::AcornsSpent;
         }
+        events
+    }
+
+    fn advance(&mut self, input: RunInput) -> Vec<Event> {
+        let seed = self.hole_seeds[self.index() + 1];
+        let (clubs, tuning, relics) = self.loadout();
+        let events = self
+            .round
+            .advance_with(|hole: Hole| World::new(hole, clubs, seed).with_upgrades(tuning, relics));
+        self.phase = RunPhase::Playing;
+        self.input.push(input);
         events
     }
 
@@ -307,9 +449,51 @@ impl Run {
     }
 }
 
-fn score_acorns(acorns: u32, strokes: u32, par: u32) -> u32 {
-    if strokes < par {
-        (acorns + 1).min(MAX_ACORNS)
+fn hole_params(index: usize) -> Params {
+    Params {
+        par: [3, 3, 4, 3, 4, 4, 5, 4, 5][index],
+        difficulty: 0.1 + 0.7 * index as f32 / (HOLES - 1) as f32,
+        size: None,
+    }
+}
+
+fn route_options(hole_seed: u64, index: usize) -> Result<Vec<Route>, Vec<Diagnostic>> {
+    // The original per-position hole seed comes from the run seed. Use a
+    // separate stream so drawing routes cannot change the upgrade offers.
+    let mut rng = Rng::new(hole_seed ^ 0x4F52_4341_434F_524E);
+    let mild = Modifier::MILD[(rng.next_u64() % 3) as usize];
+    let hard = Modifier::HARD[(rng.next_u64() % 3) as usize];
+    let mut choices = vec![(hole_seed, mild), (rng.next_u64(), hard)];
+    if rng.next_u64() % 4 == 0 {
+        let remaining: Vec<_> = Modifier::MILD
+            .into_iter()
+            .chain(Modifier::HARD)
+            .filter(|&modifier| modifier != mild && modifier != hard)
+            .collect();
+        let modifier = remaining[(rng.next_u64() % remaining.len() as u64) as usize];
+        choices.push((rng.next_u64(), modifier));
+    }
+    choices
+        .into_iter()
+        .map(|(seed, modifier)| {
+            let hole = r#gen::generate_route(seed, hole_params(index), Some(modifier))?
+                .validate("generated route")?;
+            let preview = RoutePreview {
+                seed,
+                name: hole.name.clone(),
+                par: hole.par,
+                yards: (hole.tee.dist_xy(hole.cup) * 10.0).round() as i32,
+                modifier,
+                bonus_acorns: modifier.bonus(),
+            };
+            Ok(Route { preview, hole })
+        })
+        .collect()
+}
+
+fn score_acorns(acorns: u32, strokes: u32, par: u32, modifier: Option<Modifier>) -> u32 {
+    if strokes <= par {
+        (acorns + u32::from(strokes < par) + modifier.map_or(0, Modifier::bonus)).min(MAX_ACORNS)
     } else {
         acorns.saturating_sub(strokes - par)
     }
@@ -333,7 +517,7 @@ mod tests {
 
     fn fixture(seed: u64) -> Run {
         let (clubs, data) = content();
-        let mut run = Run::new(seed, &clubs, data).unwrap();
+        let mut run = Run::with_version(seed, &clubs, data, RunReplay::LINEAR_VERSION).unwrap();
         let data = serde_json::json!({
             "name": "Short", "par": 3, "tee": [1, 1], "cup": [2, 1],
             "surface": ["#####", "#TG##", "#####"],
@@ -398,7 +582,8 @@ mod tests {
                 original.apply(RunInput::Advance).unwrap();
                 assert_eq!(original.world().club(&id).is_some(), is_club);
                 assert!(
-                    original.starters
+                    original
+                        .starters
                         .iter()
                         .all(|club| original.world().club(&club.id).is_some())
                 );
@@ -452,10 +637,11 @@ mod tests {
         played.apply(shot.clone()).unwrap();
         assert_eq!(played.world().phase, Phase::Relief);
         assert!(played.apply(shot).is_err());
-        played.apply(RunInput::Relief(ReliefChoice::DropBeside)).unwrap();
-        let saved: RunReplay = serde_json::from_str(
-            &serde_json::to_string(&played.replay()).unwrap(),
-        ).unwrap();
+        played
+            .apply(RunInput::Relief(ReliefChoice::DropBeside))
+            .unwrap();
+        let saved: RunReplay =
+            serde_json::from_str(&serde_json::to_string(&played.replay()).unwrap()).unwrap();
         let mut replay = make();
         for input in saved.inputs {
             replay.apply(input).unwrap();
@@ -469,8 +655,14 @@ mod tests {
     fn generated_seed_replays_a_gentle_stop_without_scoring_unfinished_hole() {
         let (clubs, data) = content();
         let mut original = Run::new(123, &clubs, data.clone()).unwrap();
-        assert!(original.world().clubs.iter().map(|club| &club.id)
-            .eq(clubs.iter().map(|club| &club.id)));
+        assert!(
+            original
+                .world()
+                .clubs
+                .iter()
+                .map(|club| &club.id)
+                .eq(clubs.iter().map(|club| &club.id))
+        );
         let par = original.world().hole.par;
         for _ in 0..par {
             original.apply(putt(0.0)).unwrap();
@@ -525,11 +717,129 @@ mod tests {
 
     #[test]
     fn acorns_pay_overage_and_refill_one_below_par() {
-        assert_eq!(score_acorns(8, 4, 4), 8);
-        assert_eq!(score_acorns(8, 6, 4), 6);
-        assert_eq!(score_acorns(6, 3, 4), 7);
-        assert_eq!(score_acorns(8, 1, 4), 9);
-        assert_eq!(score_acorns(MAX_ACORNS, 2, 4), MAX_ACORNS);
-        assert_eq!(score_acorns(1, 6, 4), 0);
+        assert_eq!(score_acorns(8, 4, 4, None), 8);
+        assert_eq!(score_acorns(8, 6, 4, None), 6);
+        assert_eq!(score_acorns(6, 3, 4, None), 7);
+        assert_eq!(score_acorns(8, 1, 4, None), 9);
+        assert_eq!(score_acorns(MAX_ACORNS, 2, 4, None), MAX_ACORNS);
+        assert_eq!(score_acorns(1, 6, 4, None), 0);
+        assert_eq!(score_acorns(8, 4, 4, Some(Modifier::GoldenHour)), 10);
+        assert_eq!(score_acorns(8, 3, 4, Some(Modifier::Wooded)), 12);
+        assert_eq!(score_acorns(8, 5, 4, Some(Modifier::Wooded)), 7);
+        assert_eq!(
+            score_acorns(MAX_ACORNS, 4, 4, Some(Modifier::GoldenHour)),
+            MAX_ACORNS
+        );
+    }
+
+    fn linear_replay() -> RunReplay {
+        serde_json::from_str(include_str!("../tests/fixtures/linear-run.json")).unwrap()
+    }
+
+    #[test]
+    fn old_runs_keep_the_same_linear_holes_and_offers() {
+        let (clubs, data) = content();
+        let saved = linear_replay();
+        for version in [RunReplay::LEGACY_VERSION, RunReplay::LINEAR_VERSION] {
+            let mut run = Run::with_version(saved.seed, &clubs, data.clone(), version).unwrap();
+            for command in &saved.inputs {
+                if matches!(command, RunInput::Choose { .. }) {
+                    let offers: Vec<_> = run.offers().map(|u| u.id.as_str()).collect();
+                    assert_eq!(offers, ["spin_wedge", "moss_marble", "four_leaf"]);
+                }
+                run.apply(command.clone()).unwrap();
+            }
+            assert_eq!(run.phase(), RunPhase::Playing);
+            assert_eq!(run.index(), 1);
+            assert_eq!(run.scores()[0].name, "Juniper Pool");
+            assert_eq!(run.scores()[0].strokes, Some(3));
+            assert_eq!(run.acorns(), 10);
+            assert_eq!(run.world().hole.name, "Birch Pool");
+            assert_eq!(run.world().seed, 13_819_372_491_320_860_226);
+            assert_eq!(
+                run.world().legacy_penalties,
+                version == RunReplay::LEGACY_VERSION
+            );
+            assert!(run.route_picks().is_empty());
+            assert_eq!(run.replay().version, version);
+            assert_eq!(run.replay().inputs, saved.inputs);
+        }
+    }
+
+    #[test]
+    fn routes_are_deterministic_and_independent_of_upgrade_choice() {
+        let (clubs, data) = content();
+        let saved = linear_replay();
+        let mut a = Run::new(saved.seed, &clubs, data.clone()).unwrap();
+        let mut b = Run::new(saved.seed, &clubs, data.clone()).unwrap();
+        for command in saved
+            .inputs
+            .iter()
+            .take_while(|input| matches!(input, RunInput::Swing(_)))
+        {
+            a.apply(command.clone()).unwrap();
+            b.apply(command.clone()).unwrap();
+        }
+        assert!(a.apply(RunInput::ChooseRoute { index: 0 }).is_err());
+        a.apply(RunInput::Choose { index: 0 }).unwrap();
+        b.apply(RunInput::Choose { index: 1 }).unwrap();
+        assert_eq!(a.phase(), RunPhase::Route);
+        assert!(a.routes().eq(b.routes()));
+        let count = a.routes().len();
+        assert!((2..=3).contains(&count));
+        assert!(a.apply(RunInput::Advance).is_err());
+        assert!(a.apply(RunInput::ChooseRoute { index: count }).is_err());
+        let chosen = a.routes().nth(1).unwrap().clone();
+        a.apply(RunInput::ChooseRoute { index: 1 }).unwrap();
+        assert_eq!(a.phase(), RunPhase::Playing);
+        assert_eq!(a.world().hole.name, chosen.name);
+        assert_eq!(a.world().hole.par, chosen.par);
+        assert_eq!(a.world().seed, chosen.seed);
+        assert_eq!(a.modifier(), Some(chosen.modifier));
+        assert!(a.apply(RunInput::ChooseRoute { index: 1 }).is_err());
+
+        let saved: RunReplay =
+            serde_json::from_str(&serde_json::to_string(&a.replay()).unwrap()).unwrap();
+        let mut replayed = Run::with_version(saved.seed, &clubs, data, saved.version).unwrap();
+        for command in saved.inputs {
+            replayed.apply(command).unwrap();
+        }
+        assert_eq!(replayed.route_picks(), a.route_picks());
+        assert_eq!(
+            replayed.world().hole.fingerprint(),
+            a.world().hole.fingerprint()
+        );
+        assert_eq!(replayed.scores(), a.scores());
+        assert_eq!(replayed.acorns(), a.acorns());
+    }
+
+    #[test]
+    fn generated_routes_include_two_and_three_distinct_choices() {
+        let mut counts = [false; 4];
+        for seed in 0..32 {
+            for index in 1..HOLES {
+                let first = route_options(seed, index).unwrap();
+                let again = route_options(seed, index).unwrap();
+                assert!(
+                    first
+                        .iter()
+                        .map(|r| &r.preview)
+                        .eq(again.iter().map(|r| &r.preview))
+                );
+                counts[first.len()] = true;
+                for (i, route) in first.iter().enumerate() {
+                    assert!(
+                        first[..i]
+                            .iter()
+                            .all(|other| other.preview.modifier != route.preview.modifier)
+                    );
+                    assert_eq!(
+                        route.preview.yards,
+                        (route.hole.tee.dist_xy(route.hole.cup) * 10.0).round() as i32
+                    );
+                }
+            }
+        }
+        assert_eq!(counts, [false, false, true, true]);
     }
 }

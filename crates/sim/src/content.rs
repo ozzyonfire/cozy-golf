@@ -154,6 +154,9 @@ pub struct HoleFile {
     /// Stimp-like speed. Higher values reduce green and fringe rolling friction.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) green_speed: Option<f32>,
+    /// Multiplier on fairway rolling friction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) fairway_friction: Option<f32>,
     /// Tree bases in continuous world coordinates, with the species name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) trees: Vec<(f32, f32, String)>,
@@ -173,6 +176,7 @@ pub struct Hole {
     pub cup: V3,
     pub wind: Option<V3>,
     green_speed: f32,
+    fairway_friction: f32,
     /// Surface height of ponds: the lowest land tile bordering water.
     pub water_level: f32,
     pub(crate) trees: Arc<Trees>,
@@ -287,6 +291,15 @@ impl HoleFile {
             );
         }
 
+        let fairway_friction = f.fairway_friction.unwrap_or(1.0);
+        if !(1.0..=2.0).contains(&fairway_friction) {
+            d.push(
+                "fairway_friction",
+                format!("fairway friction multiplier {fairway_friction} is out of range"),
+                Some("use a value from 1 to 2, or omit fairway_friction for the default of 1"),
+            );
+        }
+
         let mut authored = Vec::with_capacity(f.trees.len());
         for (i, (x, y, name)) in f.trees.iter().enumerate() {
             let at = format!("trees[{i}]");
@@ -326,6 +339,7 @@ impl HoleFile {
                 cup: V3::ZERO,
                 wind: f.wind.map(|[x, y]| V3::new(x, y, 0.0)),
                 green_speed,
+                fairway_friction,
                 water_level,
                 trees: Arc::default(),
                 fingerprint: 0,
@@ -399,8 +413,12 @@ impl Hole {
         self.green_speed
     }
 
-    pub(crate) fn green_friction_scale(&self) -> f32 {
-        DEFAULT_GREEN_SPEED / self.green_speed
+    pub(crate) fn friction_scale(&self, surface: Surface) -> f32 {
+        match surface {
+            Surface::Green | Surface::Fringe => DEFAULT_GREEN_SPEED / self.green_speed,
+            Surface::Fairway => self.fairway_friction,
+            _ => 1.0,
+        }
     }
 
     pub fn trees(&self) -> &[Tree] {

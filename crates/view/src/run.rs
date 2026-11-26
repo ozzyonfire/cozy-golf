@@ -3,17 +3,19 @@
 use std::borrow::Cow;
 
 use golf_sim::content::Reward;
-use golf_sim::run::{HOLES, MAX_ACORNS, Run, RunPhase, START_ACORNS};
+use golf_sim::run::{HOLES, MAX_ACORNS, Modifier, RoutePreview, Run, RunPhase, START_ACORNS};
 
 use crate::art::Art;
 use crate::hud::{Rect, panel};
 use crate::palette::{CREAM_DARK, GRASS, INK, SAND, SHADOW};
-use crate::{Canvas, font, round};
+use crate::{Canvas, font, round, yards};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
     Start,
     Offer,
+    Route,
+    Intro,
     End,
 }
 
@@ -27,6 +29,12 @@ pub(crate) struct Menu {
     complete: bool,
     finished: usize,
     relics: Vec<String>,
+    routes: Vec<RoutePreview>,
+    modifier: Option<Modifier>,
+    hole_name: String,
+    par: u32,
+    yards: i32,
+    touch: bool,
 }
 
 #[derive(PartialEq, Eq)]
@@ -38,7 +46,8 @@ struct Card {
 }
 
 impl Menu {
-    pub(crate) fn new(run: &Run, screen: Screen) -> Self {
+    pub(crate) fn new(run: &Run, screen: Screen, touch: bool) -> Self {
+        let hole = &run.world().hole;
         Self {
             screen,
             index: run.index(),
@@ -56,6 +65,12 @@ impl Menu {
             complete: run.phase() == RunPhase::Complete,
             finished: run.scores().iter().filter(|s| s.strokes.is_some()).count(),
             relics: run.relics().map(|(u, _)| u.id.clone()).collect(),
+            routes: run.routes().cloned().collect(),
+            modifier: run.modifier(),
+            hole_name: hole.name.to_uppercase(),
+            par: hole.par,
+            yards: yards(hole.tee.dist_xy(hole.cup)),
+            touch,
         }
     }
 }
@@ -65,6 +80,7 @@ pub(crate) struct Status<'a> {
     index: usize,
     acorns: u32,
     relics: Vec<(Cow<'a, str>, bool)>,
+    modifier: Option<Modifier>,
 }
 
 impl<'a> Status<'a> {
@@ -72,6 +88,7 @@ impl<'a> Status<'a> {
         Self {
             index: run.index(),
             acorns: run.acorns(),
+            modifier: run.modifier(),
             relics: run
                 .relics()
                 .map(|(u, rule)| {
@@ -88,6 +105,7 @@ impl<'a> Status<'a> {
         Status {
             index: self.index,
             acorns: self.acorns,
+            modifier: self.modifier,
             relics: self
                 .relics
                 .into_iter()
@@ -103,9 +121,53 @@ pub struct Layout {
     card: Rect,
 }
 
-pub fn layout(w: usize, h: usize, screen: Screen) -> Layout {
+pub fn layout(w: usize, h: usize, screen: Screen, route_count: usize) -> Layout {
     let (w, h) = (w as i32, h as i32);
     let wide = w >= 380 && h >= 150;
+    if screen == Screen::Route {
+        let card_w = (w - 16).min(if wide { 414 } else { 240 });
+        let card_h = if wide {
+            146
+        } else if h < 215 {
+            40
+        } else {
+            57
+        };
+        let body_h = if wide {
+            card_h
+        } else {
+            37 + route_count as i32 * (card_h + 5)
+        };
+        let card = Rect {
+            x: (w - card_w) / 2,
+            y: ((h - body_h) / 2).max(1),
+            w: card_w,
+            h: body_h,
+        };
+        let offers = std::array::from_fn(|i| {
+            if wide {
+                let bw = (card_w - 24 - 8 * (route_count as i32 - 1)) / route_count.max(1) as i32;
+                Rect {
+                    x: card.x + 12 + i as i32 * (bw + 8),
+                    y: card.y + 61,
+                    w: bw,
+                    h: 73,
+                }
+            } else {
+                Rect {
+                    x: card.x + 28,
+                    y: card.y + 35 + i as i32 * (card_h + 5),
+                    w: card_w - 36,
+                    h: card_h,
+                }
+            }
+        });
+        return Layout {
+            action: card,
+            offers,
+            card,
+        };
+    }
     let short = h < 180;
     let compact_offers = !wide && h < 215;
     let card_w = (w - 16).min(if screen == Screen::Offer { 376 } else { 224 });
@@ -113,8 +175,9 @@ pub fn layout(w: usize, h: usize, screen: Screen) -> Layout {
         Screen::Offer if wide => 140,
         Screen::Offer if compact_offers => 109,
         Screen::Offer => 205,
-        Screen::Start | Screen::End if short => 88,
-        Screen::Start | Screen::End => 134,
+        Screen::Start | Screen::Intro | Screen::End if short => 88,
+        Screen::Start | Screen::Intro | Screen::End => 134,
+        Screen::Route => unreachable!(),
     };
     let x = (w - card_w) / 2;
     let action_space = if short { 30 } else { 46 };
@@ -204,8 +267,13 @@ fn line(c: &mut Canvas, r: Rect, y: i32) {
     c.rect(r.x + 9, y, r.w - 18, 1, CREAM_DARK);
 }
 
+fn bonus_label(bonus: u32) -> String {
+    let acorns = if bonus == 1 { "ACORN" } else { "ACORNS" };
+    format!("+{bonus} {acorns} AT PAR OR BETTER")
+}
+
 pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
-    let lay = layout(c.w, c.h, menu.screen);
+    let lay = layout(c.w, c.h, menu.screen, menu.routes.len());
     let r = lay.card;
     let short = r.h < 100;
     let row = |offset| r.y + if short { offset * 2 / 3 } else { offset };
@@ -248,7 +316,7 @@ pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
                 if r.w < 156 {
                     "PICK AFTER EACH HOLE."
                 } else {
-                    "PICK AN UPGRADE BETWEEN HOLES."
+                    "PICK AN UPGRADE AND YOUR ROUTE."
                 },
                 1,
             );
@@ -317,6 +385,36 @@ pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
                 description(c, area, b.y + if wide { 55 } else { 29 }, info);
             }
         }
+        Screen::Route => draw_routes(c, &lay, menu),
+        Screen::Intro => {
+            copy(
+                c,
+                r,
+                row(13),
+                &format!("HOLE {} / {HOLES}", menu.index + 1),
+                2,
+            );
+            copy(c, r, row(35), &menu.hole_name, 3);
+            copy(
+                c,
+                r,
+                row(59),
+                &format!("PAR {}  /  {} YD", menu.par, menu.yards),
+                2,
+            );
+            if let Some(modifier) = menu.modifier {
+                line(c, r, row(76));
+                copy(c, r, row(85), &modifier.name().to_uppercase(), 2);
+                copy(
+                    c,
+                    r,
+                    row(107),
+                    &bonus_label(modifier.bonus()),
+                    1,
+                );
+            }
+            round::action(c, lay.action, "TEE OFF");
+        }
         Screen::End => {
             let complete = menu.complete;
             badge(c, "acorn", r.x + r.w / 2, row(15));
@@ -370,6 +468,107 @@ pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
     }
 }
 
+fn draw_routes(c: &mut Canvas, lay: &Layout, menu: &Menu) {
+    let r = lay.card;
+    copy(c, r, r.y + 8, "CHOOSE YOUR ROUTE", 2);
+    copy(
+        c,
+        r,
+        r.y + 23,
+        &format!(
+            "HOLE {} / {HOLES}   {}",
+            menu.index + 2,
+            if menu.touch {
+                "TAP A CARD"
+            } else {
+                "CLICK OR PRESS A NUMBER"
+            }
+        ),
+        1,
+    );
+    let cards = &lay.offers[..menu.routes.len()];
+    let Some(first) = cards.first() else { return };
+    let last = cards.last().unwrap();
+    let wide = first.h > 60;
+    if wide {
+        let left = first.x + first.w / 2;
+        let right = last.x + last.w / 2;
+        let spine_y = r.y + 53;
+        c.rect(left, spine_y, right - left + 1, 1, GRASS[3]);
+        icon(c, "acorn", r.x + r.w / 2, r.y + 43);
+        c.rect(r.x + r.w / 2, r.y + 48, 1, 6, GRASS[3]);
+        for b in cards {
+            c.rect(b.x + b.w / 2, spine_y, 1, b.y - spine_y, GRASS[3]);
+        }
+    } else {
+        let x = r.x + 14;
+        let start = first.y + 9;
+        c.rect(x, start, 1, last.y + last.h / 2 - start + 1, GRASS[3]);
+        icon(c, "acorn", x, start);
+        for b in cards {
+            c.rect(x, b.y + b.h / 2, b.x - x, 1, GRASS[3]);
+        }
+    }
+    for (i, (b, route)) in cards.iter().copied().zip(&menu.routes).enumerate() {
+        let compact = b.h < 48;
+        panel(c, b.x, b.y, b.w, b.h);
+        c.rect(b.x + 2, b.y + 2, b.w - 4, b.h - 5, SAND[4]);
+        c.rect(b.x + 5, b.y + 5, 11, 11, GRASS[4]);
+        font::draw(c, b.x + 9, b.y + 8, &(i + 1).to_string(), INK, 1);
+        let title = Rect {
+            x: b.x + 15,
+            w: b.w - 15,
+            ..b
+        };
+        copy(
+            c,
+            title,
+            b.y + if wide { 9 } else { 6 },
+            &route.name.to_uppercase(),
+            1,
+        );
+        copy(
+            c,
+            b,
+            b.y + if wide { 22 } else { 16 },
+            &format!("PAR {} / {} YD", route.par, route.yards),
+            1,
+        );
+        if !compact {
+            line(c, b, b.y + if wide { 32 } else { 26 });
+        }
+        copy(
+            c,
+            b,
+            b.y + if wide {
+                37
+            } else if compact {
+                24
+            } else {
+                30
+            },
+            &route.modifier.name().to_uppercase(),
+            if wide { 2 } else { 1 },
+        );
+        if !compact {
+            copy(
+                c,
+                b,
+                b.y + if wide { 50 } else { 39 },
+                &route.modifier.description().to_uppercase(),
+                1,
+            );
+        }
+        let bonus = bonus_label(route.bonus_acorns);
+        let bonus = if font::width(&bonus, 1) <= b.w - 8 {
+            bonus
+        } else {
+            format!("+{} AT PAR OR BETTER", route.bonus_acorns)
+        };
+        round::centered(c, b, b.y + b.h - 10, &bonus, GRASS[1], 1);
+    }
+}
+
 fn description(c: &mut Canvas, r: Rect, y: i32, text: &str) {
     let width = r.w - 6;
     let mut line = String::new();
@@ -399,7 +598,7 @@ pub(crate) fn status(c: &mut Canvas, status: &Status<'_>, relief: bool) {
     let label_width = font::width(&label, 1);
     let width = 24 + label_width + relic_width;
     let (x, y) = if relief {
-        (6, 42)
+        (6, if status.modifier.is_some() { 52 } else { 42 })
     } else if c.h < 150 {
         (6, c.h as i32 - 55)
     } else {

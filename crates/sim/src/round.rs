@@ -128,6 +128,13 @@ impl Round {
         self.is_last_hole() && self.world.phase == Phase::Holed
     }
 
+    pub(crate) fn replace_next_hole(&mut self, hole: Hole) {
+        let next = self.index + 1;
+        self.scores[next].name.clone_from(&hole.name);
+        self.scores[next].par = hole.par;
+        self.holes[next] = hole;
+    }
+
     pub(crate) fn advance_with(&mut self, world: impl FnOnce(Hole) -> World) -> Vec<Event> {
         if self.world.phase != Phase::Holed || self.is_last_hole() {
             return vec![Event::Rejected {
