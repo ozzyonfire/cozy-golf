@@ -103,7 +103,7 @@ const FOLLOW: f32 = 0.08;
 const FRAME_MARGIN_X: f32 = 36.0;
 const FRAME_MARGIN_TOP: f32 = 64.0;
 // The lie card can show both components of the stance above the meter.
-const FRAME_MARGIN_BOTTOM: f32 = 114.0;
+const FRAME_MARGIN_BOTTOM: f32 = 122.0;
 
 impl Rig {
     pub fn set_viewport(&mut self, w: usize, h: usize, ui_to_world: f32) {

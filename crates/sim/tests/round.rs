@@ -35,6 +35,7 @@ fn putt(aim_deg: f32, power: f32) -> RoundInput {
         power,
         accuracy: 0.0,
         spin: golf_sim::Spin::NONE,
+        shot_type: golf_sim::ShotType::Normal,
     })
 }
 

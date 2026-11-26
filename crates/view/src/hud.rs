@@ -9,7 +9,7 @@ use crate::palette::{CREAM, CREAM_DARK, FOREST, GRASS, INK, PUTTING, RED, SAND, 
 use crate::raster::Canvas;
 use crate::{Ui, yards};
 use golf_sim::meter::{Meter, Stage, Window};
-use golf_sim::{Phase, ReliefOptions, ReliefReason, Spin, Surface, V3, World};
+use golf_sim::{Phase, ReliefOptions, ReliefReason, ShotType, Spin, Surface, V3, World};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Rect {
@@ -48,11 +48,19 @@ pub struct Layout {
     pub swing: Circle,
     pub club: Rect,
     pub spin: Option<Circle>,
+    pub shots: Option<[Rect; 3]>,
     club_scale: i32,
     pub sound: Rect,
     /// The swing meter track (above the bottom row, full width).
     pub meter: Rect,
     pub unplayable: Rect,
+}
+
+impl Layout {
+    pub fn shot_at(&self, x: f32, y: f32) -> Option<ShotType> {
+        self.shots?.into_iter().zip(ShotType::ALL)
+            .find_map(|(rect, shot)| rect.contains(x, y).then_some(shot))
+    }
 }
 
 const CARD_H: i32 = 31;
@@ -72,6 +80,7 @@ pub(crate) struct State<'a> {
     club: Cow<'a, str>,
     auto_club: bool,
     spin: Spin,
+    shot_type: ShotType,
     can_spin: bool,
     lie: Option<Surface>,
     slope_rows: [Option<(&'static str, i32)>; 2],
@@ -91,7 +100,7 @@ impl<'a> State<'a> {
         let hole = &world.hole;
         let loft = world.clubs.iter().find(|c| c.name == ui.club).map(|c| c.launch_deg);
         let stance = (world.phase == Phase::Aiming)
-            .then(|| world.stance(loft.unwrap_or(0.0), ui.aim_deg));
+            .then(|| world.stance(loft.unwrap_or(0.0), ui.aim_deg, ui.shot_type));
         let slope_rows = stance.map_or([None; 2], |s| {
             let slope = s.lie.slope_effect;
             let row = |delta, rising, falling| {
@@ -120,6 +129,7 @@ impl<'a> State<'a> {
             club: Cow::Borrowed(&ui.club),
             auto_club: ui.auto_club,
             spin: ui.spin,
+            shot_type: ui.shot_type,
             can_spin: loft.is_some_and(|loft| loft > 0.0),
             meter: ui.meter,
             lie: stance.map(|s| s.surface),
@@ -147,6 +157,7 @@ impl<'a> State<'a> {
             club: Cow::Owned(self.club.into_owned()),
             auto_club: self.auto_club,
             spin: self.spin,
+            shot_type: self.shot_type,
             can_spin: self.can_spin,
             toast: self.toast.map(|s| Cow::Owned(s.into_owned())),
             par: self.par,
@@ -169,22 +180,25 @@ impl<'a> State<'a> {
     }
 }
 
-pub fn layout(w: usize, h: usize, club: &str, show_spin: bool) -> Layout {
+pub fn layout(w: usize, h: usize, club: &str, show_shot_controls: bool) -> Layout {
     let (w, h) = (w as i32, h as i32);
     let name = club.to_uppercase();
     let swing = Circle { cx: (w - 30) as f32 + 0.5, cy: (h - 30) as f32 + 0.5, r: 22.0 };
-    let full_width = font::width(&name, 2).max(if show_spin { 46 } else { 30 }) + 26;
-    let spin_space = if show_spin { 30 } else { 0 };
+    let full_width = font::width(&name, 2).max(if show_shot_controls { 46 } else { 30 }) + 26;
+    let spin_space = if show_shot_controls { 30 } else { 0 };
     let club_scale = if 6 + full_width + spin_space + 2 <= w - 52 { 2 } else { 1 };
     let cw = if club_scale == 2 { full_width } else { (font::width(&name, 1) + 14).max(56) };
     let club = Rect { x: 6, y: h - CARD_H - 6, w: cw, h: CARD_H };
-    let spin = show_spin.then_some(Circle {
+    let spin = show_shot_controls.then_some(Circle {
         cx: (club.x + club.w + 4) as f32 + SPIN_RADIUS,
         cy: h as f32 - 21.5,
         r: SPIN_RADIUS,
     });
-    // Meter sits just above the SWING button (the bottom row's tallest part).
-    let meter_y = (swing.cy - swing.r) as i32 - 16;
+    let meter_y = (swing.cy - swing.r) as i32 - 16 - if show_shot_controls { 8 } else { 0 };
+    let shot_w = ((w - 64) / 3).clamp(25, 40);
+    let shots = show_shot_controls.then(|| std::array::from_fn(|i| Rect {
+        x: 6 + i as i32 * shot_w, y: meter_y + 17, w: shot_w, h: 20,
+    }));
     let sound = if w - 84 >= club.x + cw + spin_space + 6 {
         Rect { x: w - 84, y: h - 35, w: 26, h: 26 }
     } else {
@@ -194,10 +208,30 @@ pub fn layout(w: usize, h: usize, club: &str, show_spin: bool) -> Layout {
         swing,
         club,
         spin,
+        shots,
         club_scale,
         sound,
         meter: Rect { x: 12, y: meter_y, w: (w - 24).min(260), h: 10 },
         unplayable: Rect { x: w - 79, y: meter_y - 65, w: 73, h: 23 },
+    }
+}
+
+fn shot_buttons(c: &mut Canvas, rects: [Rect; 3], selected: ShotType) {
+    let first = rects[0];
+    panel(c, first.x, first.y, first.w * 3, first.h);
+    for (i, (r, shot)) in rects.into_iter().zip(ShotType::ALL).enumerate() {
+        let label = match shot {
+            ShotType::Normal => "NORMAL",
+            ShotType::Punch => "PUNCH",
+            ShotType::Flop => "FLOP",
+        };
+        if i > 0 {
+            c.rect(r.x, r.y + 3, 1, r.h - 6, CREAM_DARK);
+        }
+        if shot == selected {
+            c.rect(r.x + 2, r.y + 2, r.w - 4, r.h - 4, YELLOW);
+        }
+        font::draw(c, r.x + (r.w - font::width(label, 1)) / 2, r.y + 7, label, INK, 1);
     }
 }
 
@@ -518,6 +552,9 @@ pub(crate) fn draw(c: &mut Canvas, ui: &State<'_>, show_sound: bool) {
 
         if let Some(ball) = lay.spin.filter(|_| ui.phase == Phase::Aiming) {
             spin_ball(c, ball, ui.spin);
+        }
+        if let Some(shots) = lay.shots.filter(|_| ui.phase == Phase::Aiming) {
+            shot_buttons(c, shots, ui.shot_type);
         }
 
         // Swing button (bottom-right).

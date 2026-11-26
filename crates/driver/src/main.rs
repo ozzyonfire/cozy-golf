@@ -3,7 +3,7 @@
 
 use golf_driver::search::search;
 use golf_sim::aim::{Dispersion, Target, auto_club, dispersion};
-use golf_sim::{Club, Event, Hole, Phase, ReliefChoice, ReliefTaken, Spin, Surface, Swing, V3, World, parse_clubs, score_name};
+use golf_sim::{Club, Event, Hole, Phase, ReliefChoice, ReliefTaken, ShotType, Spin, Surface, Swing, V3, World, parse_clubs, score_name};
 use golf_view::{Scene, Ui, display::Display, raster::Canvas};
 use golf_view::sfx::{self, Cue};
 use serde::{Deserialize, Serialize};
@@ -28,7 +28,8 @@ commands:
       Play shots headlessly as fast as possible. Prints a JSON report.
       A shot is {\"club\": \"iron\", \"power\": 0.8} plus optional
       \"aim_deg\" (absolute, world space) or \"aim_offset_deg\" (relative to the cup),
-      \"accuracy\" (swing meter: 0 pure, -1 full hook, +1 full slice), and
+      \"accuracy\" (swing meter: 0 pure, -1 full hook, +1 full slice),
+      \"shot\" (\"normal\", \"punch\", or \"flop\"), and
       \"spin\" (e.g. {\"top\":-1,\"side\":0.25} for backspin and right spin).
       Omit \"club\" to auto-select by distance to the cup.
       --png writes the final frame, --frames writes one PNG every N ticks
@@ -162,6 +163,8 @@ struct ShotSpec {
     accuracy: f32,
     #[serde(default, skip_serializing_if = "Spin::is_zero")]
     spin: Spin,
+    #[serde(default, rename = "shot", skip_serializing_if = "ShotType::is_normal")]
+    shot_type: ShotType,
 }
 
 fn is_zero(v: &f32) -> bool {
@@ -180,22 +183,31 @@ impl ShotSpec {
     fn resolve(&self, world: &World) -> Swing {
         let target = self.target(world);
         let club = self.club.clone().unwrap_or_else(|| {
-            auto_club(world, target, self.spin).map(|index| world.clubs[index].id.clone()).unwrap_or_default()
+            auto_club(world, target, self.spin, self.shot_type)
+                .map(|index| world.clubs[index].id.clone()).unwrap_or_default()
         });
-        Swing { club, aim_deg: target.aim_deg, power: self.power, accuracy: self.accuracy, spin: self.spin }
+        Swing { club, aim_deg: target.aim_deg, power: self.power, accuracy: self.accuracy, spin: self.spin, shot_type: self.shot_type }
     }
 }
 
 impl From<&Swing> for ShotSpec {
     fn from(s: &Swing) -> Self {
-        ShotSpec { club: Some(s.club.clone()), power: s.power, aim_deg: Some(s.aim_deg), aim_offset_deg: None, accuracy: s.accuracy, spin: s.spin }
+        ShotSpec {
+            club: Some(s.club.clone()),
+            power: s.power,
+            aim_deg: Some(s.aim_deg),
+            aim_offset_deg: None,
+            accuracy: s.accuracy,
+            spin: s.spin,
+            shot_type: s.shot_type,
+        }
     }
 }
 
 /// `--meter '{"cursor":0.6}'` (waiting for the power tap) or
 /// `--meter '{"cursor":0.05,"power":0.7}'` (power set, waiting for accuracy),
 /// `--meter '{"cursor":0.4,"putt":true}'` (two-tap putting meter).
-fn parse_meter(v: &str, world: &World, loft: Option<f32>, aim_deg: f32) -> Result<golf_sim::meter::Meter, String> {
+fn parse_meter(v: &str, world: &World, loft: Option<f32>, aim_deg: f32, shot_type: ShotType) -> Result<golf_sim::meter::Meter, String> {
     use golf_sim::meter::{Meter, Stage};
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -210,7 +222,7 @@ fn parse_meter(v: &str, world: &World, loft: Option<f32>, aim_deg: f32) -> Resul
     let meter = if m.putt.unwrap_or(loft == Some(0.0)) {
         Meter::putt()
     } else {
-        Meter::start_with(world.stance(loft.unwrap_or(0.0), aim_deg).lie.window)
+        Meter::start_with(world.stance(loft.unwrap_or(0.0), aim_deg, shot_type).lie.window)
     };
     Ok(Meter { cursor: m.cursor, stage, ..meter })
 }
@@ -267,6 +279,7 @@ fn collect_relief(events: &[Event], relief: &mut Vec<ReliefTaken>) {
 #[derive(Serialize)]
 struct ShotReport {
     swing: Swing,
+    shot: ShotType,
     auto_club: Option<String>,
     dispersion: Option<Dispersion>,
     lie: Surface,
@@ -286,10 +299,12 @@ fn play(
     on_tick: &mut dyn FnMut(&World, &[Event]),
 ) -> ShotReport {
     let pure = Swing { accuracy: 0.0, ..swing.clone() };
-    let dispersion = world.simulate(&pure).contact().and_then(|at| dispersion(world, &pure, at));
+    let dispersion = world.simulate(&pure).aim_point().and_then(|at| dispersion(world, &pure, at));
     let auto_club = automatic.then(|| swing.club.clone());
-    let stance = world.club(&swing.club).filter(|_| swing.aim_deg.is_finite())
-        .map(|c| world.stance(c.launch_deg, swing.aim_deg));
+    let club = world.club(&swing.club);
+    let shot = club.map_or(swing.shot_type, |c| swing.shot_type.for_loft(c.launch_deg));
+    let stance = club.filter(|_| swing.aim_deg.is_finite())
+        .map(|c| world.stance(c.launch_deg, swing.aim_deg, shot));
     let lie = stance.map_or_else(|| world.surface(), |s| s.surface);
     let mut events = world.step(Some(&swing));
     on_tick(world, &events);
@@ -300,6 +315,7 @@ fn play(
     }
     ShotReport {
         swing,
+        shot,
         auto_club,
         dispersion,
         lie,
@@ -412,13 +428,15 @@ fn ui_for(world: &World, args: &Args, club: Option<&str>) -> Ui {
 
 fn set_preview(world: &World, ui: &mut Ui, swing: Swing, automatic: bool) {
     ui.auto_club = automatic;
-    ui.club = world.club(&swing.club).map(|club| club.name.clone()).unwrap_or_default();
+    let club = world.club(&swing.club);
+    ui.club = club.map(|club| club.name.clone()).unwrap_or_default();
+    ui.shot_type = club.map_or(ShotType::Normal, |c| swing.shot_type.for_loft(c.launch_deg));
     ui.aim_deg = swing.aim_deg;
     ui.target_power = swing.power;
     ui.spin = swing.spin;
     let pure = Swing { accuracy: 0.0, ..swing };
     let sim = world.simulate(&pure);
-    ui.landing = sim.contact();
+    ui.landing = sim.aim_point();
     ui.tree_contact = sim.tree_contact();
     ui.dispersion = ui.landing.and_then(|at| dispersion(world, &pure, at));
     ui.preview = sim.path;
@@ -703,15 +721,16 @@ fn cmd_run(args: &Args) -> Result<(), String> {
         .transpose().map_err(|e| format!("--preview: {e}"))?;
     let target = spec.as_ref().map_or_else(|| Target::cup(&world), |s| s.target(&world));
     let spin = spec.as_ref().map_or(Spin::NONE, |s| s.spin);
-    let suggested = (world.phase == Phase::Aiming).then(|| auto_club(&world, target, spin))
+    let shot_type = spec.as_ref().map_or(ShotType::Normal, |s| s.shot_type);
+    let suggested = (world.phase == Phase::Aiming).then(|| auto_club(&world, target, spin, shot_type))
         .flatten().map(|index| world.clubs[index].id.as_str());
     let mut ui = ui_for(&world, args, club.as_deref());
     if let Some(spec) = &spec {
         let swing = spec.resolve(&world);
         set_preview(&world, &mut ui, swing, spec.club.is_none());
     } else if let Some(club) = suggested {
-        let power = world.power_for(club, target.aim_deg, target.distance, Spin::NONE);
-        let swing = Swing { club: club.into(), aim_deg: target.aim_deg, power, accuracy: 0.0, spin: Spin::NONE };
+        let power = world.power_for(club, target.aim_deg, target.distance, spin, shot_type);
+        let swing = Swing { club: club.into(), aim_deg: target.aim_deg, power, accuracy: 0.0, spin, shot_type };
         set_preview(&world, &mut ui, swing, true);
     }
     ui.relief_distance = args.num("relief-distance", 0.0)?;
@@ -724,7 +743,7 @@ fn cmd_run(args: &Args) -> Result<(), String> {
         }
         if let Some(m) = args.get("meter") {
             let loft = world.clubs.iter().find(|c| c.name == ui.club).map(|c| c.launch_deg);
-            ui.meter = Some(parse_meter(m, &world, loft, ui.aim_deg)?);
+            ui.meter = Some(parse_meter(m, &world, loft, ui.aim_deg, ui.shot_type)?);
         }
         let frame = render_frame(&mut scene, &display, &world, &ui);
         write_frame_png(args, Path::new(f), frame)?;
@@ -821,10 +840,10 @@ fn cmd_bench(args: &Args) -> Result<(), String> {
     // frame simulates nothing; time the simulation separately.
     let t_sim = std::time::Instant::now();
     let target = Target::cup(&w);
-    if let Some(index) = auto_club(&w, target, Spin::NONE) {
+    if let Some(index) = auto_club(&w, target, Spin::NONE, ShotType::Normal) {
         let club = w.clubs[index].id.clone();
-        let power = w.power_for(&club, target.aim_deg, target.distance, Spin::NONE);
-        let swing = Swing { club, aim_deg: target.aim_deg, power, accuracy: 0.0, spin: Spin::NONE };
+        let power = w.power_for(&club, target.aim_deg, target.distance, Spin::NONE, ShotType::Normal);
+        let swing = Swing { club, aim_deg: target.aim_deg, power, accuracy: 0.0, spin: Spin::NONE, shot_type: ShotType::Normal };
         set_preview(&w, &mut ui, swing, true);
     }
     let sim_ms = t_sim.elapsed().as_secs_f64() * 1000.0;

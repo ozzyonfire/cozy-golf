@@ -201,7 +201,7 @@ impl Bot {
                 .map(|(_, swing)| swing);
             let swing = plan(world, retry)?;
             self.last_plan = Some((position, swing.clone()));
-            let meter = world.swing_meter(world.club(&swing.club)?, swing.aim_deg);
+            let meter = world.swing_meter(world.club(&swing.club)?, swing.aim_deg, swing.shot_type);
             Some(strike(swing, meter, self.skill, &mut self.timing))
         }
     }
@@ -292,9 +292,10 @@ fn plan(world: &World, retry: Option<&Swing>) -> Option<Swing> {
             let swing = Swing {
                 club: putter.id.clone(),
                 aim_deg,
-                power: world.power_for(&putter.id, aim_deg, distance + 0.20, golf_sim::Spin::NONE),
+                power: world.power_for(&putter.id, aim_deg, distance + 0.20, golf_sim::Spin::NONE, golf_sim::ShotType::Normal),
                 accuracy: 0.0,
                 spin: golf_sim::Spin::NONE,
+                shot_type: golf_sim::ShotType::Normal,
             };
             let preview = world.simulate(&swing);
             let risk = retry_cost(&swing);
@@ -316,7 +317,7 @@ fn plan(world: &World, retry: Option<&Swing>) -> Option<Swing> {
     for club in world.clubs.iter().filter(|club| club.launch_deg > 0.0) {
         for offset in [0.0, -13.0, 13.0, -26.0, 26.0] {
             let aim_deg = base + offset;
-            let lie = world.stance(club.launch_deg, aim_deg).lie;
+            let lie = world.stance(club.launch_deg, aim_deg, golf_sim::ShotType::Normal).lie;
             let loft = lie.launch_angle(club.launch_deg);
             let speed = lie.launch_speed(club.speed);
             let range = speed * speed * math::sin(2.0 * math::rad(loft)) / GRAVITY;
@@ -328,6 +329,7 @@ fn plan(world: &World, retry: Option<&Swing>) -> Option<Swing> {
                     power: (power * scale).min(1.0),
                     accuracy: 0.0,
                     spin: golf_sim::Spin::NONE,
+                    shot_type: golf_sim::ShotType::Normal,
                 };
                 let risk = retry_cost(&swing) + if on_green { 0.9 } else { offset.abs() * 0.012 };
                 let preview = world.simulate(&swing);
