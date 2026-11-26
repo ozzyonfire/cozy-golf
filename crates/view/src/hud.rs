@@ -64,6 +64,7 @@ pub(crate) struct State<'a> {
     phase: Phase,
     club: Cow<'a, str>,
     lie: Option<Surface>,
+    slope_rows: [Option<(&'static str, i32)>; 2],
     meter: Option<Meter>,
     /// Putter selected: two-tap meter without the accuracy zone.
     putting: bool,
@@ -78,8 +79,25 @@ pub(crate) struct State<'a> {
 impl<'a> State<'a> {
     pub fn new(world: &'a World, ui: &'a Ui) -> Self {
         let hole = &world.hole;
-        let lie = (world.phase == Phase::Aiming).then(|| world.surface());
         let loft = world.clubs.iter().find(|c| c.name == ui.club).map(|c| c.launch_deg);
+        let stance = (world.phase == Phase::Aiming)
+            .then(|| world.stance(loft.unwrap_or(0.0), ui.aim_deg));
+        let slope_rows = stance.map_or([None; 2], |s| {
+            let slope = s.lie.slope_effect;
+            let row = |delta, rising, falling| {
+                if delta > 0.0 {
+                    Some((rising, 1))
+                } else if delta < 0.0 {
+                    Some((falling, -1))
+                } else {
+                    None
+                }
+            };
+            [
+                row(slope.loft_delta_deg, "UPHILL", "DOWNHILL"),
+                row(-slope.aim_delta_deg, "BALL ABOVE FEET", "BALL BELOW FEET"),
+            ]
+        });
         Self {
             name: Cow::Borrowed(&hole.name),
             par: hole.par,
@@ -89,10 +107,11 @@ impl<'a> State<'a> {
             phase: world.phase,
             club: Cow::Borrowed(&ui.club),
             meter: ui.meter,
-            lie,
+            lie: stance.map(|s| s.surface),
+            slope_rows,
             putting: ui.meter.map_or(loft == Some(0.0), |m| m.putt),
             window: ui.meter.map_or_else(
-                || lie.map_or(Window::STANDARD, |s| s.lie(loft.unwrap_or(0.0)).window),
+                || stance.map_or(Window::STANDARD, |s| s.lie.window),
                 |m| m.window,
             ),
             target_power: ui.target_power,
@@ -117,6 +136,7 @@ impl<'a> State<'a> {
             putting: self.putting,
             window: self.window,
             lie: self.lie,
+            slope_rows: self.slope_rows,
             target_power: self.target_power,
             help: self.help,
             touch: self.touch,
@@ -258,7 +278,7 @@ fn meter(c: &mut Canvas, r: Rect, ui: &State<'_>) {
     }
 }
 
-fn lie_badge(c: &mut Canvas, lay: Layout, surface: Surface) {
+fn lie_badge(c: &mut Canvas, lay: Layout, surface: Surface, slope_rows: [Option<(&str, i32)>; 2]) {
     let (name, color) = match surface {
         Surface::Tee => ("TEE", GRASS[4]),
         Surface::Fairway => ("FAIRWAY", GRASS[3]),
@@ -276,11 +296,26 @@ fn lie_badge(c: &mut Canvas, lay: Layout, surface: Surface) {
         Cow::Borrowed(name)
     };
     let x = if lay.sound.y < lay.meter.y { lay.sound.x + lay.sound.w + 5 } else { lay.meter.x - 4 };
-    let y = lay.meter.y - 22;
-    panel(c, x, y, font::width(&label, 1) + 23, 14);
+    let rows = slope_rows.into_iter().flatten();
+    let width = rows.clone().fold(font::width(&label, 1), |w, (label, _)| {
+        w.max(font::width(label, 1))
+    });
+    let height = 14 + 9 * rows.clone().count() as i32;
+    let y = lay.meter.y - 8 - height;
+    panel(c, x, y, width + 23, height);
     c.rect(x + 5, y + 4, 7, 6, INK);
     c.rect(x + 6, y + 5, 5, 4, color);
     font::draw(c, x + 17, y + 4, &label, INK, 1);
+    for (idx, (label, rise)) in rows.enumerate() {
+        let y = y + 13 + idx as i32 * 9;
+        c.line(
+            ((x + 5) as f32, (y + 3 + rise) as f32),
+            ((x + 12) as f32, (y + 3 - rise) as f32),
+            GRASS[2],
+        );
+        c.rect(x + 8, y, 2, 2, INK);
+        font::draw(c, x + 17, y, label, INK, 1);
+    }
 }
 
 pub(crate) fn draw(c: &mut Canvas, ui: &State<'_>, show_sound: bool) {
@@ -348,7 +383,7 @@ pub(crate) fn draw(c: &mut Canvas, ui: &State<'_>, show_sound: bool) {
 
         // Swing meter (while aiming).
         if let Some(surface) = ui.lie {
-            lie_badge(c, lay, surface);
+            lie_badge(c, lay, surface, ui.slope_rows);
             meter(c, lay.meter, ui);
         }
 
@@ -373,6 +408,7 @@ pub(crate) fn draw(c: &mut Canvas, ui: &State<'_>, show_sound: bool) {
         (_, Some(Stage::Locked { .. }), true) => Some("TAP ON THE WHITE LINE"),
         (_, Some(Stage::Locked { .. }), false) => Some("SPACE ON THE WHITE LINE"),
         (_, None, true) if ui.help => Some("TAP TARGET  THEN SWING"),
+        (_, None, false) if ui.help && w < 164 => Some("< > AIM   SPACE SWING"),
         (_, None, false) if ui.help => Some("< > AIM  W S DIST  ^ V CLUB  SPACE SWING"),
         _ => None,
     };

@@ -338,12 +338,15 @@ pub fn generate_file(seed: u64, params: Params) -> Result<HoleFile, Vec<Diagnost
             };
             surfaces.push(tile);
 
-            // Long, shallow ridges rise out of the rough. Feather the tee
-            // and the green into that terrain before quantizing to tile levels.
+            // Long, shallow ridges rise out of the rough, with a low mound
+            // through the landing area. Feather the tee and green into that
+            // terrain before quantizing to tile levels.
+            let mound = 0.65 * swell(t, landing_t, 0.20) * swell(lateral, mirror, half_width + 1.0);
             let hills = 3.3
                 + 0.9 * sin(y * 0.23 + x * 0.21 + phase)
                 + 0.55 * cos(y * 0.13 - x * 0.37 + phase)
-                + 0.28 * (lateral.abs() - half_width).max(0.0);
+                + 0.28 * (lateral.abs() - half_width).max(0.0)
+                + mound;
             let grade = if green_crossfall {
                 x - cup_x
             } else {

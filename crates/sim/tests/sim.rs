@@ -240,7 +240,7 @@ fn meter_uses_the_lie_for_accuracy_and_timeout() {
         ('G', 0.035, 0.16),
     ] {
         let w = flat_lie(tile);
-        let mut m = w.swing_meter(w.club("iron").unwrap());
+        let mut m = w.swing_meter(w.club("iron").unwrap(), 0.0);
         assert!(!m.putt);
         assert_eq!((m.window.sweet, m.window.zone), (sweet, zone));
         m.stage = Stage::Locked { power: 0.5 };
@@ -251,7 +251,7 @@ fn meter_uses_the_lie_for_accuracy_and_timeout() {
         m.cursor = -zone + 0.001;
         assert_eq!(m.advance(0.002 * FALL_SECS), Some(Outcome::Hit { power: 0.5, accuracy: 1.0 }));
 
-        let mut putt = w.swing_meter(w.club("putter").unwrap());
+        let mut putt = w.swing_meter(w.club("putter").unwrap(), 0.0);
         putt.cursor = 0.5;
         assert_eq!(putt.tap(), Some(Outcome::Hit { power: 0.5, accuracy: 0.0 }));
     }
@@ -296,4 +296,98 @@ fn thick_rough_adds_miss_curve_and_replays_deterministically() {
     assert_eq!(first.end.ball.pos, repeat.end.ball.pos);
     assert_eq!(serde_json::to_string(&first.path).unwrap(), serde_json::to_string(&repeat.path).unwrap());
     assert_eq!(serde_json::to_string(&first.events).unwrap(), serde_json::to_string(&repeat.events).unwrap());
+}
+
+fn stance_world(along: i32, across: i32) -> World {
+    let (width, height) = (32, 18);
+    let mut surfaces = vec!["F".repeat(width); height];
+    surfaces[5].replace_range(4..5, "T");
+    surfaces[5].replace_range(29..30, "G");
+    let ramp = |tile, center| match tile - center {
+        -1 => -1,
+        1 => 1,
+        _ => 0,
+    };
+    let heights: Vec<String> = (0..height as i32).map(|y| {
+        (0..width as i32).map(|x| {
+            let level = 4 + along * ramp(x, 4) + across * ramp(y, 5);
+            char::from(b'0' + level as u8)
+        }).collect()
+    }).collect();
+    let src = serde_json::json!({
+        "name": "Stance", "par": 3, "tee": [4, 5], "cup": [29, 5],
+        "surface": surfaces, "height": heights, "wind": [0, 0],
+    });
+    World::new(Hole::parse("stance.json", &src.to_string()).unwrap(), clubs(), 1)
+}
+
+#[test]
+fn stance_changes_loft_carry_and_roll_in_the_expected_direction() {
+    let flat = stance_world(0, 0);
+    let uphill = stance_world(1, 0);
+    let downhill = stance_world(-1, 0);
+    let iron = flat.club("iron").unwrap();
+    let stance = |world: &World| world.stance(iron.launch_deg, 0.0);
+    let level = stance(&flat);
+    assert_eq!(level.slope.along_deg, 0.0);
+    assert_eq!(level.slope.across_deg, 0.0);
+    assert_eq!(level.lie, Surface::Tee.lie(iron.launch_deg));
+
+    let up = stance(&uphill);
+    let down = stance(&downhill);
+    assert!(up.slope.along_deg > 0.0 && down.slope.along_deg < 0.0);
+    assert!(up.lie.launch_angle(iron.launch_deg) > iron.launch_deg);
+    assert!(down.lie.launch_angle(iron.launch_deg) < iron.launch_deg);
+    assert_eq!(up.lie.window, level.lie.window);
+    assert!(downhill.swing_meter(iron, 0.0).window.sweet < level.lie.window.sweet);
+    assert!(downhill.swing_meter(iron, 0.0).window.zone < level.lie.window.zone);
+
+    let swing = level_swing("iron");
+    assert!(uphill.reach(&swing) < flat.reach(&swing));
+    let rollout = |world: &World| {
+        let shot = world.simulate(&swing);
+        shot.contact().unwrap().dist_xy(shot.end.ball.pos)
+    };
+    assert!(rollout(&downhill) > rollout(&flat));
+
+    let reverse = downhill.stance(iron.launch_deg, 180.0);
+    assert!(reverse.slope.along_deg > 0.0);
+    assert_eq!(reverse.lie.slope_effect.aim_delta_deg, 0.0);
+    assert_eq!(downhill.stance(0.0, 0.0).lie, Surface::Tee.lie(0.0));
+    let putt = level_swing("putter");
+    assert_ne!(downhill.reach(&putt), flat.reach(&putt));
+}
+
+#[test]
+fn sidehill_preview_matches_the_pure_strike_and_replays() {
+    for across in [-1, 1] {
+        let world = stance_world(0, across);
+        let iron = world.club("iron").unwrap();
+        let stance = world.stance(iron.launch_deg, 0.0);
+        assert_eq!(stance.slope.across_deg.signum(), across as f32);
+        assert_eq!(stance.lie.slope_effect.aim_delta_deg.signum(), -across as f32);
+        let target = 6.0;
+        let swing = Swing { power: world.power_for("iron", 0.0, target), ..level_swing("iron") };
+        let preview = world.simulate(&swing);
+        let contact = preview.contact().unwrap();
+        assert!((world.reach(&swing) - target).abs() < 0.12);
+        assert!((contact.y - world.ball.pos.y) * (across as f32) < -0.25);
+
+        let mut played = world.clone();
+        played.step(Some(&swing));
+        assert!((played.ball.vel.y * across as f32) < 0.0);
+        let mut first_contact = None;
+        while played.phase == Phase::Moving {
+            for event in played.step(None) {
+                if let Event::Bounce { at, .. } = event {
+                    first_contact.get_or_insert(at);
+                }
+            }
+        }
+        assert_eq!(first_contact, Some(contact));
+        assert_eq!(played.ball.pos, preview.end.ball.pos);
+        let replay = world.simulate(&swing);
+        let report = |shot: &ShotSim| serde_json::to_string(&(&shot.path, &shot.events)).unwrap();
+        assert_eq!(report(&preview), report(&replay));
+    }
 }

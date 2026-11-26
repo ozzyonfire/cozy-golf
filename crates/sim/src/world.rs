@@ -2,6 +2,7 @@
 //! Same hole + clubs + seed + inputs ⇒ same result, on every platform.
 
 use crate::content::{Club, ClubTuning, Hole, Relic, Surface};
+use crate::lie::{Stance, StanceSlope};
 use crate::math::{self, V3};
 use crate::meter::Meter;
 use crate::rng::{Rng, hash_str};
@@ -195,11 +196,19 @@ impl World {
         self.hole.surface_at(self.ball.pos.x, self.ball.pos.y)
     }
 
-    pub fn swing_meter(&self, club: &Club) -> Meter {
+    pub fn stance(&self, loft: f32, aim_deg: f32) -> Stance {
+        let surface = self.surface();
+        let (_, gx, gy) = self.hole.ground_grad(self.ball.pos.x, self.ball.pos.y);
+        let slope = StanceSlope::from_gradient(gx, gy, aim_deg);
+        let lie = surface.lie(loft).with_slope(slope, loft);
+        Stance { surface, slope, lie }
+    }
+
+    pub fn swing_meter(&self, club: &Club, aim_deg: f32) -> Meter {
         if club.launch_deg == 0.0 {
             Meter::putt()
         } else {
-            Meter::start_with(self.surface().lie(club.launch_deg).window)
+            Meter::start_with(self.stance(club.launch_deg, aim_deg).lie.window)
         }
     }
 
@@ -293,17 +302,19 @@ impl World {
         }
         let tuning = self.tuning.iter().find(|(id, _)| *id == club.id)
             .map_or_else(ClubTuning::default, |(_, tuning)| *tuning);
-        self.roll_scale = tuning.roll;
         self.soft_bounce_used = false;
         let miss = s.accuracy.clamp(-1.0, 1.0);
         let is_putter = club.launch_deg == 0.0;
-        let lie = self.surface().lie(club.launch_deg);
+        let lie = self.stance(club.launch_deg, s.aim_deg).lie;
+        let slope = lie.slope_effect;
+        self.roll_scale = tuning.roll * slope.roll_friction_scale;
         let loft = lie.launch_angle(club.launch_deg);
         let speed = lie.launch_speed(club.speed) * s.power.clamp(0.0, 1.0)
             * (1.0 - MISS_SPEED_LOSS * miss.abs());
         // Positive angles turn clockwise on screen (+x toward +y), i.e. right of the line.
         let aim_error = if is_putter { MISS_AIM_DEG * 0.5 } else { MISS_AIM_DEG };
-        let (a, th) = (math::rad(s.aim_deg + miss * aim_error * tuning.miss), math::rad(loft));
+        let a = math::rad(s.aim_deg + slope.aim_delta_deg + miss * aim_error * tuning.miss);
+        let th = math::rad(loft);
         self.curve = miss * MISS_CURVE * tuning.miss * lie.miss_curve;
         let horiz = speed * math::cos(th);
         self.ball.vel = V3::new(math::cos(a) * horiz, math::sin(a) * horiz, speed * math::sin(th));

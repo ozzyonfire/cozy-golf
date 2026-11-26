@@ -457,7 +457,7 @@ impl Game {
         }
         match &mut self.meter {
             None => {
-                self.meter = Some(self.world().swing_meter(self.club()));
+                self.meter = Some(self.world().swing_meter(self.club(), self.aim_deg));
                 self.audio.emit(&[], &[UiTransition::MeterStarted]);
             }
             Some(m) => {

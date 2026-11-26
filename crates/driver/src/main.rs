@@ -180,7 +180,7 @@ impl From<&Swing> for ShotSpec {
 /// `--meter '{"cursor":0.6}'` (waiting for the power tap) or
 /// `--meter '{"cursor":0.05,"power":0.7}'` (power set, waiting for accuracy),
 /// `--meter '{"cursor":0.4,"putt":true}'` (two-tap putting meter).
-fn parse_meter(v: &str, world: &World, loft: Option<f32>) -> Result<golf_sim::meter::Meter, String> {
+fn parse_meter(v: &str, world: &World, loft: Option<f32>, aim_deg: f32) -> Result<golf_sim::meter::Meter, String> {
     use golf_sim::meter::{Meter, Stage};
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -195,7 +195,7 @@ fn parse_meter(v: &str, world: &World, loft: Option<f32>) -> Result<golf_sim::me
     let meter = if m.putt.unwrap_or(loft == Some(0.0)) {
         Meter::putt()
     } else {
-        Meter::start_with(world.surface().lie(loft.unwrap_or(0.0)).window)
+        Meter::start_with(world.stance(loft.unwrap_or(0.0), aim_deg).lie.window)
     };
     Ok(Meter { cursor: m.cursor, stage, ..meter })
 }
@@ -212,6 +212,8 @@ struct Replay {
 struct ShotReport {
     swing: Swing,
     lie: Surface,
+    stance_slope: Option<golf_sim::lie::StanceSlope>,
+    slope_effect: Option<golf_sim::lie::SlopeEffect>,
     events: Vec<Event>,
     rest: V3,
     surface: Surface,
@@ -221,7 +223,9 @@ struct ShotReport {
 
 fn play(world: &mut World, spec: &ShotSpec, on_tick: &mut dyn FnMut(&World, &[Event])) -> ShotReport {
     let swing = spec.resolve(world);
-    let lie = world.surface();
+    let stance = world.club(&swing.club).filter(|_| swing.aim_deg.is_finite())
+        .map(|c| world.stance(c.launch_deg, swing.aim_deg));
+    let lie = stance.map_or_else(|| world.surface(), |s| s.surface);
     let mut events = world.step(Some(&swing));
     on_tick(world, &events);
     while world.phase == Phase::Moving {
@@ -229,7 +233,17 @@ fn play(world: &mut World, spec: &ShotSpec, on_tick: &mut dyn FnMut(&World, &[Ev
         on_tick(world, &ev);
         events.extend(ev);
     }
-    ShotReport { swing, lie, events, rest: world.ball.pos, surface: world.surface(), strokes: world.strokes, phase: world.phase }
+    ShotReport {
+        swing,
+        lie,
+        stance_slope: stance.map(|s| s.slope),
+        slope_effect: stance.map(|s| s.lie.slope_effect),
+        events,
+        rest: world.ball.pos,
+        surface: world.surface(),
+        strokes: world.strokes,
+        phase: world.phase,
+    }
 }
 
 fn parse_shots(args: &Args) -> Result<Vec<ShotSpec>, String> {
@@ -582,7 +596,7 @@ fn cmd_run(args: &Args) -> Result<(), String> {
         }
         if let Some(m) = args.get("meter") {
             let loft = world.clubs.iter().find(|c| c.name == ui.club).map(|c| c.launch_deg);
-            ui.meter = Some(parse_meter(m, &world, loft)?);
+            ui.meter = Some(parse_meter(m, &world, loft, ui.aim_deg)?);
         }
         let frame = render_frame(&mut scene, &display, &world, &ui);
         write_frame_png(args, Path::new(f), frame)?;
