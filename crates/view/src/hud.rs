@@ -9,7 +9,7 @@ use crate::palette::{CREAM, CREAM_DARK, FOREST, GRASS, INK, PUTTING, RED, SAND, 
 use crate::raster::Canvas;
 use crate::{Ui, yards};
 use golf_sim::meter::{Meter, Stage, Window};
-use golf_sim::{Phase, Surface, V3, World};
+use golf_sim::{Phase, Spin, Surface, V3, World};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Rect {
@@ -47,12 +47,16 @@ impl Circle {
 pub struct Layout {
     pub swing: Circle,
     pub club: Rect,
+    pub spin: Option<Circle>,
+    club_scale: i32,
     pub sound: Rect,
     /// The swing meter track (above the bottom row, full width).
     pub meter: Rect,
 }
 
 const CARD_H: i32 = 31;
+const SPIN_RADIUS: f32 = 13.0;
+const SPIN_POINT_RADIUS: f32 = 9.0;
 
 #[derive(PartialEq)]
 pub(crate) struct State<'a> {
@@ -64,6 +68,8 @@ pub(crate) struct State<'a> {
     phase: Phase,
     club: Cow<'a, str>,
     auto_club: bool,
+    spin: Spin,
+    can_spin: bool,
     lie: Option<Surface>,
     slope_rows: [Option<(&'static str, i32)>; 2],
     meter: Option<Meter>,
@@ -108,6 +114,8 @@ impl<'a> State<'a> {
             phase: world.phase,
             club: Cow::Borrowed(&ui.club),
             auto_club: ui.auto_club,
+            spin: ui.spin,
+            can_spin: loft.is_some_and(|loft| loft > 0.0),
             meter: ui.meter,
             lie: stance.map(|s| s.surface),
             slope_rows,
@@ -129,6 +137,8 @@ impl<'a> State<'a> {
             name: Cow::Owned(self.name.into_owned()),
             club: Cow::Owned(self.club.into_owned()),
             auto_club: self.auto_club,
+            spin: self.spin,
+            can_spin: self.can_spin,
             toast: self.toast.map(|s| Cow::Owned(s.into_owned())),
             par: self.par,
             pin: self.pin,
@@ -148,28 +158,64 @@ impl<'a> State<'a> {
     }
 }
 
-pub fn layout(w: usize, h: usize, ui: &Ui) -> Layout {
-    layout_for_club(w, h, &ui.club)
-}
-
-fn layout_for_club(w: usize, h: usize, club: &str) -> Layout {
+pub fn layout(w: usize, h: usize, club: &str, show_spin: bool) -> Layout {
     let (w, h) = (w as i32, h as i32);
-    let club = club.to_uppercase();
-    let cw = font::width(&club, 2).max(30) + 26;
+    let name = club.to_uppercase();
     let swing = Circle { cx: (w - 30) as f32 + 0.5, cy: (h - 30) as f32 + 0.5, r: 22.0 };
+    let full_width = font::width(&name, 2).max(if show_spin { 46 } else { 30 }) + 26;
+    let spin_space = if show_spin { 30 } else { 0 };
+    let club_scale = if 6 + full_width + spin_space + 2 <= w - 52 { 2 } else { 1 };
+    let cw = if club_scale == 2 { full_width } else { (font::width(&name, 1) + 14).max(56) };
+    let club = Rect { x: 6, y: h - CARD_H - 6, w: cw, h: CARD_H };
+    let spin = show_spin.then_some(Circle {
+        cx: (club.x + club.w + 4) as f32 + SPIN_RADIUS,
+        cy: h as f32 - 21.5,
+        r: SPIN_RADIUS,
+    });
     // Meter sits just above the SWING button (the bottom row's tallest part).
     let meter_y = (swing.cy - swing.r) as i32 - 16;
-    let sound = if w - 84 >= 6 + cw + 6 {
+    let sound = if w - 84 >= club.x + cw + spin_space + 6 {
         Rect { x: w - 84, y: h - 35, w: 26, h: 26 }
     } else {
         Rect { x: 6, y: meter_y - 34, w: 26, h: 26 }
     };
     Layout {
         swing,
-        club: Rect { x: 6, y: h - CARD_H - 6, w: cw, h: CARD_H },
+        club,
+        spin,
+        club_scale,
         sound,
         meter: Rect { x: 12, y: meter_y, w: (w - 24).min(260), h: 10 },
     }
+}
+
+pub fn spin_at(ball: Circle, x: f32, y: f32) -> Spin {
+    spin_point((x - ball.cx) / SPIN_POINT_RADIUS, (ball.cy - y) / SPIN_POINT_RADIUS)
+}
+
+pub fn spin_point(side: f32, top: f32) -> Spin {
+    if side * side + top * top < 0.15 * 0.15 {
+        return Spin::NONE;
+    }
+    // Preserve the drag angle when the finger moves off the ball.
+    let radius = (side * side + top * top).sqrt().max(1.0);
+    let round = |v: f32| (v / radius * 100.0).round() / 100.0;
+    Spin { top: round(top), side: round(side) }
+}
+
+fn spin_ball(c: &mut Canvas, ball: Circle, spin: Spin) {
+    let (cx, cy, r) = (ball.cx, ball.cy, ball.r - 0.5);
+    c.ellipse((cx, cy + 2.0), r, r, SHADOW, 0.35);
+    c.ellipse((cx, cy), r, r, INK, 1.0);
+    c.ellipse((cx, cy), r - 1.0, r - 1.0, CREAM_DARK, 1.0);
+    c.ellipse((cx - 0.5, cy - 1.0), r - 2.0, r - 2.0, WHITE, 1.0);
+    for (x, y) in [(0, -6), (0, 6), (-6, 0), (6, 0)] {
+        c.rect(cx as i32 + x, cy as i32 + y, 1, 1, CREAM_DARK);
+    }
+    let spin = spin.on_ball();
+    let point = (cx + spin.side * SPIN_POINT_RADIUS, cy - spin.top * SPIN_POINT_RADIUS);
+    c.ellipse(point, 2.5, 2.5, INK, 1.0);
+    c.ellipse(point, 1.5, 1.5, RED, 1.0);
 }
 
 /// Rounded cream panel with a soft drop shadow.
@@ -323,7 +369,7 @@ fn lie_badge(c: &mut Canvas, lay: Layout, surface: Surface, slope_rows: [Option<
 
 pub(crate) fn draw(c: &mut Canvas, ui: &State<'_>, show_sound: bool) {
     let w = c.w as i32;
-    let lay = layout_for_club(c.w, c.h, &ui.club);
+    let lay = layout(c.w, c.h, &ui.club, ui.can_spin && !ui.putting);
     if show_sound {
         sound_button(c, lay.sound, ui.muted);
     }
@@ -378,11 +424,16 @@ pub(crate) fn draw(c: &mut Canvas, ui: &State<'_>, show_sound: bool) {
             let x = r.x + r.w - 14 - font::width("AUTO", 1);
             font::draw(c, x, r.y + 6, "AUTO", GRASS[2], 1);
         }
-        font::draw(c, r.x + 7, r.y + 15, &club, INK, 2);
+        let y = if lay.club_scale == 1 { 16 } else { 15 };
+        font::draw(c, r.x + 7, r.y + y, &club, INK, lay.club_scale);
         let ax = r.x + r.w - 10;
         for k in 0..3 {
             c.rect(ax + 1 - k, r.y + 8 + k, 1 + 2 * k, 1, INK);
             c.rect(ax + 1 - k, r.y + 22 - k, 1 + 2 * k, 1, INK);
+        }
+
+        if let Some(ball) = lay.spin.filter(|_| ui.phase == Phase::Aiming) {
+            spin_ball(c, ball, ui.spin);
         }
 
         // Swing button (bottom-right).

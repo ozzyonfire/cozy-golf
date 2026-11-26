@@ -99,6 +99,8 @@ pub struct Lie {
     pub distance: f32,
     pub window: Window,
     pub miss_curve: f32,
+    /// Fraction of the requested spin a clean strike can impart from this lie.
+    pub spin_grip: f32,
     pub slope_effect: SlopeEffect,
     min_loft: f32,
 }
@@ -107,6 +109,7 @@ const CLEAN: Lie = Lie {
     distance: 1.0,
     window: Window::STANDARD,
     miss_curve: 1.0,
+    spin_grip: 1.0,
     slope_effect: SlopeEffect::NONE,
     min_loft: 0.0,
 };
@@ -116,6 +119,7 @@ impl Surface {
         match self {
             Self::Rough => Lie {
                 distance: 0.85,
+                spin_grip: 0.60,
                 window: Window { sweet: 0.027, zone: 0.14 },
                 ..CLEAN
             },
@@ -123,9 +127,11 @@ impl Surface {
                 distance: 0.70,
                 window: Window { sweet: 0.014, zone: 0.09 },
                 miss_curve: 1.45,
+                spin_grip: 0.30,
                 ..CLEAN
             },
             Self::Sand => Lie {
+                spin_grip: 0.40,
                 // Low-loft clubs dig in. High-loft clubs (including wedge variants) escape.
                 distance: 0.45 + 0.40 * ((loft - 24.0) / (45.0 - 24.0)).clamp(0.0, 1.0),
                 window: Window { sweet: 0.024, zone: 0.13 },

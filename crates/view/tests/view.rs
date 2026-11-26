@@ -94,7 +94,7 @@ fn zoom_keeps_the_hud_in_place_and_reuses_its_pixels() {
             let (_, ball_y) = scene.world_to_screen(world.ball.pos);
             let physical_y = display.world.y as f32 + ball_y * display.world.scale as f32;
             let (_, hud_y) = display.ui.native(0.0, physical_y);
-            let layout = golf_view::hud::layout(base.ui.w, base.ui.h, &ui);
+            let layout = golf_view::hud::layout(base.ui.w, base.ui.h, &ui.club, true);
             assert!(hud_y < layout.meter.y as f32, "{w}x{h} zoom {zoom}");
         }
 
@@ -142,4 +142,19 @@ fn zoom_keeps_run_overlay_pixels_and_hit_targets_fixed() {
         let (x, y) = max.ui.native(physical_x as f32, physical_y as f32);
         assert!(start.contains(x, y));
     }
+}
+
+#[test]
+fn spin_control_maps_the_ball_face_and_clears_at_center() {
+    use golf_sim::Spin;
+    use golf_view::hud::{layout, spin_at};
+
+    let ball = layout(146, 316, "Driver", true).spin.unwrap();
+    let (x, y, r) = (ball.cx, ball.cy, ball.r);
+    assert_eq!(spin_at(ball, x, y), Spin::NONE);
+    assert_eq!(spin_at(ball, x, y - r).top, 1.0);
+    assert_eq!(spin_at(ball, x, y + r).top, -1.0);
+    assert_eq!(spin_at(ball, x - r, y).side, -1.0);
+    assert_eq!(spin_at(ball, x + r, y).side, 1.0);
+    assert!(layout(146, 316, "Putter", false).spin.is_none());
 }

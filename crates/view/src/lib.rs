@@ -91,6 +91,7 @@ pub struct Ui {
     pub hole_no: usize,
     pub club: String,
     pub auto_club: bool,
+    pub spin: golf_sim::Spin,
     pub aim_deg: f32,
     /// Power whose pure strike reaches the target (the notch on the meter).
     pub target_power: f32,
@@ -122,6 +123,7 @@ impl Ui {
             hole_no: 1,
             club: world.clubs.first().map(|c| c.name.clone()).unwrap_or_default(),
             auto_club: false,
+            spin: golf_sim::Spin::NONE,
             aim_deg: world.aim_to_cup_deg(),
             target_power: 0.0,
             meter: None,
