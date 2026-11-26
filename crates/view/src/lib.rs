@@ -101,6 +101,7 @@ pub struct Ui {
     pub preview: Vec<PathPoint>,
     /// Where that shot first meets the ground (`ShotSim::contact`): the ring.
     pub landing: Option<V3>,
+    pub tree_contact: Option<golf_sim::trees::TreeHit>,
     pub dispersion: Option<Dispersion>,
     pub toast: Option<String>,
 }
@@ -129,6 +130,7 @@ impl Ui {
             meter: None,
             preview: Vec::new(),
             landing: None,
+            tree_contact: None,
             dispersion: None,
             toast: None,
         }
@@ -293,11 +295,24 @@ impl Scene {
         }
 
         self.fx.draw_trail(out, &cam, BALL_LIFT, world.tick);
+        // Nearby trees can pass below an airborne ball. Limit the depth
+        // override to sprites that might overlap the ball on screen.
+        let ball_screen = snap(cam.project(ball + V3::new(0.0, 0.0, BALL_LIFT)));
         // Depth-sorted sprites (back to front by world y: further up the screen is further away).
         let mut items: Vec<(f32, Item)> = layer
             .decor
             .iter()
-            .map(|d| (d.pos.y, Item::Sprite(d.sprite.as_str(), snap(cam.project(d.pos)), d.flip)))
+            .map(|d| {
+                let screen = snap(cam.project(d.pos));
+                let mut depth = d.pos.y;
+                if world.phase != Phase::Holed && d.tree_top.is_some_and(|top| ball.z > top)
+                    && (ball_screen.0 - screen.0).abs() < 17.0
+                    && (-4.0..37.0).contains(&(screen.1 - ball_screen.1))
+                {
+                    depth = depth.min(ball.y - 0.001);
+                }
+                (depth, Item::Sprite(d.sprite.as_str(), screen, d.flip))
+            })
             .collect();
         let wind_right = world.wind.x >= 0.0;
         items.push((hole.cup.y, Item::Flag(snap(cam.project(hole.cup)), wind_right, world.tick)));
@@ -487,7 +502,11 @@ impl Scene {
             out.ellipse_ring(c, 5.0, 4.0, WHITE, 0.9);
             out.ellipse_ring((c.0, c.1 + 1.0), 5.0, 4.0, INK, 0.25);
             // Carry in yards, on a tag beside the ring.
-            let label = format!("{}Y", yards(land.dist_xy(world.ball.pos)));
+            let label = match ui.tree_contact {
+                Some(golf_sim::trees::TreeHit::Trunk) => "TRUNK".into(),
+                Some(golf_sim::trees::TreeHit::Canopy) => "CANOPY".into(),
+                _ => format!("{}Y", yards(land.dist_xy(world.ball.pos))),
+            };
             let (lx, ly) = (c.0 as i32 + 8, c.1 as i32 - 3);
             let lw = font::width(&label, 1);
             out.rect_blend(lx - 2, ly - 2, lw + 4, 9, INK, 0.55);

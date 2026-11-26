@@ -66,12 +66,16 @@ impl Fx {
                     let p = world.last_rest;
                     match world.hole.surface_at(p.x, p.y) {
                         Surface::Sand => Self::burst(&mut self.parts, rng, p, Debris::Sand, 10, 1.0),
-                        Surface::Fairway | Surface::Rough | Surface::ThickRough | Surface::Tee if speed > 4.0 => {
+                        Surface::Fairway | Surface::Fringe | Surface::SecondCut | Surface::Rough | Surface::ThickRough | Surface::Tee if speed > 4.0 => {
                             Self::burst(&mut self.parts, rng, p, Debris::Grass, 4, 0.8);
                         }
                         _ => {}
                     }
                 }
+                Event::Tree { at, kind } => match kind {
+                    golf_sim::trees::TreeHit::Trunk => Self::burst(&mut self.parts, rng, at, Debris::Sand, 6, 0.65),
+                    _ => Self::burst(&mut self.parts, rng, at, Debris::Grass, 12, 1.25),
+                },
                 Event::Bounce { surface, at } => {
                     let speed = world.ball.vel.len();
                     let power = (0.6 + speed * 0.1).min(1.35);

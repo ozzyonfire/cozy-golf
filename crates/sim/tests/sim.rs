@@ -599,3 +599,82 @@ fn spin_changes_power_solution_club_choice_and_dispersion() {
     assert!(spin_power > pure_power);
     assert_ne!(spin_dispersion, pure_dispersion);
 }
+
+fn tree_practice(trees: serde_json::Value) -> Result<Hole, Vec<Diagnostic>> {
+    let data = serde_json::json!({
+        "name": "Tree practice", "par": 3, "tee": [1, 3], "cup": [10, 3],
+        "wind": [0.0, 0.0], "trees": trees,
+        "surface": ["FFFFFFFFFFFF", "FFFFFFFFFFFF", "FFFFFFFFFFFF", "FTFFFFFFFFGF",
+                    "FFFFFFFFFFFF", "RRRRRRRRRRRR", "RRRRRRRRRRRR"],
+        "height": vec!["000000000000"; 7],
+    });
+    Hole::parse("trees.json", &data.to_string())
+}
+
+#[test]
+fn bad_trees_have_indexed_diagnostics_and_hints() {
+    let errors = tree_practice(serde_json::json!([
+        [3.0, 2.0, "birch"], [13.0, 2.0, "oak"], [10.5, 3.5, "pine"],
+        [5.0, 3.5, "oak"], [5.05, 3.5, "bush"]
+    ])).unwrap_err();
+    let indices: Vec<_> = errors.iter().map(|d| d.at.as_str()).collect();
+    assert_eq!(indices, ["trees[0]", "trees[1]", "trees[2]", "trees[4]"]);
+    assert!(errors.iter().all(|d| d.file == "trees.json" && d.hint.is_some()));
+}
+
+#[test]
+fn fringe_and_second_cut_share_the_warped_surface_and_lie_rules() {
+    let hole = tree_practice(serde_json::json!([])).unwrap();
+    let mut w = World::new(hole, clubs(), 1);
+    let at = |surface, y| (0..200).map(|i| 9.0 + i as f32 * 0.01)
+        .find(|&x| w.hole.surface_at(x, y) == surface).unwrap();
+    let fringe = at(Surface::Fringe, 3.5);
+    let second = (470..540).map(|i| i as f32 * 0.01)
+        .find(|&y| w.hole.surface_at(4.5, y) == Surface::SecondCut).unwrap();
+    w.ball.pos = w.hole.on_ground(fringe, 3.5);
+    let target = aim::Target::cup(&w);
+    let auto = |w: &World, target| w.clubs[aim::auto_club(w, target, Spin::NONE).unwrap()].id.as_str().to_owned();
+    assert_eq!(auto(&w, target), "putter");
+    assert_ne!(auto(&w, aim::Target { distance: 5.0, ..target }), "putter");
+    assert!(Surface::Fringe.params().roll_friction > Surface::Green.params().roll_friction);
+    assert_eq!(w.stance(0.0, 0.0).lie.distance, 1.0);
+    w.ball.pos = w.hole.on_ground(4.5, second);
+    let cut = w.stance(24.0, 0.0).lie;
+    assert_eq!(cut.distance, 0.95);
+    assert!(cut.window.sweet < Surface::Fairway.lie(24.0).window.sweet);
+    assert!(cut.window.sweet > Surface::Rough.lie(24.0).window.sweet);
+}
+
+#[test]
+fn a_tree_shot_preview_matches_play_and_is_seeded() {
+    let make = || tree_practice(serde_json::json!([[5.0, 3.5, "oak"]])).unwrap();
+    let mut world = World::new(make(), clubs(), 19);
+    world.ball.pos = world.hole.on_ground(1.5, 3.22);
+    assert_eq!(world.hole.trees(), make().trees());
+    assert_ne!(world.hole.fingerprint(), tree_practice(serde_json::json!([])).unwrap().fingerprint());
+    let swing = Swing { club: "iron".into(), aim_deg: 0.0, power: 0.80, accuracy: 0.0, spin: Spin::NONE };
+    let preview = world.simulate(&swing);
+    assert_eq!(preview.tree_contact(), Some(trees::TreeHit::Canopy));
+    assert_eq!(world.reach(&swing), preview.contact().unwrap().dist_xy(world.ball.pos));
+    let mut events = world.step(Some(&swing));
+    let mut i = 1;
+    while world.phase == Phase::Moving {
+        events.extend(world.step(None));
+        assert_eq!(preview.path[i].pos, world.ball.pos);
+        i += 1;
+    }
+    assert_eq!(serde_json::to_value(&events).unwrap(), serde_json::to_value(&preview.events).unwrap());
+    assert_eq!(preview.end.ball.pos, world.ball.pos);
+}
+
+#[test]
+fn tree_blocked_power_finds_the_short_side_of_a_trunk() {
+    let mut w = World::new(tree_practice(serde_json::json!([[5.0, 3.5, "oak"]])).unwrap(), clubs(), 1);
+    w.ball.pos = w.hole.on_ground(2.0, 3.5);
+    let mut swing = Swing { club: "putter".into(), aim_deg: 0.0, power: 1.0, accuracy: 0.0, spin: Spin::NONE };
+    assert_eq!(w.simulate(&swing).tree_contact(), Some(trees::TreeHit::Trunk));
+    swing.power = w.power_for("putter", 0.0, 2.6, Spin::NONE);
+    assert!(swing.power < 1.0);
+    assert!((w.reach(&swing) - 2.6).abs() < 0.02);
+    assert_eq!(w.simulate(&swing).tree_contact(), None);
+}

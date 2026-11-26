@@ -378,6 +378,24 @@ pub fn generate_file(seed: u64, params: Params) -> Result<HoleFile, Vec<Diagnost
     };
     let prefix = prefixes[(rng.next_u64() & 7) as usize];
     let wind = [rng.range(-0.65, 0.65), rng.range(-0.65, 0.65)];
+    // Guard the inside shoulder of the route. Keep a lane through the
+    // fairway and leave the tee, green and forced carry clear.
+    let mut trees = Vec::new();
+    for (t, side, species) in [(0.43, mirror, "oak"), (0.69, -mirror, "pine")]
+        .into_iter().take(if long { 2 } else { 1 })
+    {
+        let row = mix(tee_y, cup_y, t).round() as usize;
+        let shoulder = route_x(t) + side * width(t) * 0.82;
+        let tile = |col: usize| surface[row].as_bytes()[col];
+        let col = (1..w - 1).filter(|&col| {
+            matches!(tile(col), b'F' | b'R' | b'H')
+                && (col as f32 - route_x(t)).abs() >= 1.1
+                && (col as f32 - shoulder).abs() <= 2.1
+        }).min_by(|&a, &b| (a as f32 - shoulder).abs().total_cmp(&(b as f32 - shoulder).abs()));
+        if let Some(col) = col {
+            trees.push((col as f32 + 0.5, row as f32 + 0.5, species.into()));
+        }
+    }
     Ok(HoleFile {
         name: format!("{prefix} {suffix}"),
         par: params.par,
@@ -386,6 +404,7 @@ pub fn generate_file(seed: u64, params: Params) -> Result<HoleFile, Vec<Diagnost
         surface,
         height,
         wind: Some(wind),
+        trees,
     })
 }
 

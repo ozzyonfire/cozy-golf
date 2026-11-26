@@ -36,7 +36,8 @@ impl Target {
 /// that still reaches at full power, or the farthest contact or finish
 /// after rollout. Use the putting clubs on the green.
 pub fn auto_club(world: &World, target: Target, spin: Spin) -> Option<usize> {
-    let putting = world.surface() == Surface::Green;
+    let surface = world.surface();
+    let putting = surface == Surface::Green || (surface == Surface::Fringe && target.distance <= 3.5);
     let has_matching_club = world
         .clubs
         .iter()
@@ -55,7 +56,12 @@ pub fn auto_club(world: &World, target: Target, spin: Spin) -> Option<usize> {
             accuracy: 0.0,
             spin,
         };
-        let reach = world.reach(&swing);
+        let contact = world.probe_contact(&swing);
+        let mut reach = contact.map_or(0.0, |(p, _)| p.dist_xy(world.ball.pos));
+        if contact.is_some_and(|(_, tree)| tree.is_some()) {
+            swing.power = world.power_for(&club.id, target.aim_deg, target.distance, spin);
+            reach = world.reach(&swing);
+        }
         if reach >= target.distance {
             if comfortable.is_none_or(|(_, loft, range)| {
                 club.launch_deg > loft || (club.launch_deg == loft && reach < range)
