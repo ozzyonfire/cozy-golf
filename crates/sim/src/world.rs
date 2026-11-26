@@ -6,6 +6,7 @@ use crate::lie::{Stance, StanceSlope};
 use crate::math::{self, V3};
 use crate::meter::Meter;
 use crate::rng::{Rng, hash_str};
+use crate::trees::TreeHit;
 use serde::{Deserialize, Serialize};
 
 pub const TICK_HZ: u32 = 60;
@@ -100,6 +101,7 @@ pub enum Event {
     Rejected { reason: String },
     Relic { rule: Relic, at: V3 },
     Bounce { surface: Surface, at: V3 },
+    Tree { at: V3, kind: TreeHit },
     Penalty { surface: Surface, at: V3, strokes: u32 },
     Rest { at: V3, surface: Surface },
     Holed { strokes: u32, par: u32 },
@@ -127,6 +129,7 @@ pub struct World {
     mulligan_used: bool,
     soft_bounce_used: bool,
     roll_scale: f32,
+    tree_rng: Rng,
 }
 
 /// Machine-readable view of the state, for the driver / tests / agents.
@@ -157,17 +160,21 @@ pub struct ShotSim {
 }
 
 impl ShotSim {
-    /// Where the shot first meets the ground: touchdown for lofted shots, the
-    /// stopping point for putts, the splash point for hazards, the cup if holed.
+    /// First ground or obstacle contact, or the stopping point for a putt.
     pub fn contact(&self) -> Option<V3> {
-        first_contact(&self.events, self.end.hole.cup)
+        first_contact(&self.events, self.end.hole.cup).map(|(p, _)| p)
+    }
+
+    pub fn tree_contact(&self) -> Option<TreeHit> {
+        first_contact(&self.events, self.end.hole.cup).and_then(|(_, tree)| tree)
     }
 }
 
-fn first_contact(events: &[Event], cup: V3) -> Option<V3> {
+fn first_contact(events: &[Event], cup: V3) -> Option<(V3, Option<TreeHit>)> {
     events.iter().find_map(|e| match e {
-        Event::Bounce { at, .. } | Event::Penalty { at, .. } | Event::Rest { at, .. } | Event::Relic { at, .. } => Some(*at),
-        Event::Holed { .. } => Some(cup),
+        Event::Bounce { at, .. } | Event::Penalty { at, .. } | Event::Rest { at, .. } | Event::Relic { at, .. } => Some((*at, None)),
+        Event::Tree { at, kind: kind @ (TreeHit::Trunk | TreeHit::Canopy) } => Some((*at, Some(*kind))),
+        Event::Holed { .. } => Some((cup, None)),
         _ => None,
     })
 }
@@ -201,6 +208,7 @@ impl World {
             mulligan_used: false,
             soft_bounce_used: false,
             roll_scale: 1.0,
+            tree_rng: Rng::new(seed ^ 0x7472_6565),
         }
     }
 
@@ -310,6 +318,10 @@ impl World {
     /// Probe the same first contact as a full preview, without storing a path
     /// or simulating the rest of a lofted shot.
     pub(crate) fn contact(&self, swing: &Swing) -> Option<V3> {
+        self.probe_contact(swing).map(|(p, _)| p)
+    }
+
+    pub(crate) fn probe_contact(&self, swing: &Swing) -> Option<(V3, Option<TreeHit>)> {
         let mut probe = self.clone();
         probe.step(Some(swing));
         while probe.phase == Phase::Moving {
@@ -321,29 +333,63 @@ impl World {
         None
     }
 
-    /// How far (from the ball, horizontally) a shot first reaches the ground:
-    /// the landing point for lofted clubs, the resting point for putts.
+    /// Horizontal distance to first contact. Clean lofted shots use touchdown
+    /// and clean putts use the stopping point.
     pub fn reach(&self, swing: &Swing) -> f32 {
         self.contact(swing).map_or(0.0, |p| p.dist_xy(self.ball.pos))
     }
 
-    /// The power (0..1) whose pure strike reaches `dist`, by bisection on
-    /// `reach`. Clamps to full power when `dist` is out of range.
+    /// Solve for first-contact range. Tree impacts can make reach nonmonotonic,
+    /// so sample additional power intervals when a probe finds a blocker.
     pub fn power_for(&self, club: &str, aim_deg: f32, dist: f32, spin: Spin) -> f32 {
         let mut swing = Swing { club: club.into(), aim_deg, power: 0.0, accuracy: 0.0, spin };
+        let mut best = (f32::INFINITY, false, 1.0_f32);
         let mut at = |power: f32| {
             swing.power = power;
-            self.reach(&swing)
+            let (range, tree) = self.probe_contact(&swing).map_or((0.0, None), |(p, tree)| {
+                (p.dist_xy(self.ball.pos), tree)
+            });
+            let hit = tree.is_some();
+            let candidate = ((range - dist).abs(), hit, power);
+            if candidate < best {
+                best = candidate;
+            }
+            (range, hit)
         };
-        if at(1.0) <= dist {
-            return 1.0;
+        let (full, mut blocked) = at(1.0);
+        if full > dist && !blocked {
+            let (mut lo, mut hi) = (0.0_f32, 1.0_f32);
+            for _ in 0..16 {
+                let mid = (lo + hi) * 0.5;
+                let (range, hit) = at(mid);
+                if hit {
+                    blocked = true;
+                    break;
+                }
+                if range < dist { lo = mid } else { hi = mid }
+            }
+            if !blocked {
+                return (lo + hi) * 0.5;
+            }
         }
-        let (mut lo, mut hi) = (0.0f32, 1.0f32);
-        for _ in 0..16 {
-            let mid = (lo + hi) / 2.0;
-            if at(mid) < dist { lo = mid } else { hi = mid }
+        if blocked {
+            let (mut lo, mut low_range) = (0.0, 0.0);
+            for i in 1..=12 {
+                let hi = i as f32 / 12.0;
+                let (high_range, _) = at(hi);
+                // Refine crossings in both directions. At a discontinuity the
+                // closest of the tested powers wins, rather than the midpoint.
+                if (low_range < dist) != (high_range < dist) {
+                    let (mut a, mut b) = (lo, hi);
+                    for _ in 0..12 {
+                        let mid = (a + b) * 0.5;
+                        if (at(mid).0 < dist) == (low_range < dist) { a = mid } else { b = mid }
+                    }
+                }
+                (lo, low_range) = (hi, high_range);
+            }
         }
-        (lo + hi) / 2.0
+        best.2
     }
 
     fn launch(&mut self, s: &Swing, ev: &mut Vec<Event>) {
@@ -367,7 +413,7 @@ impl World {
         let slope = lie.slope_effect;
         self.roll_scale = tuning.roll * slope.roll_friction_scale;
         let loft = lie.launch_angle(club.launch_deg);
-        let speed = lie.launch_speed(club.speed) * s.power.clamp(0.0, 1.0)
+        let mut speed = lie.launch_speed(club.speed) * s.power.clamp(0.0, 1.0)
             * (1.0 - MISS_SPEED_LOSS * miss.abs());
         // Positive angles turn clockwise on screen (+x toward +y), i.e. right of the line.
         let aim_error = if is_putter { MISS_AIM_DEG * 0.5 } else { MISS_AIM_DEG };
@@ -387,12 +433,30 @@ impl World {
         }
         let horiz = speed * math::cos(th);
         self.ball.vel = V3::new(math::cos(a) * horiz, math::sin(a) * horiz, speed * math::sin(th));
+        // Lofted swings can catch the branches directly overhead. Low-loft
+        // swings keep their normal launch and can escape underneath the crown.
+        let branches = if club.launch_deg >= 23.0 { self.hole.trees.ceiling(self.ball.pos) } else { None };
+        let mut clipped = None;
+        if let Some(clearance) = branches {
+            let max_up = math::sqrt(2.0 * self.flight_gravity * (clearance - 0.03).max(0.0));
+            if self.ball.vel.z > max_up {
+                self.ball.vel.x *= 0.62;
+                self.ball.vel.y *= 0.62;
+                self.ball.vel.z = max_up;
+                speed = self.ball.vel.len();
+                clipped = Some(self.ball.pos + V3::new(0.0, 0.0, clearance));
+            }
+        }
         self.ball.airborne = self.ball.vel.z > 0.0;
         self.last_rest = self.ball.pos;
         self.strokes += 1;
         self.shot_ticks = 0;
+        self.tree_rng = Rng::new(self.seed ^ (self.strokes as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
         self.phase = Phase::Moving;
         ev.push(Event::Swing { club: club.id, speed });
+        if let Some(at) = clipped {
+            ev.push(Event::Tree { at, kind: TreeHit::Branches });
+        }
     }
 
     fn fly(&mut self, ev: &mut Vec<Event>) {
@@ -409,6 +473,9 @@ impl World {
         v.y += (self.wind.y * WIND_ACCEL - v.y * AIR_DRAG) * DT;
         let mut p = self.ball.pos + v * DT;
         let ground = self.hole.ground(p.x, p.y);
+        if self.collide_tree(p, v, ev) {
+            return;
+        }
         if p.z > ground {
             self.ball.pos = p;
             self.ball.vel = v;
@@ -496,9 +563,12 @@ impl World {
             vy *= k;
         }
         let np = self.hole.on_ground(p.x + vx * DT, p.y + vy * DT);
-        self.ball.pos = np;
-        self.ball.vel = V3::new(vx, vy, 0.0);
-
+        let vel = V3::new(vx, vy, 0.0);
+        if !self.collide_tree(np, vel, ev) {
+            self.ball.pos = np;
+            self.ball.vel = vel;
+        }
+        let np = self.ball.pos;
         let surface = self.hole.surface_at(np.x, np.y);
         if surface.params().hazard {
             return self.penalty(surface, np, ev);
@@ -512,6 +582,44 @@ impl World {
         if speed < REST_SPEED && slope_pull < self.friction(surface) {
             self.rest(ev);
         }
+    }
+
+    fn collide_tree(&mut self, to: V3, velocity: V3, ev: &mut Vec<Event>) -> bool {
+        let from = self.ball.pos;
+        let Some((t, kind, tree)) = self.hole.trees.hit(from, to) else { return false };
+        let at = from + (to - from) * t;
+        let ground = self.hole.ground(at.x, at.y);
+        if at.z < ground - 0.04 {
+            return false;
+        }
+        self.ball.pos = at.with_z(at.z.max(ground));
+        if kind == TreeHit::Trunk {
+            let n = if at.z >= tree.top() - 0.002 && velocity.z < 0.0 {
+                V3::new(0.0, 0.0, 1.0)
+            } else {
+                (at - tree.base).with_z(0.0).normalized()
+            };
+            let into = velocity.dot(n).min(0.0);
+            self.ball.pos += n * 0.002;
+            self.ball.vel = (velocity - n * (1.9 * into)) * 0.24;
+        } else {
+            let turn = self.tree_rng.range(-0.60, 0.60);
+            let (c, s) = (math::cos(turn), math::sin(turn));
+            self.ball.vel = V3::new(
+                (velocity.x * c - velocity.y * s) * 0.51,
+                (velocity.x * s + velocity.y * c) * 0.51,
+                velocity.z.min(-0.75) * 0.55,
+            );
+            // Consume the entry so the next tick starts on the inside.
+            self.ball.pos += (to - from).normalized() * 0.001;
+        }
+        ev.push(Event::Tree { at, kind });
+        if !self.ball.airborne {
+            let p = self.ball.pos;
+            self.ball.pos = self.hole.on_ground(p.x, p.y);
+            self.ball.vel.z = 0.0;
+        }
+        true
     }
 
     fn friction(&self, surface: Surface) -> f32 {
@@ -586,6 +694,68 @@ mod tests {
 
     fn shot(club: &str, power: f32) -> Swing {
         Swing { club: club.into(), aim_deg: 0.0, power, accuracy: 0.0, spin: Spin::NONE }
+    }
+
+    fn tree_world() -> World {
+        let mut w = fixture("FTFFFFFFFFG", [0.0, 0.0], vec![]);
+        let src = r#"{
+            "name": "Tree test", "par": 3, "tee": [1, 1], "cup": [10, 1],
+            "surface": ["FFFFFFFFFFF", "FTFFFFFFFFG", "FFFFFFFFFFF"],
+            "height": ["00000000000", "00000000000", "00000000000"],
+            "trees": [[5.0, 1.5, "oak"]]
+        }"#;
+        w.hole = Hole::parse("tree.json", src).unwrap();
+        w
+    }
+
+    #[test]
+    fn swept_trunk_reflects_and_absorbs_speed() {
+        let mut w = tree_world();
+        w.ball.pos = V3::new(4.80, 1.5, 0.1);
+        w.ball.vel = V3::new(24.0, 0.0, 0.0);
+        w.ball.airborne = true;
+        let mut events = Vec::new();
+        w.fly(&mut events);
+        assert!(matches!(events.as_slice(), [Event::Tree { kind: TreeHit::Trunk, .. }]));
+        assert!(w.ball.vel.x < 0.0 && w.ball.vel.len() < 6.0);
+        assert!(w.ball.pos.x < 5.0);
+    }
+
+    #[test]
+    fn canopy_slows_and_drops_the_ball_but_has_vertical_clearance() {
+        for (z, hit) in [(0.3, false), (1.3, true), (2.3, false)] {
+            let mut w = tree_world();
+            w.ball.pos = V3::new(4.50, 1.75, z);
+            w.ball.vel = V3::new(24.0, 0.0, 1.0);
+            w.ball.airborne = true;
+            let mut events = Vec::new();
+            w.fly(&mut events);
+            if hit {
+                assert!(matches!(events.as_slice(), [Event::Tree { kind: TreeHit::Canopy, .. }]));
+                assert!(w.ball.vel.len() < 13.0 && w.ball.vel.z < 0.0);
+                assert_ne!(w.ball.vel.y, 0.0);
+                events.clear();
+                w.fly(&mut events);
+                assert!(events.is_empty(), "an uninterrupted passage only hits once");
+            } else {
+                assert!(events.is_empty());
+                assert!(w.ball.vel.len() > 23.0 && w.ball.vel.z > 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn branches_restrict_high_loft_but_allow_a_low_escape() {
+        let w = tree_world();
+        for (club, clips) in [("wedge", true), ("driver", false)] {
+            let mut w = w.clone();
+            w.ball.pos = V3::new(5.0, 1.78, 0.0);
+            let events = w.step(Some(&shot(club, 1.0)));
+            assert_eq!(events.iter().any(|e| matches!(e, Event::Tree { kind: TreeHit::Branches, .. })), clips);
+            if clips {
+                assert!(w.ball.vel.z * w.ball.vel.z < 2.0 * GRAVITY * 0.63);
+            }
+        }
     }
 
     #[test]

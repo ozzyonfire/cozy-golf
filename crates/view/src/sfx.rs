@@ -13,6 +13,7 @@ pub enum Cue {
     Splash,
     SandThud,
     Brush,
+    TreeKnock,
     CupRattle,
     /// Strokes relative to par.
     Holed {
@@ -57,6 +58,8 @@ pub fn cues<'a>(events: &'a [Event], ui: &'a [UiTransition]) -> impl Iterator<It
             surface: Surface::Sand,
             ..
         } => [Some(Cue::SandThud), None],
+        Event::Tree { kind: golf_sim::trees::TreeHit::Trunk, .. } => [Some(Cue::TreeKnock), None],
+        Event::Tree { .. } => [Some(Cue::Brush), None],
         Event::Bounce { surface, .. } => [Some(Cue::Bounce { surface }), None],
         Event::Penalty {
             surface: Surface::Water,

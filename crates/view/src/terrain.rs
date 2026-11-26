@@ -15,8 +15,7 @@ use golf_sim::{Hole, Surface, V3};
 const SKIRT_BOTTOM: f32 = -0.6;
 /// ~1 screen pixel in world units, for border detection.
 const EDGE: f32 = 0.085;
-const WIDE_EDGE: f32 = EDGE * 2.5;
-const _: () = assert!(SURFACE_WARP + WIDE_EDGE < 0.5);
+const _: () = assert!(SURFACE_WARP + EDGE * 1.5 < 0.5);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -35,6 +34,7 @@ pub struct Decor {
     pub pos: V3,
     pub sprite: String,
     pub flip: bool,
+    pub tree_top: Option<f32>,
 }
 
 pub struct Layer {
@@ -54,15 +54,15 @@ struct WaterSample {
     depth: f32,
 }
 
-fn surface_bit(surface: Surface) -> u8 {
-    1 << surface as u8
+fn surface_bit(surface: Surface) -> u16 {
+    1 << surface as u16
 }
 
 /// Materials that can contribute to this tile or any of its border probes.
 /// The half-tile interpolation reach, warp and probe offset together reach
 /// less than one tile past the rasterized tile. Outside the map is forest.
 struct TileSurfaces {
-    mask: u8,
+    mask: u16,
     centre: Surface,
     x: f32,
     y: f32,
@@ -81,8 +81,11 @@ impl TileSurfaces {
             }
         }
         let centre = hole.surface(i, j);
+        let derived = (mask & surface_bit(Surface::Green) != 0
+            && mask & (surface_bit(Surface::Fairway) | surface_bit(Surface::Rough) | surface_bit(Surface::ThickRough)) != 0)
+            || (mask & surface_bit(Surface::Fairway) != 0 && mask & surface_bit(Surface::Rough) != 0);
         let mut tile = Self { mask, centre, x: i as f32, y: j as f32, stable: 0 };
-        if mask == surface_bit(centre) {
+        if derived || mask == surface_bit(centre) {
             return tile;
         }
 
@@ -131,7 +134,7 @@ impl TileSurfaces {
     }
 
     #[inline]
-    fn near(&self, hole: &Hole, p: V3, targets: u8, radius: f32) -> bool {
+    fn near(&self, hole: &Hole, p: V3, targets: u16, radius: f32) -> bool {
         self.mask & targets != 0 && [
             (p.x + radius, p.y),
             (p.x - radius, p.y),
@@ -327,6 +330,9 @@ impl Layer {
     }
 
     fn place_decor(&mut self, hole: &Hole) {
+        self.decor.extend(hole.trees().iter().map(|tree| Decor {
+            pos: tree.base, sprite: tree.sprite.into(), flip: tree.flip, tree_top: Some(tree.top()),
+        }));
         let mut rng = Rng::new(hole.fingerprint());
         let (w, h) = (hole.w, hole.h);
         let tile = |i: i64, j: i64| {
@@ -340,34 +346,15 @@ impl Layer {
                 let mut put = |rng: &mut Rng, name: String, spread: f32| {
                     let p = V3::new(centre.x + rng.range(-spread, spread), centre.y + rng.range(-spread, spread), 0.0);
                     let flip = rng.next_f32() < 0.5;
-                    self.decor.push(Decor { pos: hole.on_ground(p.x, p.y), sprite: name, flip });
+                    self.decor.push(Decor { pos: hole.on_ground(p.x, p.y), sprite: name, flip, tree_top: None });
                 };
                 let neighbours = [(0, 1), (0, -1), (1, 0), (-1, 0)].map(|(di, dj)| tile(i as i64 + di, j as i64 + dj));
                 match hole.surface(i, j) {
                     Surface::OutOfBounds if front_edge => {
                         let r = rng.next_f32();
                         let k = rng.next_f32();
-                        if r < 0.3 {
-                            put(&mut rng, format!("bush_{}", (k * 3.0) as usize), 0.25);
-                        } else if r < 0.5 {
+                        if r < 0.2 {
                             put(&mut rng, format!("tuft_{}", (k * 2.0) as usize), 0.3);
-                        }
-                    }
-                    Surface::OutOfBounds => {
-                        let n = if rng.next_f32() < 0.3 { 2 } else { 1 };
-                        for _ in 0..n {
-                            if rng.next_f32() < 0.85 {
-                                let r = rng.next_f32();
-                                let k = rng.next_f32();
-                                let name = if r < 0.6 {
-                                    format!("oak_{}", (k * 3.0) as usize)
-                                } else if r < 0.93 {
-                                    format!("pine_{}", (k * 2.0) as usize)
-                                } else {
-                                    "blossom_0".into()
-                                };
-                                put(&mut rng, name, 0.3);
-                            }
                         }
                     }
                     Surface::Rough if !near_play => {
@@ -382,7 +369,7 @@ impl Layer {
                                 put(&mut rng, c.into(), 0.4);
                             }
                         } else if r < 0.14 {
-                            put(&mut rng, format!("bush_{}", (k * 3.0) as usize), 0.2);
+                            put(&mut rng, format!("tuft_{}", (k * 2.0) as usize), 0.2);
                         } else if r < 0.17 {
                             put(&mut rng, format!("rock_{}", (k * 2.0) as usize), 0.25);
                         } else if r < 0.42 {
@@ -401,7 +388,7 @@ impl Layer {
         // Tee markers.
         for dx in [-0.6f32, 0.6] {
             let p = hole.tee + V3::new(dx, -0.35, 0.0);
-            self.decor.push(Decor { pos: hole.on_ground(p.x, p.y), sprite: "tee_marker".into(), flip: false });
+            self.decor.push(Decor { pos: hole.on_ground(p.x, p.y), sprite: "tee_marker".into(), flip: false, tree_top: None });
         }
     }
 
@@ -523,6 +510,8 @@ fn top_pixel(hole: &Hole, surfaces: &TileSurfaces, light: &TileLight, sun: V3, p
     let (r, mut idx): (&[Rgba], f32) = match s {
         Surface::Fairway => (&GRASS, 3.0 + if stripe.rem_euclid(2) == 0 { 0.5 } else { 0.0 }),
         Surface::Tee => (&GRASS, 4.0 + if checker.rem_euclid(2) == 0 { 0.5 } else { 0.0 }),
+        Surface::Fringe => (&PUTTING, 0.95 + if stripe % 2 == 0 { 0.20 } else { 0.0 }),
+        Surface::SecondCut => (&GRASS, 2.55 + if stripe % 2 == 0 { 0.25 } else { 0.0 }),
         Surface::Rough => (&GRASS, 2.0 + patch().clamp(-0.6, 0.9)),
         Surface::ThickRough => (&GRASS, 1.0 + patch().clamp(-0.5, 0.5)),
         Surface::Green => (&PUTTING, 2.0 + if checker.rem_euclid(2) == 0 { 0.5 } else { 0.0 }),
@@ -533,6 +522,7 @@ fn top_pixel(hole: &Hole, surfaces: &TileSurfaces, light: &TileLight, sun: V3, p
     idx += lit;
     idx += match s {
         Surface::ThickRough => grass_blades(p),
+        Surface::SecondCut if hsh < 0.05 => 0.7,
         Surface::Rough if hsh < 0.10 => 1.0,
         Surface::Rough if hsh > 0.91 => -1.0,
         Surface::Sand if hsh < 0.07 => -1.0,
@@ -548,14 +538,6 @@ fn top_pixel(hole: &Hole, surfaces: &TileSurfaces, light: &TileLight, sun: V3, p
         Surface::Sand if near(!bit(s), EDGE) => {
             idx -= 1.3;
             r
-        }
-        Surface::Green if near(bit(Surface::Fairway) | bit(Surface::Rough) | bit(Surface::ThickRough), EDGE) => {
-            idx -= 0.7;
-            r
-        }
-        Surface::Fairway | Surface::Rough | Surface::Tee if near(bit(Surface::Green), WIDE_EDGE) => {
-            idx = 1.3 + lit;
-            &PUTTING
         }
         Surface::Rough if near(bit(Surface::Fairway) | bit(Surface::Tee) | bit(Surface::Sand), EDGE) => {
             idx -= 1.0;
@@ -634,11 +616,11 @@ mod tests {
     fn authored_terrain_pixels_match_reference() {
         // Reference hashes for the authored layouts below.
         for (source, expected) in [
-            (include_str!("../../../content/holes/01_willow_bend.json"), 0xd429_c19c_1b3e_fe29),
-            (include_str!("../../../content/holes/02_meadow.json"), 0x0cd8_9d54_479e_d163),
-            (include_str!("../../../content/holes/03_lily_pond.json"), 0xe8f1_f0fd_64e3_2d6d),
-            (include_str!("../../../content/holes/04_fern_creek.json"), 0x3608_e9d2_8c92_c15a),
-            (include_str!("../../../content/holes/05_foxglove_ridge.json"), 0x6b3b_3fa9_0cc9_d0a1),
+            (include_str!("../../../content/holes/01_willow_bend.json"), 0xd8ff_3a80_6d8b_dd14),
+            (include_str!("../../../content/holes/02_meadow.json"), 0x1260_c0e5_5401_a74a),
+            (include_str!("../../../content/holes/03_lily_pond.json"), 0x7fb7_dd5c_6820_1c4c),
+            (include_str!("../../../content/holes/04_fern_creek.json"), 0xa9f2_72d6_dd08_e8e8),
+            (include_str!("../../../content/holes/05_foxglove_ridge.json"), 0xe411_f2d5_63a1_f291),
         ] {
             let hole = Hole::parse("reference", source).unwrap();
             let layer = Layer::build_with_workers(&hole, 1);

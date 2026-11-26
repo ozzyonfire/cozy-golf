@@ -375,6 +375,7 @@ fn set_preview(world: &World, ui: &mut Ui, swing: Swing, automatic: bool) {
     let pure = Swing { accuracy: 0.0, ..swing };
     let sim = world.simulate(&pure);
     ui.landing = sim.contact();
+    ui.tree_contact = sim.tree_contact();
     ui.dispersion = ui.landing.and_then(|at| dispersion(world, &pure, at));
     ui.preview = sim.path;
 }
@@ -525,6 +526,7 @@ fn record_cues(timeline: &mut Option<Vec<serde_json::Value>>, tick: u64, events:
             Cue::Bounce { surface } => json!({ "tick": tick, "cue": "bounce", "surface": surface }),
             Cue::Splash => json!({ "tick": tick, "cue": "splash" }),
             Cue::SandThud => json!({ "tick": tick, "cue": "sand_thud" }),
+            Cue::TreeKnock => json!({ "tick": tick, "cue": "tree_knock" }),
             Cue::Brush => json!({ "tick": tick, "cue": "brush" }),
             Cue::CupRattle => json!({ "tick": tick, "cue": "cup_rattle" }),
             Cue::Holed { score } => json!({ "tick": tick, "cue": "holed", "score": score }),

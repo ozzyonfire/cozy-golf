@@ -332,13 +332,15 @@ fn lie_badge(c: &mut Canvas, lay: Layout, surface: Surface, slope_rows: [Option<
         Surface::Tee => ("TEE", GRASS[4]),
         Surface::Fairway => ("FAIRWAY", GRASS[3]),
         Surface::Rough => ("ROUGH", GRASS[2]),
+        Surface::Fringe => ("FRINGE", PUTTING[1]),
+        Surface::SecondCut => ("SECOND CUT", GRASS[3]),
         Surface::ThickRough => ("THICK ROUGH", GRASS[1]),
         Surface::Green => ("GREEN", PUTTING[3]),
         Surface::Sand => ("BUNKER", SAND[3]),
         Surface::Water => ("WATER", WATER[2]),
         Surface::OutOfBounds => ("OUT OF BOUNDS", FOREST[2]),
     };
-    let label = if matches!(surface, Surface::Rough | Surface::ThickRough) {
+    let label = if matches!(surface, Surface::SecondCut | Surface::Rough | Surface::ThickRough) {
         let penalty = ((1.0 - surface.lie(0.0).distance) * 100.0).round() as u32;
         Cow::Owned(format!("{name} -{penalty}%"))
     } else {

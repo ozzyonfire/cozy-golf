@@ -14,6 +14,7 @@ pub mod noise;
 pub mod rng;
 pub mod round;
 pub mod run;
+pub mod trees;
 pub mod world;
 
 pub use content::{Club, Diagnostic, Hole, Surface, parse_clubs};

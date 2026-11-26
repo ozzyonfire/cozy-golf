@@ -117,6 +117,13 @@ const CLEAN: Lie = Lie {
 impl Surface {
     pub fn lie(self, loft: f32) -> Lie {
         match self {
+            Self::Fringe if loft > 0.0 => Lie { distance: 0.85, min_loft: 32.0, spin_grip: 0.9, ..CLEAN },
+            Self::SecondCut => Lie {
+                distance: 0.95,
+                spin_grip: 0.85,
+                window: Window { sweet: 0.032, zone: 0.15 },
+                ..CLEAN
+            },
             Self::Rough => Lie {
                 distance: 0.85,
                 spin_grip: 0.60,

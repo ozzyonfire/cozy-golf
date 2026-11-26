@@ -105,10 +105,11 @@ mod disk {
 struct Preview {
     /// Everything the preview depends on. Includes the hole and wind, so a
     /// new hole with the ball on the same spot can't reuse a stale preview.
-    key: (String, Target, V3, u64, V3, Stance, Spin),
+    key: (String, Target, V3, u64, V3, Stance, Spin, u64, u32),
     power: f32,
     path: Vec<PathPoint>,
     landing: Option<V3>,
+    tree_contact: Option<golf_sim::trees::TreeHit>,
     dispersion: Option<Dispersion>,
 }
 
@@ -752,7 +753,7 @@ impl Game {
                     _ => {}
                 }
             }
-            Event::Bounce { .. } => {}
+            Event::Tree { .. } | Event::Bounce { .. } => {}
         }
     }
 
@@ -764,7 +765,7 @@ impl Game {
         let w = self.world();
         let club = self.club();
         let stance = w.stance(club.launch_deg, self.target.aim_deg);
-        let key = (club.id.clone(), self.target, w.ball.pos, w.hole.fingerprint(), w.wind, stance, self.spin);
+        let key = (club.id.clone(), self.target, w.ball.pos, w.hole.fingerprint(), w.wind, stance, self.spin, w.seed, w.strokes);
         if self.preview.as_ref().is_some_and(|p| p.key == key) {
             return;
         }
@@ -773,7 +774,8 @@ impl Game {
         let sim = w.simulate(&swing);
         let landing = sim.contact();
         let dispersion = landing.and_then(|p| dispersion(w, &swing, p));
-        self.preview = Some(Preview { key, power, landing, path: sim.path, dispersion });
+        let tree_contact = sim.tree_contact();
+        self.preview = Some(Preview { key, power, landing, tree_contact, path: sim.path, dispersion });
     }
 
     fn ui(&self) -> Ui {
@@ -792,6 +794,7 @@ impl Game {
             meter: self.meter,
             preview: p.map(|p| p.path.clone()).unwrap_or_default(),
             landing: p.and_then(|p| p.landing),
+            tree_contact: p.and_then(|p| p.tree_contact),
             dispersion: p.and_then(|p| p.dispersion.clone()),
             toast: self.toast.as_ref().map(|(m, _)| m.clone()),
         }

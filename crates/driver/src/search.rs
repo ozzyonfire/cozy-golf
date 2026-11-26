@@ -14,7 +14,7 @@ pub struct Candidate {
 
 pub fn search(world: &World, clubs: &[String]) -> Vec<Candidate> {
     let base = world.aim_to_cup_deg();
-    let on_green = world.hole.surface_at(world.ball.pos.x, world.ball.pos.y) == Surface::Green;
+    let on_green = matches!(world.surface(), Surface::Green | Surface::Fringe);
     let mut out = Vec::new();
     for club in clubs {
         let putting = on_green && world.club(club).is_some_and(|c| c.launch_deg == 0.0);

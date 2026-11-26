@@ -163,6 +163,7 @@ pub fn evaluate_casual(world: &World) -> Distribution {
 pub struct Bot {
     skill: Skill,
     timing: Rng,
+    last_plan: Option<(V3, Swing)>,
 }
 
 impl Bot {
@@ -170,6 +171,7 @@ impl Bot {
         Self {
             skill,
             timing: Rng::new(seed ^ 0xC02E_601F),
+            last_plan: None,
         }
     }
 
@@ -181,7 +183,12 @@ impl Bot {
                 .next()
                 .map(|best| best.swing)
         } else {
-            let swing = plan(world)?;
+            let position = world.ball.pos;
+            let retry = self.last_plan.as_ref()
+                .filter(|(origin, _)| *origin == position)
+                .map(|(_, swing)| swing);
+            let swing = plan(world, retry)?;
+            self.last_plan = Some((position, swing.clone()));
             let meter = world.swing_meter(world.club(&swing.club)?, swing.aim_deg);
             Some(strike(swing, meter, self.skill, &mut self.timing))
         }
@@ -232,13 +239,25 @@ fn strike(mut swing: Swing, mut meter: Meter, skill: Skill, rng: &mut Rng) -> Sw
     swing
 }
 
-fn plan(world: &World) -> Option<Swing> {
+fn plan(world: &World, retry: Option<&Swing>) -> Option<Swing> {
     let position = world.ball.pos;
     let base = world.aim_to_cup_deg();
     let distance = position.dist_xy(world.hole.cup);
     let surface = world.surface();
     let on_green = surface == Surface::Green;
     let mut best: Option<(f32, Swing)> = None;
+    // A penalty or a shot that went nowhere leaves the bot at the same lie.
+    // Favor a different line before committing another stroke to the old plan.
+    let retry_cost = |swing: &Swing| {
+        if retry.is_some_and(|last| last.club == swing.club
+            && (last.aim_deg - swing.aim_deg).abs() < 6.0
+            && (last.power - swing.power).abs() < 0.08)
+        {
+            4.0
+        } else {
+            0.0
+        }
+    };
 
     for putter in world.clubs.iter().filter(|club| club.launch_deg == 0.0) {
         if !on_green && distance > 3.5 && world.clubs.iter().any(|club| club.launch_deg > 0.0) {
@@ -255,10 +274,11 @@ fn plan(world: &World) -> Option<Swing> {
                 spin: golf_sim::Spin::NONE,
             };
             let preview = world.simulate(&swing);
-            if preview.end.phase == Phase::Holed {
+            let risk = retry_cost(&swing);
+            if preview.end.phase == Phase::Holed && risk == 0.0 {
                 return Some(swing);
             }
-            consider(&mut best, swing, &preview, 0.0);
+            consider(&mut best, swing, &preview, risk);
         }
     }
     // Stick with a putt that leaves a tap-in. A long or severely sloped lie
@@ -286,7 +306,7 @@ fn plan(world: &World) -> Option<Swing> {
                     accuracy: 0.0,
                     spin: golf_sim::Spin::NONE,
                 };
-                let risk = if on_green { 0.9 } else { offset.abs() * 0.012 };
+                let risk = retry_cost(&swing) + if on_green { 0.9 } else { offset.abs() * 0.012 };
                 let preview = world.simulate(&swing);
                 consider(&mut best, swing, &preview, risk);
             }
@@ -301,6 +321,8 @@ fn consider(best: &mut Option<(f32, Swing)>, swing: Swing, preview: &ShotSim, ri
     let lie = end.hole.surface_at(rest.x, rest.y);
     let lie_cost = match lie {
         Surface::Green => 0.0,
+        Surface::Fringe => 0.18,
+        Surface::SecondCut => 0.65,
         Surface::Tee | Surface::Fairway => 0.4,
         Surface::Rough => 1.0,
         Surface::ThickRough => 1.7,

@@ -3,6 +3,8 @@
 
 use crate::math::V3;
 use crate::noise;
+use crate::trees::{Species, Tree, Trees};
+use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -11,7 +13,7 @@ pub const MAX_DIAGNOSTICS: usize = 20;
 /// World units per height level in hole files ('0'..'9').
 pub const HEIGHT_STEP: f32 = 0.25;
 /// How far (in tiles) surface borders are pushed around by noise. Must stay
-/// small (< 0.29) so every tile centre keeps its authored surface.
+/// small (< 0.29) so every tile centre keeps its primary material.
 pub const SURFACE_WARP: f32 = 0.18;
 
 #[derive(Debug, Clone, Serialize)]
@@ -76,6 +78,8 @@ pub enum Surface {
     Water,
     OutOfBounds,
     ThickRough,
+    Fringe,
+    SecondCut,
 }
 
 pub struct SurfaceParams {
@@ -116,6 +120,8 @@ impl Surface {
         };
         match self {
             Surface::Tee | Surface::Fairway => p(0.30, 0.55, 2.2),
+            Surface::Fringe => p(0.23, 0.44, 1.75),
+            Surface::SecondCut => p(0.24, 0.47, 3.0),
             Surface::Rough => p(0.15, 0.35, 4.5),
             Surface::ThickRough => p(0.10, 0.25, 6.0),
             Surface::Green => p(0.22, 0.46, 1.25),
@@ -142,6 +148,9 @@ pub struct HoleFile {
     /// Fixed wind [x, y] in tiles/s². Omit to roll it from the seed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) wind: Option<[f32; 2]>,
+    /// Tree bases in continuous world coordinates, with the species name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) trees: Vec<(f32, f32, String)>,
 }
 
 /// A hole: a w×h tile grid. Tile (i, j) covers world x∈[i,i+1), y∈[j,j+1).
@@ -159,6 +168,8 @@ pub struct Hole {
     pub wind: Option<V3>,
     /// Surface height of ponds: the lowest land tile bordering water.
     pub water_level: f32,
+    pub(crate) trees: Arc<Trees>,
+    fingerprint: u64,
 }
 
 impl Hole {
@@ -260,6 +271,31 @@ impl HoleFile {
             d.push("wind", "wind stronger than 3.0 is not playable", None);
         }
 
+        let mut authored = Vec::with_capacity(f.trees.len());
+        for (i, (x, y, name)) in f.trees.iter().enumerate() {
+            let at = format!("trees[{i}]");
+            let Some(species) = Species::parse(name) else {
+                d.push(&at, format!("unknown tree species '{name}'"), Some("use oak, pine, blossom or bush"));
+                continue;
+            };
+            if !(0.0..w as f32).contains(x) || !(0.0..h as f32).contains(y) {
+                d.push(&at, "tree base is outside the grid", Some("use world coordinates within the hole, e.g. a tile centre ends in .5"));
+                continue;
+            }
+            if grid_ok && matches!(tiles[*y as usize * w + *x as usize], Surface::Water | Surface::Tee | Surface::Green | Surface::OutOfBounds) {
+                d.push(&at, "tree base needs playable land outside the tee and green", Some("place it on fairway, rough, thick rough or sand"));
+                continue;
+            }
+            let pos = V3::new(*x, *y, 0.0);
+            if [f.tee, f.cup].iter().any(|&[i, j]| pos.dist_xy(V3::new(i as f32 + 0.5, j as f32 + 0.5, 0.0)) < 0.55)
+                || authored.iter().any(|&(tx, ty, _)| pos.dist_xy(V3::new(tx, ty, 0.0)) < 0.15)
+            {
+                d.push(&at, "tree base is too close to another tree, the tee or the cup", Some("space out the tree bases"));
+                continue;
+            }
+            authored.push((*x, *y, species));
+        }
+
         let corners = if d.list.is_empty() { corner_heights(w, h, &levels) } else { Vec::new() };
         let water_level = if d.list.is_empty() { water_level(w, h, &tiles, &levels) } else { 0.0 };
         d.finish(|| {
@@ -274,9 +310,17 @@ impl HoleFile {
                 cup: V3::ZERO,
                 wind: f.wind.map(|[x, y]| V3::new(x, y, 0.0)),
                 water_level,
+                trees: Arc::default(),
+                fingerprint: 0,
             };
             hole.tee = hole.on_ground(f.tee[0] as f32 + 0.5, f.tee[1] as f32 + 0.5);
             hole.cup = hole.on_ground(f.cup[0] as f32 + 0.5, f.cup[1] as f32 + 0.5);
+            let seed = hole.geometry_fingerprint();
+            hole.trees = Arc::new(Trees::place(&hole, &authored, seed));
+            hole.fingerprint = authored.iter().fold(seed, |h, &(x, y, species)| {
+                [x.to_bits() as u64, y.to_bits() as u64, species as u64].into_iter()
+                    .fold(h, |h, n| (h ^ n).wrapping_mul(0x0000_0100_0000_01B3))
+            });
             hole
         })
     }
@@ -289,8 +333,8 @@ impl Hole {
 
     /// Surface under a world point. Borders are smoothed (bilinear blend of
     /// neighbouring tile centres) and lightly noise-warped, so courses read as
-    /// organic shapes rather than tile staircases. Each tile centre always keeps
-    /// its authored surface. Physics and rendering both use this.
+    /// organic shapes rather than tile staircases. Derive fringe and second cut
+    /// from the same blend. Physics and rendering both use this.
     pub fn surface_at(&self, x: f32, y: f32) -> Surface {
         let (w, h) = (self.w as f32, self.h as f32);
         if x < 0.0 || y < 0.0 || x >= w || y >= h {
@@ -308,18 +352,37 @@ impl Hole {
             (tile(i0, j0 + 1.0), (1.0 - fx) * fy),
             (tile(i0 + 1.0, j0 + 1.0), fx * fy),
         ];
+        let mut weights = [0.0; Surface::ThickRough as usize + 1];
+        for (surface, weight) in samples {
+            weights[surface as usize] += weight;
+        }
         let mut best = (samples[0].0, -1.0f32);
         for (s, _) in samples {
-            let weight: f32 = samples.iter().filter(|(t, _)| *t == s).map(|(_, w)| w).sum();
+            let weight = weights[s as usize];
             if weight > best.1 {
                 best = (s, weight);
             }
         }
-        best.0
+        // The losing material's blend weight forms a narrow, warped band
+        // outside its edge. Hazard surfaces and tee tiles keep their boundaries.
+        match best.0 {
+            Surface::Fairway | Surface::Rough | Surface::ThickRough
+                if weights[Surface::Green as usize] >= 0.20 => Surface::Fringe,
+            Surface::Rough if weights[Surface::Fairway as usize] >= 0.24 => Surface::SecondCut,
+            surface => surface,
+        }
     }
 
     /// Stable identity of the hole's geometry (for render caches and seeding decor).
     pub fn fingerprint(&self) -> u64 {
+        self.fingerprint
+    }
+
+    pub fn trees(&self) -> &[Tree] {
+        &self.trees.all
+    }
+
+    fn geometry_fingerprint(&self) -> u64 {
         let mut h = crate::rng::hash_str(&self.name) ^ ((self.w as u64) << 32 | self.h as u64);
         for (k, s) in self.tiles.iter().enumerate() {
             h = (h ^ (*s as u64 + k as u64 * 7)).wrapping_mul(0x0000_0100_0000_01B3);

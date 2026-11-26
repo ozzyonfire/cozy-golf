@@ -84,6 +84,19 @@ ponds are water tiles set lower than their banks (depth shading uses this).
 from the seed. Row 0 is the top of the screen, +x runs right, +y runs down.
 Holes are tall (portrait): tee near the bottom, cup near the top.
 
+Optional `trees: [[7.35, 11.6, "oak"], ...]` places trunks at continuous
+world coordinates. The centre of tile `[7, 11]` is `[7.5, 11.5]`.
+Species are `oak`, `pine`, `blossom` and `bush`. Place them on playable
+land outside the tee and green. The sim also fills `#` tiles with woods
+from the terrain fingerprint. Generated holes place trees along the playing
+route's shoulders.
+
+The sim derives fringe along green edges that meet grass and second cut on the
+rough side of fairway edges. Both follow the smoothed surface boundary and
+use the original surface characters. Fringe rolls slower than green and offers
+an automatic putter within 35 yards, or a lofted chip from farther away.
+Second cut takes 5% off nominal distance and tightens the strike window slightly.
+
 ## Screen, camera, input
 
 - Projection (`camera::top`): top-down with a slight oblique tilt. Ground x/y
@@ -132,10 +145,10 @@ Holes are tall (portrait): tee near the bottom, cup near the top.
 ## Swing
 
 - The ring is the *target*. The game solves the power whose pure strike
-  reaches it (`World::power_for`, bisection on `World::reach`) and caches the
+  reaches it (`World::power_for`, bisection with additional power samples when blocked) and caches the
   preview keyed on club, aim, distance, ball, hole fingerprint, wind, stance and spin. The
   ring is drawn at the preview's `ShotSim::contact()` with its carry in yards
-  (`YARDS_PER_UNIT` = 10); the hole card shows the pin distance.
+  (`YARDS_PER_UNIT` = 10), or TRUNK/CANOPY at an obstacle. The hole card shows the pin distance.
 - The dotted outline shows the first-contact spread for small power and
   swing-meter timing errors. It uses the same sim as the ring, including the
   current lie, slope, wind, spin and bag upgrades. It is cached with the pure shot
@@ -173,13 +186,25 @@ Holes are tall (portrait): tee near the bottom, cup near the top.
 - Aim framing converts the HUD margins (`FRAME_MARGIN_*` in camera.rs) to
   world canvas pixels at the current zoom to keep the ball clear of the HUD.
 
+## Trees
+
+- `sim/src/trees.rs` places and indexes trunks and crowns. The renderer draws
+  those same trees using the existing species sprites. Balls below the crown
+  sort by world y and balls above it draw over the tree.
+- A trunk reflects the ball and absorbs most of its speed. A canopy deflects
+  the ball with shot-seeded randomness, slows it and sends it down. A shot
+  above the crown or below its branches clears the foliage.
+- High-loft swings from under branches lose speed and have their apex capped.
+  A low-loft shot can get out under the branches. The shot preview and actual
+  shot share tree contacts, and the driver reports each `tree` event.
+
 ## Art
 
 - Hand-drawn sprites: `content/art/sprites.txt`, one palette char per pixel
   (chars defined in `palette::sprite_color`), `outline` adds an ink border.
 - Procedural sprites (`view/src/art.rs`): oaks, blossom, pines, bushes, rocks
   as sphere-shaded blobs dithered onto palette ramps.
-- Decor placement is deterministic from the hole fingerprint (`terrain.rs`).
+- Non-tree decor is deterministic from the hole fingerprint (`terrain.rs`).
 - Surface borders are smoothed + noise-warped in `Hole::surface_at`. Physics
   uses the same function, so what you see is what the ball hits.
 

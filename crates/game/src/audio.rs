@@ -54,6 +54,7 @@ impl Audio {
                 Cue::Bounce { .. } => (Clip::Bounce, 0.42),
                 Cue::Splash => (Clip::Splash, 0.6),
                 Cue::SandThud => (Clip::Sand, 0.48),
+                Cue::TreeKnock => (Clip::Bounce, 0.65),
                 Cue::Brush => (Clip::Brush, 0.47),
                 Cue::CupRattle => (Clip::Cup, 0.5),
                 Cue::Holed { score } if score <= -2 => (Clip::Eagle, 0.56),
