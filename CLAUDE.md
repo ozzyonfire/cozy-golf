@@ -202,12 +202,17 @@ three holes give the player different choices around hazards.
   ring = move the target, SWING = three-tap meter (below; while it runs a tap
   anywhere counts), club card = next club, double-tap or C = recenter. Keys:
   arrows L/R aim, W/S distance, Up/Down club, Space = meter, Esc cancels.
-  AUTO picks the shortest full-power reach that covers the target with the
-  current lie, spin and shot type. When the target is out of range, it uses
-  the club that gets farthest with rollout. For normal shots, it uses the
-  putter on the green and on fringe within 35 yards. The club card shows AUTO
-  until you choose a club manually. That override lasts until the target
-  moves 7.5 yards from where you chose it or the next shot starts.
+  AUTO picks the club once, when a shot starts (`aim::auto_club`). It tries
+  clubs from weakest to strongest by nominal strength (speed² · sin 2·loft)
+  and takes the first whose full swing reaches the target with the current
+  lie, spin and shot type. If a tree, water or out of bounds cuts the full
+  swing short, the club still fits when an easier swing lands on the target
+  cleanly. When nothing reaches, it takes the strongest club. For normal
+  shots, it uses the putter on the green and on fringe within 35 yards.
+  Moving the target or changing spin keeps the current club; the ring is
+  capped at that club's reach. Choosing a club by hand clears the AUTO label
+  until the next shot. A shot type the club can't play (FLOP below 40° loft)
+  picks again.
   Tap or drag the ball beside the club card to set spin. Up adds topspin,
   down adds backspin, and left/right add side spin. Tap the center or press X
   to clear it. Q/E adjust side spin and T/F adjust top/backspin. Spin resets

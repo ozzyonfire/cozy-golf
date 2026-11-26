@@ -1,11 +1,7 @@
 //! Shared aiming decisions and a sampled target envelope.
 
-use crate::{Phase, ShotType, Spin, Surface, Swing, V3, World, math};
+use crate::{Club, Phase, ShotType, Spin, Surface, Swing, V3, World, math};
 use serde::Serialize;
-
-/// One target tile represents ten yards. Compare to the original override
-/// position so many small edits can add up to a significant move.
-const OVERRIDE_DISTANCE: f32 = 0.75;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Target {
@@ -20,19 +16,11 @@ impl Target {
             distance: world.ball.pos.dist_xy(world.hole.cup),
         }
     }
-
-    pub fn moved_from(self, anchor: Self) -> bool {
-        // Chord length between the two targets, relative to the same ball.
-        let side = 2.0 * math::sin(math::rad((self.aim_deg - anchor.aim_deg) / 2.0));
-        let radial = self.distance - anchor.distance;
-        radial * radial + self.distance * anchor.distance * side * side
-            >= OVERRIDE_DISTANCE * OVERRIDE_DISTANCE
-    }
 }
 
-/// Use the shortest simulated reach that covers the target. If no club
-/// reaches, use the one that gets farthest with rollout. Normal selects
-/// putting clubs on the green and nearby fringe.
+/// Use the nominally weakest club whose simulated reach covers the target.
+/// If no club reaches, use the one that gets farthest with rollout. Normal
+/// selects putting clubs on the green and nearby fringe.
 pub fn auto_club(world: &World, target: Target, spin: Spin, shot_type: ShotType) -> Option<usize> {
     let surface = world.surface();
     let putting = shot_type == ShotType::Normal
@@ -45,12 +33,16 @@ pub fn auto_club(world: &World, target: Target, spin: Spin, shot_type: ShotType)
     if !has_matching_club && shot_type != ShotType::Normal {
         return auto_club(world, target, spin, ShotType::Normal);
     }
-    let mut reachable = None::<(usize, f32)>;
-    let mut longest = None::<(usize, f32)>;
-    for (index, club) in world.clubs.iter().enumerate() {
-        if has_matching_club && !matches(club.launch_deg) {
-            continue;
-        }
+    // Try clubs from weakest to strongest by nominal strength, so trees,
+    // water or out of bounds along the line can't reorder the bag.
+    let mut order: Vec<usize> = (0..world.clubs.len())
+        .filter(|&i| !has_matching_club || matches(world.clubs[i].launch_deg))
+        .collect();
+    order.sort_by(|&a, &b| strength(&world.clubs[a]).total_cmp(&strength(&world.clubs[b])));
+
+    let mut strongest = None;
+    for index in order {
+        let club = &world.clubs[index];
         let mut swing = Swing {
             club: club.id.clone(),
             aim_deg: target.aim_deg,
@@ -59,24 +51,37 @@ pub fn auto_club(world: &World, target: Target, spin: Spin, shot_type: ShotType)
             spin,
             shot_type,
         };
-        let contact = world.probe_aim(&swing);
-        let mut reach = contact.map_or(0.0, |(p, _)| p.dist_xy(world.ball.pos));
-        if contact.is_some_and(|(_, tree)| tree.is_some()) {
-            swing.power = world.power_for(&club.id, target.aim_deg, target.distance, spin, shot_type);
-            reach = world.reach(&swing);
+        let Some((reach, blocked)) = world.probe_blocked(&swing) else { continue };
+        if reach >= target.distance {
+            return Some(index);
         }
-        if reach >= target.distance && reachable.is_none_or(|(_, range)| reach < range) {
-            reachable = Some((index, reach));
-        } else if reachable.is_none() {
-            swing.power = 1.0;
-            let finish = world.simulate(&swing).end.ball.pos.dist_xy(world.ball.pos);
-            let range = contact.map_or(finish, |(at, _)| at.dist_xy(world.ball.pos).max(finish));
-            if longest.is_none_or(|(_, best)| range > best) {
-                longest = Some((index, range));
+        if blocked {
+            // Something cut the full swing short. The club still fits if an
+            // easier swing gets to the target cleanly (over or short of it).
+            swing.power = world.power_for(&club.id, target.aim_deg, target.distance, spin, shot_type);
+            if let Some((reach, false)) = world.probe_blocked(&swing)
+                && (reach - target.distance).abs() <= REACH_TOLERANCE
+            {
+                return Some(index);
             }
         }
+        strongest = Some(index);
     }
-    reachable.or(longest).map(|(index, _)| index)
+    // Nothing reaches: take the strongest club so the player gets as far as
+    // possible. Its preview ring shows how far that is.
+    strongest
+}
+
+/// How close an eased swing must land to count as reaching a blocked target.
+const REACH_TOLERANCE: f32 = 0.3;
+
+/// Rough full-power carry used only to order clubs: v² · sin 2θ, with putters
+/// ranked by speed alone.
+fn strength(club: &Club) -> f32 {
+    if club.launch_deg == 0.0 {
+        return club.speed * club.speed;
+    }
+    club.speed * club.speed * math::sin(math::rad(2.0 * club.launch_deg))
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -182,11 +187,12 @@ fn convex_hull(mut points: Vec<V3>) -> Vec<V3> {
     hull
 }
 
-/// Manual selection remains anchored to the target at the time of override.
+/// AUTO picks the club once per shot. Moving the target keeps the club, and
+/// choosing a club by hand clears the AUTO label until the next shot.
 #[derive(Default)]
 pub struct ClubSelection {
     index: usize,
-    manual_target: Option<Target>,
+    manual: bool,
 }
 
 impl ClubSelection {
@@ -195,25 +201,16 @@ impl ClubSelection {
     }
 
     pub fn is_auto(&self) -> bool {
-        self.manual_target.is_none()
+        !self.manual
     }
 
-    pub fn override_with(&mut self, index: usize, target: Target) {
+    pub fn override_with(&mut self, index: usize) {
         self.index = index;
-        self.manual_target = Some(target);
-    }
-
-    pub fn retarget(&mut self, world: &World, target: Target, spin: Spin, shot_type: ShotType) {
-        if self
-            .manual_target
-            .is_none_or(|anchor| target.moved_from(anchor))
-        {
-            self.reset(world, target, spin, shot_type);
-        }
+        self.manual = true;
     }
 
     pub fn reset(&mut self, world: &World, target: Target, spin: Spin, shot_type: ShotType) {
-        self.manual_target = None;
+        self.manual = false;
         self.index = auto_club(world, target, spin, shot_type).unwrap_or(0);
     }
 }

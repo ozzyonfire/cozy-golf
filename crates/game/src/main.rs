@@ -341,28 +341,20 @@ impl Game {
     }
 
     fn set_target(&mut self, target: Target) {
-        if target != self.target {
-            let world = Self::active_world(&self.round, self.run.as_ref());
-            self.selection.retarget(world, target, self.spin, self.shot_type);
-            self.target = target;
-        }
+        // Moving the target keeps the club. AUTO only picks at the start of a shot.
+        self.target = target;
     }
 
     fn set_spin(&mut self, spin: Spin) {
-        if self.spin != spin {
-            self.spin = spin;
-            if self.selection.is_auto() {
-                let world = Self::active_world(&self.round, self.run.as_ref());
-                self.selection.reset(world, self.target, spin, self.shot_type);
-            }
-        }
+        self.spin = spin;
     }
 
     fn set_shot_type(&mut self, shot_type: ShotType) {
         if shot_type == self.shot_type {
             return;
         }
-        if self.selection.is_auto() || shot_type.for_loft(self.club().launch_deg) != shot_type {
+        // Keep the club unless it can't play this shot type (e.g. FLOP needs loft).
+        if shot_type.for_loft(self.club().launch_deg) != shot_type {
             let world = Self::active_world(&self.round, self.run.as_ref());
             self.selection.reset(world, self.target, self.spin, shot_type);
         }
@@ -550,7 +542,7 @@ impl Game {
         if self.selection.index() != idx {
             self.audio.emit(&[], &[UiTransition::ClubChanged]);
         }
-        self.selection.override_with(idx, self.target);
+        self.selection.override_with(idx);
         self.shot_type = self.shot_type.for_loft(self.club().launch_deg);
         if self.club().launch_deg == 0.0 {
             self.spin = Spin::NONE;
