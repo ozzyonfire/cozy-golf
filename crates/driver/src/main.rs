@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 mod autoplay;
+mod feel;
 mod r#gen;
 mod round;
 mod run;
@@ -66,6 +67,9 @@ commands:
 
   best --hole FILE [--seed N] [--shots FILE] [--club ID] [--top N]
       Brute-force search for the best next shot (after any --shots).
+
+  feel [--content DIR]
+      Measure flight, the swing meter, putting, lies and trees on controlled fixtures.
 
   bench --hole FILE [--frames N] [--size WxH | --screen-size WxH] [--zoom min|max|OFFSET]
       Time terrain build + per-frame render (sim preview included). Stage a lie with --ball x,y.
@@ -965,6 +969,7 @@ fn main() -> ExitCode {
         "gen" => r#gen::cmd_gen(&args),
         "art" => cmd_art(&args),
         "bench" => cmd_bench(&args),
+        "feel" => feel::run(&args),
         "help" | "--help" | "-h" => {
             print!("{USAGE}");
             Ok(())
