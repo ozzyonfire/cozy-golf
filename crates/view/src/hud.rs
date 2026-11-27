@@ -310,11 +310,17 @@ fn shot_buttons(c: &mut Canvas, rects: [Rect; 3], selected: ShotType) {
     }
 }
 
+/// Spin for a strike at screen point (x, y) on the spin ball. As in real golf,
+/// striking right of centre spins the ball left (a draw), so `side` is the
+/// negated horizontal offset of the strike point.
 pub fn spin_at(ball: Circle, x: f32, y: f32) -> Spin {
     spin_point((x - ball.cx) / SPIN_POINT_RADIUS, (ball.cy - y) / SPIN_POINT_RADIUS)
 }
 
-pub fn spin_point(side: f32, top: f32) -> Spin {
+/// Spin for a strike point on the ball face, each axis -1..1: `strike_x`
+/// positive is right of centre (draw spin), `top` positive is above (topspin).
+pub fn spin_point(strike_x: f32, top: f32) -> Spin {
+    let side = -strike_x;
     if side * side + top * top < 0.15 * 0.15 {
         return Spin::NONE;
     }
@@ -334,7 +340,8 @@ fn spin_ball(c: &mut Canvas, ball: Circle, spin: Spin) {
         c.rect(cx as i32 + x, cy as i32 + y, 1, 1, CREAM_DARK);
     }
     let spin = spin.on_ball();
-    let point = (cx + spin.side * SPIN_POINT_RADIUS, cy - spin.top * SPIN_POINT_RADIUS);
+    // The dot is the strike point: right of centre draws the ball left.
+    let point = (cx - spin.side * SPIN_POINT_RADIUS, cy - spin.top * SPIN_POINT_RADIUS);
     c.ellipse(point, 2.5, 2.5, INK, 1.0);
     c.ellipse(point, 1.5, 1.5, RED, 1.0);
 }

@@ -276,7 +276,8 @@ fn spin_control_maps_the_ball_face_and_clears_at_center() {
     assert_eq!(spin_at(ball, x, y), Spin::NONE);
     assert_eq!(spin_at(ball, x, y - r).top, 1.0);
     assert_eq!(spin_at(ball, x, y + r).top, -1.0);
-    assert_eq!(spin_at(ball, x - r, y).side, -1.0);
-    assert_eq!(spin_at(ball, x + r, y).side, 1.0);
+    // Real golf: strike left of centre fades right, right of centre draws left.
+    assert_eq!(spin_at(ball, x - r, y).side, 1.0);
+    assert_eq!(spin_at(ball, x + r, y).side, -1.0);
     assert!(layout(146, 316, "Putter", false, true).spin.is_none());
 }

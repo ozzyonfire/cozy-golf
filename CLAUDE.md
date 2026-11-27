@@ -272,9 +272,11 @@ three holes give the player different choices around hazards.
   capped at that club's reach. Choosing a club by hand clears the AUTO label
   until the next shot. A shot type the club can't play (FLOP below 40° loft)
   picks again.
-  Tap or drag the ball beside the club card to set spin. Up adds topspin,
-  down adds backspin, and left/right add side spin. Tap the center or press X
-  to clear it. Q/E adjust side spin and T/F adjust top/backspin. Spin resets
+  Tap or drag the ball beside the club card to set the strike point. Up adds
+  topspin and down adds backspin. As in real golf, striking right of centre
+  draws the ball left (negative `side`) and left of centre fades it right.
+  Tap the center or press X to clear it. Q/E move the strike point left/right
+  and T/F adjust top/backspin. Spin resets
   each shot. Putts have no spin control.
   Tap NORMAL, PUNCH, or FLOP above the club card, or press B to cycle them.
   The selector is hidden for putts and resets to NORMAL each shot.
