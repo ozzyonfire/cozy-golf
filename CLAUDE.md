@@ -241,6 +241,10 @@ three holes give the player different choices around hazards.
   The view eases toward each framing with a critically damped spring
   (`camera::smooth`), so it eases in and out rather than jumping. A `run`
   screenshot after shots shows the settled framing unless `--settle` is set.
+  If the golfer is out of view when the meter's last tap lands (manual pan
+  or zoom), the swing holds at the top of the backswing while the camera
+  hurries back (`Rig::return_to_golfer`), then strikes once the golfer is
+  framed or after 1 s (`Ui::windup`). The swing values are fixed at the tap.
   With the putter selected on the green, the rig picks a closer integer zoom
   that fits ball and cup between the HUD controls. Manual pan and zoom still
   work. Leaving the green or holing restores the regular zoom.

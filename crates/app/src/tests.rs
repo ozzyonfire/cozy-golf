@@ -97,6 +97,36 @@ fn three_meter_taps_swing_and_the_ball_moves() {
 }
 
 #[test]
+fn a_swing_waits_for_the_camera_to_return_to_the_golfer() {
+    let mut app = willow();
+    // Pan the golfer off screen, then swing.
+    script(&mut app, r#"[{"drag": {"from": [100, 80], "to": [100, 330]}}, {"wait": 0.1}]"#);
+    assert!(app.scene().rig.manual);
+    assert!(!app.scene().rig.watching_golfer(app.world()));
+    script(&mut app, r#"[{"tap": "swing"}, {"wait": 0.8}, {"tap": "swing"}, {"wait": 0.55}, {"tap": "swing"}]"#);
+    assert!(app.meter().is_none(), "the meter is done");
+    assert!(app.ui().windup, "the swing waits at the top of the backswing");
+    assert_eq!(app.world().strokes, 0);
+    assert!(!app.scene().rig.manual, "the camera heads back to the golfer");
+    script(&mut app, r#"[{"tap": "swing"}, {"wait": 0.1}]"#);
+    assert!(app.meter().is_none(), "taps during the windup start no new swing");
+    script(&mut app, r#"[{"wait": 1.0}]"#);
+    assert!(!app.ui().windup);
+    assert_eq!(app.world().strokes, 1, "the ball leaves once the golfer is framed");
+    assert_eq!(app.world().phase, Phase::Moving);
+}
+
+#[test]
+fn a_swing_with_the_golfer_in_view_strikes_at_once() {
+    let mut app = willow();
+    script(&mut app, r#"[{"wait": 1.0}]"#);
+    assert!(app.scene().rig.watching_golfer(app.world()));
+    script(&mut app, r#"[{"tap": "swing"}, {"wait": 0.8}, {"tap": "swing"}, {"wait": 0.55}, {"tap": "swing"}, {"wait": 0.05}]"#);
+    assert!(!app.ui().windup);
+    assert_eq!(app.world().strokes, 1);
+}
+
+#[test]
 fn a_putt_shows_no_strike_toast() {
     let mut app = willow();
     app.stage_ball(9.55, 4.55).unwrap();
@@ -240,3 +270,4 @@ fn snapshot_restores_acorn_trail_with_an_earned_pouch_item() {
 }
 
 mod touch_targets;
+

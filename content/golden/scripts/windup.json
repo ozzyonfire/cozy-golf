@@ -1,0 +1,2 @@
+[{"drag": {"from": [100, 80], "to": [100, 330]}}, {"wait": 0.2},
+ {"tap": "swing"}, {"wait": 0.8}, {"tap": "swing"}, {"wait": 0.55}, {"tap": "swing"}, {"wait": 0.15}]
