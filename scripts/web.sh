@@ -47,11 +47,15 @@ http.server.ThreadingHTTPServer(("", 8000), functools.partial(H, directory="web/
 }
 
 # Everything that ends up in golf.wasm: code, embedded content, the page.
+# Files can vanish mid-scan (a branch switch, an editor's temp file); that
+# only means another change, so a partial listing must not stop the watch.
 fingerprint() {
-  find crates content web/index.html Cargo.toml Cargo.lock -type f -printf '%T@ %s %p\n' 2>/dev/null | sort | md5sum
+  { find crates content web/index.html Cargo.toml Cargo.lock -type f -printf '%T@ %s %p\n' 2>/dev/null || true; } | sort | md5sum
 }
 
 if [ "${1:-}" = watch ]; then
+  # Keep watching through any failure; `build` reports its own.
+  set +e
   if ! python3 -c 'import socket; socket.create_connection(("localhost", 8000), 1)' 2>/dev/null; then
     serve & trap 'kill $!' EXIT
   fi
