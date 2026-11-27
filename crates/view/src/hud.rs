@@ -769,7 +769,12 @@ pub(crate) fn draw(c: &mut Canvas, ui: &State<'_>, show_sound: bool) {
     };
     if let Some(hint) = hint {
         let hw = font::width(hint, 1);
-        let (hx, hy) = ((w - hw) / 2, 6 + card_h + 8);
+        let (hx, mut hy) = ((w - hw) / 2, 6 + card_h + 8);
+        // Drop below the portrait sound button rather than cover it.
+        let s = lay.sound;
+        if show_sound && hx + hw + 5 > s.x && hy - 4 < s.y + s.h + 2 && hy + 9 > s.y {
+            hy = s.y + s.h + 6;
+        }
         panel(c, hx - 5, hy - 4, hw + 10, 13);
         font::draw(c, hx, hy, hint, INK, 1);
     }
