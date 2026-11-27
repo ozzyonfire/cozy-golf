@@ -33,6 +33,8 @@
    "args": ["run", "--hole", "content/holes/04_fern_creek.json", "--ball", "6.5,28.5", "--preview", "{\"club\":\"sand_wedge\",\"power\":0.6}", "--size", "195x422", "--touch", "true"]},
   {"name": "putt", "about": "Putting close-up: roll dots and green grain",
    "args": ["run", "--hole", "content/holes/01_willow_bend.json", "--ball", "9.55,4.55", "--preview", "{\"club\":\"putter\",\"power\":0.7}", "--size", "195x422", "--touch", "true"]},
+  {"name": "putt_slope", "about": "Close-up of a fast sloped green: grain streaks run downhill",
+   "args": ["run", "--hole", "content/holes/06_kingfisher_pool.json", "--ball", "8.0,6.3", "--preview", "{\"club\":\"putter\",\"power\":0.35}", "--size", "195x422", "--touch", "true"]},
   {"name": "relief", "about": "Water relief panel with three choices",
    "args": ["run", "--hole", "content/holes/03_lily_pond.json", "--shot", "{\"club\":\"driver\",\"aim_deg\":-61,\"power\":0.55}", "--screen", "relief", "--size", "195x422", "--touch", "true"]},
   {"name": "state_second_shot", "about": "Second shot restored from a --state snapshot",

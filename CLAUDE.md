@@ -245,9 +245,13 @@ three holes give the player different choices around hazards.
   or zoom), the swing holds at the top of the backswing while the camera
   hurries back (`Rig::return_to_golfer`), then strikes once the golfer is
   framed or after 1 s (`Ui::windup`). The swing values are fixed at the tap.
-  With the putter selected on the green, the rig picks a closer integer zoom
-  that fits ball and cup between the HUD controls. Manual pan and zoom still
-  work. Leaving the green or holing restores the regular zoom.
+  With the putter selected on the green, the course switches to a close-up
+  drawn at `camera::PUTT_DETAIL` (2× map pixels per tile, 48 px per tile)
+  from a second terrain layer built on the first putt of a hole, with a
+  bigger ball and grain streaks. The rig picks the largest integer zoom that
+  fits ball and cup between the HUD controls, never smaller on screen than
+  the regular view. Manual pan and zoom still work. Leaving the green or
+  holing restores the regular view.
   The view stays within the map bounds unless aim framing needs extra space
   to clear the fixed HUD.
 - Input lives in `golf-app` (`crates/app/src/input.rs`); the game only maps

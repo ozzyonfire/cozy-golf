@@ -12,20 +12,26 @@
 use crate::{P, TILE, Z_PX, display::Display, scale_range};
 use golf_sim::{Event, Hole, Phase, Surface, V3, World};
 
-/// World → screen: screen = top(p) + (ox, oy). Offsets are whole pixels.
+/// World → screen: screen = top(p, detail) + (ox, oy). Offsets are whole pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera {
     pub ox: f32,
     pub oy: f32,
+    /// Map pixels per regular map pixel: 1 for the course, `PUTT_DETAIL` for
+    /// the close-up green, which draws twice as many pixels per tile.
+    pub detail: f32,
 }
 
-pub fn top(p: V3) -> (f32, f32) {
-    (p.x * TILE, p.y * TILE - p.z * Z_PX)
+/// Detail of the putting view: the green at 48 px per tile.
+pub const PUTT_DETAIL: f32 = 2.0;
+
+pub fn top(p: V3, detail: f32) -> (f32, f32) {
+    (p.x * TILE * detail, (p.y * TILE - p.z * Z_PX) * detail)
 }
 
 impl Camera {
     pub fn project(&self, p: V3) -> (f32, f32) {
-        let (x, y) = top(p);
+        let (x, y) = top(p, self.detail);
         (x + self.ox, y + self.oy)
     }
 
@@ -33,8 +39,8 @@ impl Camera {
     pub fn unproject(&self, hole: &Hole, sx: f32, sy: f32) -> V3 {
         let mut p = V3::ZERO;
         for _ in 0..8 {
-            let x = (sx - self.ox) / TILE;
-            let y = (sy - self.oy + p.z * Z_PX) / TILE;
+            let x = (sx - self.ox) / (TILE * self.detail);
+            let y = ((sy - self.oy) / self.detail + p.z * Z_PX) / TILE;
             p = V3::new(x, y, hole.ground(x, y));
         }
         p
@@ -51,7 +57,7 @@ pub struct Bounds {
 }
 
 impl Bounds {
-    pub fn of(hole: &Hole) -> Bounds {
+    pub fn of(hole: &Hole, detail: f32) -> Bounds {
         let (w, h) = (hole.w as f32, hole.h as f32);
         let mut max_z: f32 = 0.0;
         for cj in 0..=hole.h {
@@ -61,9 +67,9 @@ impl Bounds {
         }
         Bounds {
             min_x: -16.0,
-            max_x: (w * TILE + 16.0).ceil(),
-            min_y: (-max_z * Z_PX - 38.0).floor(),
-            max_y: (h * TILE + 1.6 * Z_PX + 20.0).ceil(),
+            max_x: (w * TILE * detail + 16.0).ceil(),
+            min_y: (-max_z * Z_PX * detail - 38.0).floor(),
+            max_y: ((h * TILE + 1.6 * Z_PX) * detail + 20.0).ceil(),
         }
     }
     pub fn width(&self) -> usize {
@@ -88,6 +94,8 @@ pub struct Rig {
     pub manual: bool,
     snapped: bool,
     putting: bool,
+    /// Detail of the current framing (see `Camera::detail`).
+    detail: f32,
     view: (f32, f32),
     ui_to_world: f32,
     landing_offset: P,
@@ -110,6 +118,7 @@ impl Default for Rig {
             manual: false,
             snapped: false,
             putting: false,
+            detail: 1.0,
             view: (crate::W as f32, crate::H as f32),
             ui_to_world: 1.0,
             landing_offset: (0.0, 0.0),
@@ -183,9 +192,10 @@ impl Rig {
             && world.surface() == Surface::Green
     }
 
-    /// Largest integer zoom that gives both ball and cup room inside the fixed HUD.
-    pub fn putting_zoom(world: &World, base: &Display) -> i32 {
-        let (ball, cup) = (top(world.ball.pos), top(world.hole.cup));
+    /// Largest integer zoom of the detailed green that gives both ball and
+    /// cup room inside the fixed HUD, at least `min_scale`.
+    pub fn putting_zoom(world: &World, base: &Display, min_scale: u32) -> i32 {
+        let (ball, cup) = (top(world.ball.pos, PUTT_DETAIL), top(world.hole.cup, PUTT_DETAIL));
         let hud_scale = base.ui.scale as f32;
         let room_x = base.w as f32 - (2.0 * FRAME_MARGIN_X + 2.0) * hud_scale;
         let room_y = base.h as f32 - (FRAME_MARGIN_TOP + FRAME_MARGIN_BOTTOM + 2.0) * hud_scale;
@@ -195,7 +205,8 @@ impl Rig {
             (ball.0 - cup.0).abs() * scale <= room_x
                 && (ball.1 - cup.1).abs() * scale <= room_y
         };
-        let scale = (base.world.scale..=max).rev().find(|&s| fits(s)).unwrap_or(base.world.scale);
+        let min_scale = min_scale.min(max);
+        let scale = (min_scale..=max).rev().find(|&s| fits(s)).unwrap_or(min_scale);
         base.zoom() + (scale - base.world.scale) as i32
     }
 
@@ -203,6 +214,14 @@ impl Rig {
         if self.putting != putting || (putting && viewport_changed) {
             let left_green = self.putting && !Self::putting_framing(world, true);
             self.putting = putting;
+            let detail = if putting { PUTT_DETAIL } else { 1.0 };
+            if detail != self.detail {
+                // Keep a manual view on the same ground point.
+                let k = detail / self.detail;
+                self.centre = (self.centre.0 * k, self.centre.1 * k);
+                self.vel = (0.0, 0.0);
+                self.detail = detail;
+            }
             if !self.manual || left_green {
                 self.snap(world);
             }
@@ -224,8 +243,8 @@ impl Rig {
     }
 
     fn target(&self, world: &World, bounds: &Bounds) -> (f32, f32) {
-        let ball = top(world.ball.pos);
-        let cup = top(world.hole.cup);
+        let ball = self.top(world.ball.pos);
+        let cup = self.top(world.hole.cup);
         if self.putting && Self::putting_framing(world, true) {
             let x = (ball.0 + cup.0) * 0.5;
             let y = (ball.1 + cup.1 + (FRAME_MARGIN_BOTTOM - FRAME_MARGIN_TOP) * self.ui_to_world) * 0.5;
@@ -235,8 +254,8 @@ impl Rig {
             Phase::Moving => self.clamp(ball, bounds),
             Phase::Holed => self.clamp(cup, bounds),
             Phase::Relief => {
-                let reference = top(world.relief_reference().unwrap_or(world.ball.pos));
-                let replay = top(world.last_rest);
+                let reference = self.top(world.relief_reference().unwrap_or(world.ball.pos));
+                let replay = self.top(world.last_rest);
                 let dx = (replay.0 - reference.0).clamp(-self.view.0 * 0.35, self.view.0 * 0.35);
                 let dy = (replay.1 - reference.1).clamp(-self.view.1 * 0.35, self.view.1 * 0.35);
                 let top = 44.0 * self.ui_to_world;
@@ -282,8 +301,8 @@ impl Rig {
         if self.manual || self.putting {
             return (0.0, 0.0);
         }
-        let ball = top(world.ball.pos);
-        let land = top(landing);
+        let ball = self.top(world.ball.pos);
+        let land = self.top(landing);
         let (w, h) = self.view;
         let (left, top, right, bottom) = self.landing_limits(ui.hud);
         let land_x = land.0 - self.centre.0 + w / 2.0;
@@ -339,7 +358,7 @@ impl Rig {
         }
         self.fresh = false;
         self.landing_offset = smooth2(self.landing_offset, self.landing_goal, &mut self.landing_vel, EASE_LANDING_SECS);
-        let b = Bounds::of(&world.hole);
+        let b = Bounds::of(&world.hole, self.detail);
         if !self.snapped {
             self.centre = self.target(world, &b);
             self.vel = (0.0, 0.0);
@@ -377,7 +396,7 @@ impl Rig {
         self.fresh = true;
         self.snapped = true;
         self.manual = false;
-        let b = Bounds::of(&world.hole);
+        let b = Bounds::of(&world.hole, self.detail);
         self.centre = self.target(world, &b);
     }
 
@@ -389,6 +408,7 @@ impl Rig {
         self.landing_offset = (0.0, 0.0);
         self.landing_goal = (0.0, 0.0);
         self.putting = false;
+        self.detail = 1.0;
         self.snapped = false;
         self.manual = false;
     }
@@ -396,7 +416,7 @@ impl Rig {
     /// Drag by (dx, dy) native pixels: the map follows the finger.
     pub fn pan(&mut self, world: &World, dx: f32, dy: f32) {
         self.manual = true;
-        let b = Bounds::of(&world.hole);
+        let b = Bounds::of(&world.hole, self.detail);
         let (ox, oy) = self.landing_offset;
         self.landing_offset = (0.0, 0.0);
         self.landing_goal = (0.0, 0.0);
@@ -417,7 +437,7 @@ impl Rig {
         self.landing_offset = (0.0, 0.0);
         self.landing_goal = (0.0, 0.0);
         self.landing_vel = (0.0, 0.0);
-        let b = Bounds::of(&world.hole);
+        let b = Bounds::of(&world.hole, self.detail);
         self.centre = self.clamp((map.0 - at.0 + self.view.0 / 2.0, map.1 - at.1 + self.view.1 / 2.0), &b);
     }
 
@@ -432,7 +452,7 @@ impl Rig {
         if speed(self.vel) >= WATCH_SPEED || speed(self.landing_vel) >= WATCH_SPEED {
             return false;
         }
-        let ball = top(world.ball.pos);
+        let ball = self.top(world.ball.pos);
         let (x, y) = (
             ball.0 - self.centre.0 - self.landing_offset.0 + self.view.0 / 2.0,
             ball.1 - self.centre.1 - self.landing_offset.1 + self.view.1 / 2.0,
@@ -448,7 +468,7 @@ impl Rig {
         if self.manual {
             return false;
         }
-        let goal = self.target(world, &Bounds::of(&world.hole));
+        let goal = self.target(world, &Bounds::of(&world.hole, self.detail));
         let near = WATCH_NEAR * s;
         (goal.0 - self.centre.0).abs() <= near && (goal.1 - self.centre.1).abs() <= near
     }
@@ -468,6 +488,15 @@ impl Rig {
         Camera {
             ox: (self.view.0 / 2.0 - self.centre.0 - self.landing_offset.0).round(),
             oy: (self.view.1 / 2.0 - self.centre.1 - self.landing_offset.1).round(),
+            detail: self.detail,
         }
+    }
+
+    pub fn detail(&self) -> f32 {
+        self.detail
+    }
+
+    fn top(&self, p: V3) -> (f32, f32) {
+        top(p, self.detail)
     }
 }
