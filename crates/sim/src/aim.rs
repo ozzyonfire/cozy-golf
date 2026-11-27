@@ -3,7 +3,7 @@
 use crate::{Club, Phase, ShotType, Spin, Surface, Swing, V3, World, math};
 use serde::Serialize;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, serde::Deserialize)]
 pub struct Target {
     pub aim_deg: f32,
     pub distance: f32,
@@ -196,6 +196,10 @@ pub struct ClubSelection {
 }
 
 impl ClubSelection {
+    pub fn with_index(index: usize, auto: bool) -> Self {
+        Self { index, manual: !auto }
+    }
+
     pub fn index(&self) -> usize {
         self.index
     }

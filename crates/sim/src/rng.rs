@@ -1,7 +1,7 @@
 //! Seeded, platform-independent RNG (SplitMix64). Never use a global or
 //! time-seeded RNG inside the sim: every random choice must flow from the seed.
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Rng(u64);
 
 impl Rng {

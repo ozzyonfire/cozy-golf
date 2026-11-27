@@ -7,7 +7,7 @@ use golf_app::script::Step;
 use golf_app::{App, Content};
 use serde_json::json;
 
-use super::{Args, configure, load_clubs, load_hole, print_json, read, run, setup, stage_ball, write_frame_png};
+use super::{Args, configure, load_clubs, load_hole, print_json, read, run, setup, stage_ball, stage_preview, write_frame_png};
 
 /// Every hole in the content directory, in course order.
 pub fn load_holes(args: &Args) -> Result<Vec<(String, golf_sim::Hole)>, String> {
@@ -53,12 +53,18 @@ fn state(app: &App, step: usize) -> serde_json::Value {
 pub fn cmd_play(args: &Args) -> Result<(), String> {
     let path = args.req("script")?;
     let steps: Vec<Step> = serde_json::from_str(&read(Path::new(path))?).map_err(|e| format!("{path}: {e}"))?;
-    let mut app = if args.get("hole").is_some() || args.get("replay").is_some() {
-        let (world, shots) = setup(args)?;
+    let mut app = if let Some(mut app) = super::state::load(args)? {
+        if args.get("items").is_some() {
+            let cards = run::staged_items(args, &app.content().clubs)?;
+            app.stage_items(cards);
+        }
+        app
+    } else if args.get("hole").is_some() || args.get("replay").is_some() {
+        let (path, world, shots) = setup(args)?;
         if !shots.is_empty() {
             return Err("play: use taps and keys in --script instead of --shot(s)".into());
         }
-        App::for_hole(world, run::staged_items(args, &load_clubs(args)?)?)
+        App::for_hole_at(path, world, run::staged_items(args, &load_clubs(args)?)?)
     } else {
         let clubs = load_clubs(args)?;
         let rules = run::load_content(args, &clubs)?;
@@ -66,19 +72,22 @@ pub fn cmd_play(args: &Args) -> Result<(), String> {
     };
     configure(&mut app, args)?;
     stage_ball(&mut app, args)?;
-    app.set_run_seed(args.num("seed", 1)?);
+    if args.get("state").is_none() || args.get("seed").is_some() {
+        app.set_run_seed(args.num("seed", 1)?);
+    }
+    stage_preview(&mut app, args)?;
     app.render();
 
     let mut log = vec![state(&app, 0)];
     for (i, step) in steps.iter().enumerate() {
-        app.run_step(step, &mut |app, png| write_frame_png(args, Path::new(png), app.frame()))
+        app.run_step(step, &mut |app, png| write_frame_png(args, Path::new(png), app))
             .map_err(|e| format!("{path}: step {}: {e}", i + 1))?;
         log.push(state(&app, i + 1));
     }
     if let Some(png) = args.get("png") {
-        let frame = app.frame();
-        write_frame_png(args, Path::new(png), frame)?;
+        write_frame_png(args, Path::new(png), &mut app)?;
     }
+    super::state::dump(&app, args)?;
     let swings = match app.play() {
         golf_app::Play::Round(round) => json!(round.inputs()),
         golf_app::Play::Run(run) => json!(run.replay().inputs),

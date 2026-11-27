@@ -79,7 +79,7 @@ fn clamp_axis(c: f32, view: f32, lo: f32, hi: f32) -> f32 {
     if hi - lo <= view { (lo + hi) / 2.0 } else { c.clamp(lo + view / 2.0, hi - view / 2.0) }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Rig {
     /// Centre of the view in map pixels.
     pub centre: (f32, f32),

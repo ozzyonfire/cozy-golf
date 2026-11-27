@@ -19,6 +19,7 @@ mod r#gen;
 mod play;
 mod round;
 mod run;
+mod state;
 
 const USAGE: &str = "\
 golf-driver <command> [options]     (alias: cargo drive <command> ...)
@@ -27,7 +28,7 @@ commands:
   validate [--content DIR]
       Parse and check all content. Compiler-style diagnostics on stderr.
 
-  run --hole FILE [--seed N] [--shots FILE] [--shot JSON]... [--replay FILE]
+  run (--hole FILE | --state FILE | --replay FILE) [--seed N] [--shots FILE] [--shot JSON]...
       [--png FILE] [--frames DIR] [--contact FILE] [--every N] [--scale N] [--trace FILE] [--sfx]
       Play shots headlessly as fast as possible. Prints a JSON report.
       A shot is {\"club\": \"iron\", \"power\": 0.8} plus optional
@@ -41,6 +42,8 @@ commands:
       (--crop x,y,w,h zooms ×3 on a native-pixel region; also applies to --png), --trace writes one JSON snapshot per tick.
       --sfx includes a timeline of shot audio cues at their sim ticks.
       --ball x,y starts the ball at a playable world position for staging a lie.
+      --wind x,y overrides the authored or seeded wind (also works with play).
+      --state FILE loads a snapshot before staging; --dump-state FILE saves it after play.
       Final-frame staging: --preview SHOT (aim arc, ring, dispersion, meter notch, spin), --toast TEXT,
       --meter '{\"cursor\":0.6}' or '{\"cursor\":0.05,\"power\":0.7}' (swing meter),
       --hud false, --muted true, --touch true (touch hints). --size WxH sets the native
@@ -61,7 +64,8 @@ commands:
       Stage a run screen, optionally using a saved replay. For runstatus, --items ID[,ID]
       stages the pouch and --pouch-focus SLOT opens its tooltip (zero-based).
 
-  play --script FILE [--hole FILE [--ball x,y] [--items ID,ID]] [--seed N]
+  play --script FILE [--hole FILE | --state FILE] [--dump-state FILE] [--seed N]
+      [--ball x,y] [--wind x,y] [--items ID,ID] [--preview SHOT]
       [--size WxH | --screen-size WxH] [--touch true] [--png FILE]
       Drive the game's App with scripted input, as a player would. The script is
       a JSON list of steps: {\"tap\":[x,y]} (UI native px), {\"tap\":{\"world\":[x,y]}},
@@ -395,7 +399,7 @@ fn parse_shots(args: &Args) -> Result<Vec<Command>, String> {
 }
 
 /// Load the starting world and ordered replay or script entries.
-fn setup(args: &Args) -> Result<(World, Vec<Command>), String> {
+fn setup(args: &Args) -> Result<(String, World, Vec<Command>), String> {
     let (hole_path, seed, mut shots, legacy) = match args.get("replay") {
         Some(f) => {
             let r: Replay = serde_json::from_str(&read(Path::new(f))?).map_err(|e| format!("{f}: {e}"))?;
@@ -408,7 +412,7 @@ fn setup(args: &Args) -> Result<(World, Vec<Command>), String> {
     };
     shots.extend(parse_shots(args)?);
     let world = World::new(load_hole(&hole_path)?, load_clubs(args)?, seed).with_legacy_penalties(legacy);
-    Ok((world, shots))
+    Ok((hole_path, world, shots))
 }
 
 // ---------------------------------------------------------------- png
@@ -436,6 +440,15 @@ fn parse_size(flag: &str, value: &str) -> Result<(usize, usize), String> {
 /// Apply the screen and presentation flags shared by every staged frame:
 /// --size or --screen-size (with --zoom and --dpi), --touch, --muted, --hud.
 fn configure(app: &mut App, args: &Args) -> Result<(), String> {
+    if let Some(wind) = args.get("wind") {
+        let (x, y) = parse_pair(wind).ok_or("--wind: expected finite components x,y")?;
+        let wind = V3::new(x, y, 0.0);
+        if args.get("state").is_some() {
+            app.override_wind(wind);
+        } else {
+            app.stage_wind(wind);
+        }
+    }
     if let Some(size) = args.get("screen-size") {
         if args.get("size").is_some() {
             return Err("use either --screen-size or --size".into());
@@ -446,31 +459,35 @@ fn configure(app: &mut App, args: &Args) -> Result<(), String> {
             None => None,
         };
         app.set_viewport(Viewport::screen(w, h, dpi));
-        let zoom = match args.get("zoom") {
-            None => None,
-            Some("min") => Some(i32::MIN),
-            Some("max") => Some(i32::MAX),
-            Some(_) => Some(args.num("zoom", 0)?),
-        };
-        app.stage_zoom(zoom);
-    } else {
-        if args.get("zoom").is_some() {
-            return Err("--zoom requires --screen-size".into());
-        }
-        let (w, h) = match args.get("size") {
-            Some(size) => parse_size("size", size)?,
-            None => (golf_view::W, golf_view::H),
-        };
+        app.stage_zoom(None);
+    } else if let Some(size) = args.get("size") {
+        let (w, h) = parse_size("size", size)?;
         app.set_viewport(Viewport::native(w, h));
     }
-    app.stage_touch(args.get("touch").is_some_and(|v| v != "false"));
-    app.set_muted(args.get("muted") == Some("true"));
-    app.stage_hud(args.get("hud") != Some("false"));
+    if let Some(zoom) = args.get("zoom") {
+        if app.viewport().native {
+            return Err("--zoom requires a physical screen size".into());
+        }
+        app.stage_zoom(Some(match zoom {
+            "min" => i32::MIN,
+            "max" => i32::MAX,
+            _ => args.num("zoom", 0)?,
+        }));
+    }
+    if let Some(touch) = args.get("touch") {
+        app.stage_touch(touch != "false");
+    }
+    if let Some(muted) = args.get("muted") {
+        app.set_muted(muted == "true");
+    }
+    if let Some(hud) = args.get("hud") {
+        app.stage_hud(hud != "false");
+    }
     Ok(())
 }
 
-fn output_scale(args: &Args) -> Result<usize, String> {
-    args.num("scale", if args.get("screen-size").is_some() { 1 } else { 2 })
+fn output_scale(args: &Args, app: &App) -> Result<usize, String> {
+    args.num("scale", if app.viewport().native { 2 } else { 1 })
 }
 
 /// `--preview SHOT`: set up the shot as the player would, previewing its power.
@@ -489,8 +506,9 @@ fn stage_preview(app: &mut App, args: &Args) -> Result<(), String> {
     .map_err(|e| format!("--preview: {e}"))
 }
 
-fn write_frame_png(args: &Args, path: &Path, frame: Canvas) -> Result<(), String> {
-    let scale = output_scale(args)?;
+fn write_frame_png(args: &Args, path: &Path, app: &mut App) -> Result<(), String> {
+    let scale = output_scale(args, app)?;
+    let frame = app.frame();
     match parse_crop(args)? {
         Some(crop) => write_png(path, &crop_canvas(&frame, crop)),
         None if scale > 1 => write_png(path, &frame.upscaled(scale)),
@@ -643,13 +661,17 @@ fn record_cues(timeline: &mut Option<Vec<serde_json::Value>>, tick: u64, events:
 
 fn stage_ball(app: &mut App, args: &Args) -> Result<(), String> {
     if let Some(position) = args.get("ball") {
-        let (x, y) = position.split_once(',')
-            .and_then(|(x, y)| Some((x.trim().parse::<f32>().ok()?, y.trim().parse::<f32>().ok()?)))
-            .filter(|(x, y)| x.is_finite() && y.is_finite())
+        let (x, y) = parse_pair(position)
             .ok_or("--ball: expected finite world coordinates x,y")?;
         app.stage_ball(x, y).map_err(|e| format!("--ball: {e}"))?;
     }
     Ok(())
+}
+
+fn parse_pair(value: &str) -> Option<(f32, f32)> {
+    let (x, y) = value.split_once(',')?;
+    let (x, y) = (x.trim().parse::<f32>().ok()?, y.trim().parse::<f32>().ok()?);
+    (x.is_finite() && y.is_finite()).then_some((x, y))
 }
 
 /// Queue a relief or unplayable decision and run the tick that applies it.
@@ -663,22 +685,34 @@ fn decide(app: &mut App, input: RoundInput) -> Result<Vec<Event>, String> {
 }
 
 fn cmd_run(args: &Args) -> Result<(), String> {
-    if let Some(screen) = args.get("screen").filter(|s| *s != "relief") {
+    let loaded = state::load(args)?;
+    if let Some(screen) = args.get("screen").filter(|s| *s != "relief" && loaded.is_none()) {
         return match screen {
             "runstart" | "offer" | "route" | "runintro" | "runstatus" | "runend" => run::stage(args, screen),
             _ => round::stage(args, screen),
         };
     }
-    let (world, shots) = setup(args)?;
-    let pouch = run::staged_items(args, &world.clubs)?;
-    let mut app = App::for_hole(world, pouch);
+    let (mut app, shots) = if let Some(mut app) = loaded {
+        if let Some(screen) = args.get("screen").filter(|s| *s != "relief") {
+            state::stage_screen(&mut app, screen)?;
+        }
+        if args.get("items").is_some() {
+            let cards = run::staged_items(args, &app.content().clubs)?;
+            app.stage_items(cards);
+        }
+        (app, parse_shots(args)?)
+    } else {
+        let (path, world, shots) = setup(args)?;
+        let pouch = run::staged_items(args, &world.clubs)?;
+        (App::for_hole_at(path, world, pouch), shots)
+    };
     configure(&mut app, args)?;
     stage_ball(&mut app, args)?;
     let mut rec = Recorder {
         dir: args.get("frames").map(PathBuf::from),
         sheet: args.get("contact").map(|_| Vec::new()),
         every: args.num("every", 4)?.max(1),
-        scale: output_scale(args)?,
+        scale: output_scale(args, &app)?,
         n: 0,
         failure: None,
     };
@@ -691,7 +725,10 @@ fn cmd_run(args: &Args) -> Result<(), String> {
     }
     let mut reports = Vec::new();
     let mut skipped = 0;
-    let implicit_replay = args.get("replay").is_none()
+    if !shots.is_empty() && (app.round_screen().is_some() || app.run_screen().is_some()) {
+        return Err("use play --script to continue from a menu".into());
+    }
+    let implicit_replay = args.get("state").is_none() && args.get("replay").is_none()
         && shots.iter().all(|command| matches!(command, Command::Swing(_)));
     let mut relief = Vec::new();
     let mut items_used = Vec::new();
@@ -735,7 +772,8 @@ fn cmd_run(args: &Args) -> Result<(), String> {
                     ScriptAction::UseItem { slot } => {
                         let id = match &app.play() {
                             Play::Hole { pouch, .. } => pouch.get(slot).map(|card| card.id.clone()),
-                            _ => None,
+                            Play::Run(run) => run.pouch().nth(slot).map(|card| card.id.clone()),
+                            Play::Round(_) => None,
                         };
                         app.use_item(slot)
                             .map_err(|e| if id.is_none() { format!("{e} (use --items to stage the pouch)") } else { e })
@@ -789,7 +827,9 @@ fn cmd_run(args: &Args) -> Result<(), String> {
         }
         app.stage_relief_distance(d);
     }
-    app.stage_pouch_focus(args.get("pouch-focus").and_then(|i| i.parse().ok()));
+    if let Some(slot) = args.get("pouch-focus") {
+        app.stage_pouch_focus(Some(slot.parse().map_err(|_| "--pouch-focus: expected a slot number")?));
+    }
     if let Some(t) = args.get("toast") {
         app.stage_toast(t);
     }
@@ -797,10 +837,10 @@ fn cmd_run(args: &Args) -> Result<(), String> {
         stage_meter(&mut app, m)?;
     }
     if let Some(f) = args.get("png") {
-        let frame = app.frame();
-        write_frame_png(args, Path::new(f), frame)?;
+        write_frame_png(args, Path::new(f), &mut app)?;
     }
     app.prepare();
+    state::dump(&app, args)?;
     let dispersion = app.ui().dispersion;
     let world = app.world();
 
@@ -847,7 +887,7 @@ fn club_ids(world: &World, only: Option<&str>) -> Vec<String> {
 }
 
 fn cmd_best(args: &Args) -> Result<(), String> {
-    let (mut world, shots) = setup(args)?;
+    let (_, mut world, shots) = setup(args)?;
     let mut pouch = run::staged_items(args, &world.clubs)?;
     for command in &shots {
         match command {
@@ -883,7 +923,7 @@ fn cmd_best(args: &Args) -> Result<(), String> {
 
 /// Frame-cost budget check: render N frames of the idle hole with the aim preview.
 fn cmd_bench(args: &Args) -> Result<(), String> {
-    let (world, _) = setup(args)?;
+    let (_, world, _) = setup(args)?;
     let n: u32 = args.num("frames", 300)?;
     let mut app = App::for_hole(world, Vec::new());
     configure(&mut app, args)?;

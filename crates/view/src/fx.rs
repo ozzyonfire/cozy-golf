@@ -6,13 +6,14 @@ use crate::{Camera, Rgba, Z_PX, snap};
 use golf_sim::rng::Rng;
 use golf_sim::{DT, Event, Phase, Surface, V3, World, math};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 enum Debris {
     Grass,
     Sand,
     Spray,
 }
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Particle {
     pos: V3,
     vel: V3,
@@ -22,12 +23,13 @@ struct Particle {
     kind: Debris,
 }
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Splash {
     at: V3,
     tick: u64,
 }
 
-#[derive(Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Fx {
     parts: Vec<Particle>,
     trail: Vec<(u64, V3)>,
@@ -112,7 +114,7 @@ impl Fx {
         if world.phase == Phase::Moving && world.ball.airborne && world.shot_ticks.is_multiple_of(2) {
             self.trail.push((world.tick, world.ball.pos));
         }
-        self.trail.retain(|(tick, _)| world.tick - tick < TRAIL_TICKS);
+        self.trail.retain(|(tick, _)| world.tick.saturating_sub(*tick) < TRAIL_TICKS);
     }
 
     pub fn cup_age(&self, tick: u64) -> Option<u64> {
@@ -138,7 +140,7 @@ impl Fx {
 
     pub fn draw_trail(&self, c: &mut Canvas, cam: &Camera, lift: f32, tick: u64) {
         for &(at, pos) in &self.trail {
-            let age = tick - at;
+            let age = tick.saturating_sub(at);
             if age < 2 {
                 continue;
             }
@@ -151,7 +153,7 @@ impl Fx {
     pub fn draw(&self, c: &mut Canvas, cam: &Camera, tick: u64) {
         if let Some(splash) = &self.splash {
             let (x, y) = snap(cam.project(splash.at));
-            let age = tick - splash.tick;
+            let age = tick.saturating_sub(splash.tick);
             for delay in [0, 7] {
                 if (delay..delay + 30).contains(&age) {
                     let t = (age - delay) as f32 / 30.0;

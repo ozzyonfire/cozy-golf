@@ -11,7 +11,7 @@ in `docs/ENGINE.md`; read it before changing architecture.
 | crate | role | may depend on |
 |---|---|---|
 | `crates/sim` (`golf-sim`) | rules + physics: `World::step(Option<&Swing>) -> Vec<Event>` at a fixed 60 Hz | serde, libm only |
-| `crates/view` (`golf-view`) | `Scene` → pixels, all software at the native size (phone portrait 195×422 reference, adapts per device): cached terrain layer (per-pixel materials, animated water + cloud shadows), depth-sorted sprites, fx, in-canvas HUD | sim |
+| `crates/view` (`golf-view`) | `Scene` → pixels, all software at the native size (phone portrait 195×422 reference, adapts per device): cached terrain layer (per-pixel materials, animated water + cloud shadows), depth-sorted sprites, fx, in-canvas HUD | sim, serde |
 | `crates/app` (`golf-app`) | everything the player interacts with, headless: `App::input(Input)`, `App::tick(dt)`, `App::render()`/`ui()`; target, AUTO club, spin, shot type, meter taps, pointer/pinch/key gestures, relief panel, menus, preview cache, camera; queues sound cues and file `Request`s for the host | sim, view, serde |
 | `crates/driver` (`golf-driver`) | headless CLI: validate / run / play / best / autoplay, JSON out, PNG screenshots; stages every screen through `App` | sim, view, app |
 | `crates/game` (`golf`) | thin macroquad host: maps window/touch/mouse/keys to `golf_app::Input`, ticks the app, uploads its canvases, plays sounds, reads and writes records and replays | sim, view, app, macroquad |
@@ -64,6 +64,10 @@ cargo drive run --replay replays/01_willow_bend.json --png out/r.png   # replay 
 cargo drive round --replay replays/latest-round.json --png out/round.png
 cargo drive play --script content/scripts/01_meter_swing.json --touch true  # taps, keys, waits, PNGs
 cargo drive play --hole content/holes/01_willow_bend.json --script s.json --png out/s.png
+cargo drive play --script content/scripts/01_meter_swing.json --dump-state out/rest.json
+cargo drive run --state out/rest.json --png out/restored.png
+cargo drive play --state out/rest.json --script s.json --dump-state out/next.json
+cargo drive run --hole content/holes/01_willow_bend.json --wind -0.5,1 --png out/wind.png
 cargo drive run --screen title --png out/title.png      # also intro, holed, scorecard, summary
 cargo drive run --screen offer --screen-size 1170x2532 --zoom max --png out/offer.png
 cargo drive run --screen route --seed 1 --size 195x422 --touch true --png out/route.png
@@ -134,6 +138,15 @@ starting position or change when a run reaches an offer. Use `--content` to
 point the driver at the original clubs and run content, and use the original
 hole JSON where applicable. To reproduce the old physics as well, run the
 driver from the original revision.
+
+`run` and `play` both accept `--wind x,y`, `--state FILE`, and
+`--dump-state FILE`. The state supplies the starting position, and explicit
+staging options such as `--wind` and `--preview` apply to it. Use the same
+content when loading, including the original hole file for a single-hole state.
+Save after the ball has settled. A snapshot includes pending relief and starts
+with the swing meter idle. In the native game, F6 writes `out/state-<n>.json`.
+In the browser, F6 or touching the course with three fingers logs the JSON
+to the developer console.
 
 ## Content format (holes)
 
@@ -444,6 +457,6 @@ cargo drive run --hole content/holes/03_lily_pond.json \
 
 ## Builds
 
-- Native: `cargo play` (F5 reloads content from disk; finishing a round writes `replays/latest-round.json`).
+- Native: `cargo play` (F5 reloads content from disk; F6 saves a state; finishing a round writes `replays/latest-round.json`).
 - Web preview: `scripts/web.sh [serve|zip]` → `web/dist/` (index.html + gl.js + golf.wasm).
   The zip uploads to itch.io as an HTML5 game.

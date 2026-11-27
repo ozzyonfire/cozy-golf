@@ -21,7 +21,7 @@ pub enum ReliefChoice {
     Replay,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReliefReason {
     Water,
@@ -38,7 +38,7 @@ pub struct ReliefOptions {
     pub replay: V3,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ReliefTaken {
     pub reason: ReliefReason,
     pub choice: ReliefChoice,
@@ -46,7 +46,7 @@ pub struct ReliefTaken {
     pub strokes: u32,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub(crate) struct Pending {
     pub reason: ReliefReason,
     pub reference: V3,

@@ -50,6 +50,7 @@ pub enum Key {
     D,
     E,
     F,
+    F6,
     G,
     J,
     K,
@@ -157,6 +158,17 @@ impl App {
                 _ => self.touch_id == Some(id),
             }
         };
+        if matches!(self.gesture, Gesture::Snapshot) {
+            if self.fingers.is_empty() {
+                self.gesture = Gesture::Idle;
+            }
+            return;
+        }
+        if id != MOUSE && matches!(ptr, Ptr::Down(_)) && self.fingers.len() == 3 && self.in_play() {
+            self.gesture = Gesture::Snapshot;
+            self.request_state();
+            return;
+        }
         if self.in_play() && self.pinch() {
             return;
         }
@@ -210,6 +222,10 @@ impl App {
     }
 
     fn key(&mut self, key: Key) {
+        if key == Key::F6 {
+            self.request_state();
+            return;
+        }
         if key == Key::M {
             self.toggle_mute();
             return;

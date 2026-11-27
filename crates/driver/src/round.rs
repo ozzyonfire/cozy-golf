@@ -10,8 +10,7 @@ fn write_frame(args: &Args, app: &mut App) -> Result<(), String> {
     let Some(path) = args.get("png") else {
         return Ok(());
     };
-    let frame = app.frame();
-    write_frame_png(args, Path::new(path), frame)
+    write_frame_png(args, Path::new(path), app)
 }
 
 fn relief_event(event: &Event) -> Option<golf_sim::ReliefTaken> {
@@ -168,7 +167,7 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
         world.ball.pos = world.hole.cup;
         world.strokes = scores[index].strokes.unwrap_or(world.hole.par);
     }
-    let mut app = App::for_hole(world, Vec::new());
+    let mut app = App::for_hole_at(paths[index].to_string_lossy().into_owned(), world, Vec::new());
     configure(&mut app, args)?;
     app.stage_scores(ScoreStage {
         index,
@@ -179,6 +178,7 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
     app.show(screen);
     app.stage_page(args.num("page", 0)?);
     write_frame(args, &mut app)?;
+    super::state::dump(&app, args)?;
     print_json(
         &serde_json::json!({ "screen": name, "scores": scores, "total": total, "vs_par": total.vs_par() }),
     );

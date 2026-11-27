@@ -43,7 +43,7 @@ pub const Z_PX: f32 = 14.0;
 /// The ball sprite's centre sits this far (world units) above its position.
 const BALL_LIFT: f32 = 2.0 / Z_PX;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Rgba(pub u8, pub u8, pub u8, pub u8);
 
 pub type P = (f32, f32);

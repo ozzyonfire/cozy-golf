@@ -90,6 +90,7 @@ fn three_meter_taps_swing_and_the_ball_moves() {
     assert!(app.meter().is_none());
     assert_eq!(app.world().strokes, 1);
     assert_ne!(app.world().ball.pos, start, "the ball should be moving");
+    assert!(app.snapshot().is_err(), "a moving ball cannot be saved");
     script(&mut app, r#"[{"wait": 12}]"#);
     assert_eq!(app.world().phase, Phase::Aiming, "the ball comes to rest");
     assert!(app.world().ball.pos.dist_xy(start) > 5.0);
@@ -134,4 +135,106 @@ fn title_menu_starts_the_round_by_tap() {
     assert!(app.round_screen().is_none());
     let target = Target::cup(app.world());
     assert_eq!(app.target(), target);
+}
+
+fn round_trip(app: &mut App) -> App {
+    // Compare the composited pixels directly, including the HUD and effects.
+    let frame = app.frame();
+    let json = serde_json::to_vec_pretty(&app.snapshot().unwrap()).unwrap();
+    let state = serde_json::from_slice(&json).unwrap();
+    let mut loaded = App::from_state(state, app.content().clone()).unwrap();
+    assert_eq!(json, serde_json::to_vec_pretty(&loaded.snapshot().unwrap()).unwrap());
+
+    let restored_frame = loaded.frame();
+    assert_eq!((frame.w, frame.h), (restored_frame.w, restored_frame.h));
+    assert!(frame.px == restored_frame.px, "the saved and restored frames differ");
+    loaded
+}
+
+#[test]
+fn snapshot_restores_hole_play_and_the_hotkey_requests_a_file() {
+    let mut app = willow();
+    app.stage_wind(golf_sim::V3::new(-0.5, 1.0, 0.0));
+    script(&mut app, r#"[{"tap":"club_down"},{"key":"t"},{"key":"b"},{"hold":"left","secs":0.25}]"#);
+    app.stage_touch(true);
+    let loaded = round_trip(&mut app);
+    assert_eq!(loaded.club().id, app.club().id);
+    assert!(!loaded.is_auto_club());
+    assert_eq!(loaded.target(), app.target());
+    assert_eq!(loaded.spin(), app.spin());
+    assert_eq!(loaded.shot_type(), ShotType::Punch);
+    assert_eq!(loaded.world().wind, app.world().wind);
+
+    script(&mut app, r#"[{"key":"f6"},{"key":"f6"}]"#);
+    let requests = app.drain_requests();
+    for (i, request) in requests.iter().enumerate() {
+        let crate::Request::SaveState { path, state } = request else {
+            panic!("expected a file request");
+        };
+        assert_eq!(path, &format!("out/state-{}.json", i + 1));
+        assert_eq!(serde_json::to_vec(&**state).unwrap(), serde_json::to_vec(&app.snapshot().unwrap()).unwrap());
+    }
+    assert_eq!(requests.len(), 2);
+
+    let target = app.target();
+    for id in 0..3 {
+        app.input(crate::Input::PointerDown { id, x: 70.0 + id as f32 * 10.0, y: 180.0 });
+    }
+    for id in 0..3 {
+        app.input(crate::Input::PointerUp { id, x: 70.0 + id as f32 * 10.0, y: 180.0 });
+    }
+    assert_eq!(app.target(), target, "releasing the gesture leaves the aim alone");
+    assert!(matches!(app.drain_requests().as_slice(),
+        [crate::Request::SaveState { path, .. }] if path == "out/state-3.json"));
+}
+
+#[test]
+fn snapshot_restores_pending_relief_and_replays_the_same_drop() {
+    let mut app = willow();
+    app.stage_ball(7.5, 11.5).unwrap();
+    script(&mut app, r#"[{"tap":"unplayable"},{"wait":0.05}]"#);
+    assert_eq!(app.world().phase, Phase::Relief);
+    let mut loaded = round_trip(&mut app);
+    let drop = r#"[{"tap":"drop_beside"},{"wait":0.1}]"#;
+    script(&mut app, drop);
+    script(&mut loaded, drop);
+    assert_eq!(app.world().ball.pos, loaded.world().ball.pos);
+    assert_eq!(app.world().phase, Phase::Aiming);
+    assert_eq!(app.world().strokes, loaded.world().strokes);
+}
+
+#[test]
+fn snapshot_restores_acorn_trail_with_an_earned_pouch_item() {
+    use golf_sim::run::{Run, RunInput};
+
+    let mut content = willow().content().clone();
+    content.run = Some(golf_sim::content::parse_run_content(
+        "run.json", include_str!("../../../content/run.json"), &content.clubs,
+    ).unwrap());
+    let mut run = Run::new(1, &content.clubs, content.run.clone().unwrap()).unwrap();
+    // Seed 1's opening hole. Take the consumable in the third slot, then the
+    // second route so the snapshot also needs the alternate hole's seed.
+    for (club, aim_deg, power) in [
+        ("driver", -87.0, 0.95),
+        ("mid_iron", -86.80602, 0.9),
+        ("putter", -39.702904, 0.24),
+    ] {
+        run.apply(RunInput::Swing(Swing {
+            club: club.into(), aim_deg, power, accuracy: 0.0, spin: Spin::NONE, shot_type: ShotType::Normal,
+        })).unwrap();
+    }
+    run.apply(RunInput::Choose { index: 2 }).unwrap();
+    run.apply(RunInput::ChooseRoute { index: 1 }).unwrap();
+    assert_eq!(run.index(), 1);
+    assert_eq!(run.pouch().len(), 1);
+
+    let mut app = App::with_play(content, crate::Play::Run(Box::new(run)));
+    app.stage_pouch_focus(Some(0));
+    app.set_viewport(crate::Viewport::screen(390, 844, Some(2.0)));
+    script(&mut app, r#"[{"wait":0.5},{"hold":"right","secs":0.25}]"#);
+    let mut loaded = round_trip(&mut app);
+    assert_eq!(loaded.run().unwrap().index(), 1);
+    assert_eq!(loaded.ui().pouch.len(), 1);
+    assert_eq!(loaded.use_item(0).unwrap(), app.use_item(0).unwrap());
+    assert_eq!(serde_json::to_vec(&loaded.snapshot().unwrap()).unwrap(), serde_json::to_vec(&app.snapshot().unwrap()).unwrap());
 }

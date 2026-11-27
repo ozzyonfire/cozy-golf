@@ -28,7 +28,7 @@ impl RoundReplay {
     pub const VERSION: u32 = 2;
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HoleScore {
     pub name: String,
     pub par: u32,
@@ -67,7 +67,30 @@ pub struct Round {
     inputs: Vec<RoundInput>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RoundPosition {
+    pub index: usize,
+    scores: Vec<HoleScore>,
+    inputs: Vec<RoundInput>,
+}
+
 impl Round {
+    pub fn position(&self) -> RoundPosition {
+        RoundPosition { index: self.index, scores: self.scores.clone(), inputs: self.inputs.clone() }
+    }
+
+    pub fn restore_position(&mut self, position: RoundPosition, world: World) -> Result<(), &'static str> {
+        if position.index >= self.holes.len() || position.scores.len() != self.holes.len() {
+            return Err("round position does not match the course");
+        }
+        self.holes[position.index] = world.hole.clone();
+        self.index = position.index;
+        self.scores = position.scores;
+        self.inputs = position.inputs;
+        self.world = world;
+        Ok(())
+    }
+
     pub fn new(holes: Vec<Hole>, clubs: Vec<Club>, seed: u64) -> Result<Self, &'static str> {
         Self::new_with(holes, |hole| World::new(hole, clubs, seed))
     }
@@ -102,6 +125,15 @@ impl Round {
 
     pub fn world(&self) -> &World {
         &self.world
+    }
+
+    pub(crate) fn hole_at(&self, index: usize) -> &Hole {
+        &self.holes[index]
+    }
+
+    /// Override the current hole's generated or authored wind.
+    pub fn set_wind(&mut self, wind: crate::math::V3) {
+        self.world.wind = wind;
     }
 
     pub(crate) fn use_item(&mut self, effect: crate::content::ItemEffect) -> Result<(), &'static str> {
