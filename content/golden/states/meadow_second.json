@@ -1,0 +1,110 @@
+{
+  "version": 1,
+  "source": {
+    "kind": "hole",
+    "path": "content/holes/02_meadow.json",
+    "pouch": []
+  },
+  "world": {
+    "seed": 1,
+    "ball": {
+      "x": 5.438554,
+      "y": 9.437664,
+      "z": 0.25
+    },
+    "phase": "aiming",
+    "strokes": 1,
+    "wind": {
+      "x": -0.9827286,
+      "y": 0.30005363,
+      "z": 0.0
+    },
+    "tick": 681,
+    "last_rest": {
+      "x": 2.5,
+      "y": 19.5,
+      "z": 0.640625
+    },
+    "relief": null,
+    "legacy_penalties": false,
+    "shot_item": null,
+    "previous_shot": {
+      "at": {
+        "x": 2.5,
+        "y": 19.5,
+        "z": 0.640625
+      },
+      "strokes": 0,
+      "water_skip_used": false,
+      "mulligan_used": false
+    },
+    "water_skip_used": false,
+    "mulligan_used": false
+  },
+  "club": "wedge",
+  "auto_club": true,
+  "target": {
+    "aim_deg": -66.18913,
+    "distance": 7.583115
+  },
+  "spin": {},
+  "shot_type": "normal",
+  "relief_distance": 0.0,
+  "pouch_focus": null,
+  "toast": null,
+  "round_screen": null,
+  "run_screen": null,
+  "score_page": 0,
+  "holed_left": 0.0,
+  "tick_remainder": 0.0,
+  "pending": null,
+  "bests": {
+    "holes": [
+      null
+    ],
+    "round": null
+  },
+  "run_seed": 1,
+  "viewport": {
+    "w": 195,
+    "h": 422,
+    "dpi": null,
+    "native": true
+  },
+  "touch": false,
+  "muted": false,
+  "zoom": 0,
+  "putt_zoom": null,
+  "rig": {
+    "centre": [
+      167.26256,
+      162.00009
+    ],
+    "manual": false,
+    "snapped": true,
+    "putting": false,
+    "view": [
+      195.0,
+      422.0
+    ],
+    "ui_to_world": 1.0,
+    "landing_offset": [
+      0.0,
+      0.0
+    ],
+    "landing_in_gap": false
+  },
+  "fx": {
+    "parts": [],
+    "trail": [],
+    "splash": null,
+    "holed_at": null,
+    "rng": 8166725934087911068
+  },
+  "staged_hud": true,
+  "staged_power": null,
+  "staged_pouch": null,
+  "staged_scores": null,
+  "staged_zoom": null,
+  "wind_override": null
+}
