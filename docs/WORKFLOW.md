@@ -139,9 +139,26 @@ debug-built binary.
 
 ### 8. Run balance has no signal
 
+**Status: done.** `runsim` reports where each run ends, its hole scores and
+acorn changes, and the upgrades it picked. `scripts/verify.sh` summarizes ten
+seeds in one line and fails on simulation errors. Running out of acorns is
+a balance result.
+
 `runsim --picks first` completed 5 of 10 seeds before the mechanics tuning
-pass and 10 of 10 after it, so the casual bot is now a weak balance signal. Report
-where runs end (hole, reason, acorns) so balance changes can be judged.
+pass and 10 of 10 after it. The wider baseline below uses
+`cargo drive runsim --seeds 1..50 --skill casual --picks POLICY` once per
+policy on the 4-core dev box (warm `drive` build).
+
+| Policy | Complete | Ending holes (hole: count) | Mean vs par | P10 / P50 / P90 vs par | Mean final acorns | Time |
+|---|---:|---|---:|---|---:|---:|
+| `first` | 49/50 (98%) | 3: 1, 9: 49 | +7.38 | +4 / +8 / +10.1 | 6.20 | 1.46 s |
+| `random` | 48/50 (96%) | 7: 2, 9: 48 | +7.38 | +4 / +7 / +10 | 7.26 | 1.42 s |
+| `item` | 44/50 (88%) | 6: 1, 7: 3, 8: 1, 9: 45 | +7.60 | +5 / +8 / +11 | 5.52 | 1.46 s |
+
+The casual bot usually finishes despite averaging more than seven over par.
+On the same first routes, the bot ran out of acorns more often when it
+prioritized consumables, suggesting the first-slot upgrades better support
+this bot's play.
 
 ## Agent workflow
 
@@ -169,4 +186,4 @@ where runs end (hole, reason, acorns) so balance changes can be judged.
 | 6 | CI (`verify.sh` + wasm build) | done (`.github/workflows/ci.yml`) |
 | 7 | Faster tests | done (~9.4 s → ~4.3 s) |
 | 5 | Golden images | small, any time |
-| 8 | Run-end reporting | with the next balance pass |
+| 8 | Run-end reporting | done (per-run and batch reports in `runsim`) |

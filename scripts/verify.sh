@@ -40,11 +40,17 @@ bench=$($D bench --hole content/holes/05_foxglove_ridge.json | python3 -c 'impor
 if [ "${VERIFY_BENCH:-}" = report ]; then step bench "$bench (report only)"
 else step bench "$bench"; [[ $bench == ok* ]] || fail=1; fi
 
-done=0
-for seed in $(seq 1 10); do
-  phase=$($D runsim --seed "$seed" --skill casual --picks first | python3 -c 'import json,sys; print(json.load(sys.stdin)["phase"])')
-  [ "$phase" = complete ] && done=$((done + 1))
-done
-step runsim "$done/10 casual runs complete"
+if out=$($D runsim --seeds 1..10 --skill casual --picks first 2>&1) &&
+   summary=$(python3 -c 'import json,sys
+d=json.load(sys.stdin)
+ends=",".join(f"{hole}:{count}" for hole,count in d["end_holes"].items())
+print(f"{d['"'"'completed'"'"']}/{d['"'"'runs'"'"']} complete, ends {{{ends}}}, "
+      f"score {d['"'"'score_vs_par'"'"']['"'"'mean'"'"']:+.1f} vs par, acorns {d['"'"'mean_acorns'"'"']:.1f}")' <<<"$out"); then
+  step runsim "$summary"
+else
+  step runsim FAIL
+  head -20 <<<"$out"
+  fail=1
+fi
 
 exit $fail

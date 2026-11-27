@@ -74,6 +74,9 @@ cargo drive run --screen route --seed 1 --size 195x422 --touch true --png out/ro
 cargo drive run --screen runintro --seed 1 --png out/runintro.png
 cargo drive runsim --seed 1 --skill casual --picks first --out out/trail.json
 cargo drive runsim --seed 2 --skill casual --picks item --out out/items.json
+cargo drive runsim --seeds 1..50 --skill casual --picks first # inclusive range, one aggregate JSON line
+cargo drive runsim --seeds 1..50 --skill casual --picks random # random routes and upgrade pick rates
+cargo drive runsim --seeds 1..50 --skill casual --picks item   # prefer consumables
 cargo drive run --screen runstatus --seed 2 --items still_air,sand_rake \
   --pouch-focus 0 --touch true --png out/pouch.png
 cargo drive runsim --replay out/trail.json              # replay the exact swings and choices
@@ -422,6 +425,13 @@ cargo drive run --hole content/holes/03_lily_pond.json \
 - `runsim --picks random` picks both upgrades and routes with a seeded RNG.
   `first`, `relic`, `club`, and `item` take the first route. The JSON includes selected
   cards in `routes` and the modifier on each reached hole.
+- `runsim` reports the ending hole (one-based), reason and acorns in `end`.
+  An in-progress replay has `end: null`. Each reached hole reports its score
+  vs par and actual acorns credited or deducted, including the balance cap.
+  `total_vs_par` includes the strokes and par of a reached, unfinished hole.
+  Batch mode summarizes that score across all seeds with mean and linearly
+  interpolated p10, p50, and p90. Upgrade pick rates divide picks by offers
+  and are null for cards never offered.
 
 ### Consumable pouch
 
