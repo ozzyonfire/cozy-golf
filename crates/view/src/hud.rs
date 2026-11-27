@@ -249,13 +249,17 @@ pub fn layout(w: usize, h: usize, club: &str, show_shot_controls: bool, touch: b
         cy: h as f32 - 21.5,
         r: SPIN_RADIUS,
     });
-    // The meter only shows while swinging, so it shares space with the shot
-    // selector, just clear of the SWING button's top edge.
-    let meter_y = (swing.cy - swing.r) as i32 - 14;
     let shot_w = ((w - 64) / 3).clamp(25, 40);
     // Two 22 px club hits reach up to h - 44. Move the painted shot row
     // four pixels up and add two pixels of hit area along its top edge.
     let shots_y = club.y - 23 - if touch { 4 } else { 0 };
+    // The meter shows while aiming too, so it has its own row above the shot
+    // selector (or just clear of the SWING button's top edge for putts).
+    let meter_y = if show_shot_controls {
+        shots_y - 17
+    } else {
+        (swing.cy - swing.r) as i32 - 14
+    };
     let shot_buttons = show_shot_controls.then(|| std::array::from_fn(|i| Rect {
         x: 6 + i as i32 * shot_w, y: shots_y, w: shot_w, h: 20,
     }));
@@ -269,14 +273,9 @@ pub fn layout(w: usize, h: usize, club: &str, show_shot_controls: bool, touch: b
         // Portrait and narrow screens: under the wind card, out of the thumb zone.
         Rect { x: w - 32, y: 6 + CARD_H + 4, w: 26, h: 26 }
     };
-    // Pouch and UNPLAYABLE sit just above the shot selector (or the club
-    // card for putts); both hide while the meter runs.
-    let extras_y = if show_shot_controls {
-        shots_y - 27
-    } else {
-        // With no shot row, clear the top of SWING on the right as well.
-        (swing.cy - swing.r).floor() as i32 - 24
-    };
+    // Pouch and UNPLAYABLE sit just above the meter's panel; both hide
+    // while the meter runs.
+    let extras_y = meter_y - 31;
     Layout {
         swing,
         club,
@@ -504,15 +503,16 @@ fn meter(c: &mut Canvas, r: Rect, ui: &State<'_>) {
         let (s0, s1) = (x_of(-ui.window.sweet), x_of(ui.window.sweet));
         c.rect(s0, r.y, (s1 - s0).max(1), r.h, GRASS[4]);
     }
-    // Power fill.
-    let fill_to = ui.meter.map(|m| m.power().unwrap_or(m.cursor.max(0.0)));
-    if let Some(p) = fill_to {
-        let (a, b) = (x_of(0.0), x_of(p));
-        let locked = ui.meter.and_then(|m| m.power()).is_some();
-        for x in a..b {
-            let col = power_color((x - a) as f32 / (x_of(1.0) - a).max(1) as f32);
-            c.rect(x, r.y + 2, 1, r.h - 4, if locked { mix(col, CREAM, 0.35) } else { col });
-        }
+    // Power fill. Before the swing, a faint fill shows how far the cursor
+    // needs to travel for the target.
+    let (fill_to, fade) = match ui.meter {
+        Some(m) => (m.power().unwrap_or(m.cursor.max(0.0)), if m.power().is_some() { 0.35 } else { 0.0 }),
+        None => (ui.target_power, 0.6),
+    };
+    let (a, b) = (x_of(0.0), x_of(fill_to));
+    for x in a..b {
+        let col = power_color((x - a) as f32 / (x_of(1.0) - a).max(1) as f32);
+        c.rect(x, r.y + 2, 1, r.h - 4, mix(col, CREAM, fade));
     }
     for k in 1..4 {
         c.rect(x_of(k as f32 / 4.0), r.y + r.h - 3, 1, 3, INK);
@@ -844,8 +844,8 @@ pub(crate) fn draw(c: &mut Canvas, ui: &State<'_>, show_sound: bool) {
         // Swing button (bottom-right).
         swing_button(c, lay.swing, ui, ui.phase == Phase::Aiming);
 
-        // Swing meter (while swinging).
-        if ui.meter.is_some() {
+        // Swing meter: idle while aiming, showing the power the target needs.
+        if ui.meter.is_some() || ui.phase == Phase::Aiming {
             meter(c, lay.meter, ui);
         }
 

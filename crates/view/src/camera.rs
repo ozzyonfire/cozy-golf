@@ -173,8 +173,8 @@ fn smooth2(x: P, goal: P, vel: &mut P, secs: f32) -> P {
 /// golfer room; the bottom bar (club card + SWING button) is the taller one.
 const FRAME_MARGIN_X: f32 = 36.0;
 const FRAME_MARGIN_TOP: f32 = 64.0;
-// The shot selector and club card; the meter takes the selector's place.
-const FRAME_MARGIN_BOTTOM: f32 = 76.0;
+// The meter, shot selector and club card.
+const FRAME_MARGIN_BOTTOM: f32 = 94.0;
 // Below the hole, wind and swing hint cards, including their shadows.
 const LANDING_HUD_TOP: f32 = 56.0;
 // Ring on the left and a tag up to six characters wide on the right.

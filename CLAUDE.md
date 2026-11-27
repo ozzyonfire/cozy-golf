@@ -328,7 +328,9 @@ three holes give the player different choices around hazards.
   using the same height gradient as rolling physics. The hole card shows
   the green speed.
 - Three-tap meter (`sim/src/meter.rs`, pure, host passes dt). The meter track
-  appears in place of the shot selector only while it runs. Tap 1 starts,
+  sits in its own row above the shot selector (just above SWING for putts)
+  and shows while aiming too: idle, with a faint fill up to the target's
+  power, so the player sees where the cursor needs to stop. Tap 1 starts,
   the cursor rises 0→1 and bounces back (back at 0 = cancelled); tap 2 locks power
   (the ink notch marks the target's power); the cursor falls toward the white
   sweet line; tap 3 sets `accuracy` (early = hook, late = slice, inside
