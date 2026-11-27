@@ -35,6 +35,13 @@ print(d["verdict"], "par", d["par"], "mean %.2f" % t["mean"], "p90 %g" % t["p90"
   [[ $summary == ok* ]] || fail=1
 done
 
+# Pixel regression: staged scenes vs content/golden/hashes.json.
+if out=$($D golden 2>&1); then
+  step golden "ok ($(grep -oE '"scenes": [0-9]+' <<<"$out" | grep -oE '[0-9]+') scenes)"
+else
+  step golden FAIL; grep -E '^error|^  sheets' <<<"$out"; fail=1
+fi
+
 # The longest hole has the largest terrain cache, so it is the worst case.
 bench=$($D bench --hole content/holes/05_foxglove_ridge.json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["verdict"], "%.2f ms/frame, preview %.2f ms" % (d["frame_ms"], d["preview_sim_ms"]))')
 if [ "${VERIFY_BENCH:-}" = report ]; then step bench "$bench (report only)"

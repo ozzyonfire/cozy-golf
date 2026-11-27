@@ -15,6 +15,7 @@ use std::process::ExitCode;
 
 mod autoplay;
 mod feel;
+mod golden;
 mod r#gen;
 mod play;
 mod round;
@@ -103,6 +104,12 @@ commands:
       The default stroke cap is 10. Unfinished trials score cap + 1.
       --out saves the first trial replay.
 
+  golden [--bless] [--scene NAME[,NAME]]
+      Render the staged scenes in content/golden/scenes.json (driver command
+      lines, captured at --scale 1) and compare each frame with hashes.json.
+      A mismatch writes expected | actual | diff to out/golden/<name>.png and
+      exits non-zero. --bless accepts the new frames and expected PNGs.
+
   gen --seed N [--par 4] [--count K] [--difficulty 0.5] [--size WxH]
       [--png DIR] [--json DIR]
       Generate portrait holes and reroll candidates that miss the autoplay gate.
@@ -129,7 +136,7 @@ impl Args {
             };
             let (key, val) = match key.split_once('=') {
                 Some((k, v)) => (k.to_string(), v.to_string()),
-                None if key == "sfx" && it.peek().is_none_or(|v| v.starts_with("--")) => (key.into(), "true".into()),
+                None if matches!(key, "sfx" | "bless") && it.peek().is_none_or(|v| v.starts_with("--")) => (key.into(), "true".into()),
                 None => (key.to_string(), it.next().ok_or(format!("--{key} needs a value"))?.clone()),
             };
             flags.entry(key).or_default().push(val);
@@ -417,7 +424,21 @@ fn setup(args: &Args) -> Result<(String, World, Vec<Command>), String> {
 
 // ---------------------------------------------------------------- png
 
+thread_local! {
+    /// While `golden` renders a scene, PNG writes land here instead of on disk
+    /// and JSON reports are dropped (see `golden::capture`).
+    static CAPTURE: std::cell::RefCell<Option<HashMap<PathBuf, Canvas>>> = const { std::cell::RefCell::new(None) };
+}
+
 fn write_png(path: &Path, c: &Canvas) -> Result<(), String> {
+    let captured = CAPTURE.with_borrow_mut(|cap| {
+        cap.as_mut()
+            .map(|frames| frames.insert(path.to_path_buf(), Canvas { w: c.w, h: c.h, px: c.px.clone() }))
+            .is_some()
+    });
+    if captured {
+        return Ok(());
+    }
     let err = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| err(&e))?;
@@ -519,6 +540,9 @@ fn write_frame_png(args: &Args, path: &Path, app: &mut App) -> Result<(), String
 // ---------------------------------------------------------------- commands
 
 fn print_json(v: &impl Serialize) {
+    if CAPTURE.with_borrow(Option::is_some) {
+        return;
+    }
     println!("{}", serde_json::to_string_pretty(v).expect("serializable"));
 }
 
@@ -981,6 +1005,7 @@ fn main() -> ExitCode {
         "art" => cmd_art(&args),
         "bench" => cmd_bench(&args),
         "feel" => feel::run(&args),
+        "golden" => golden::run(&args),
         "help" | "--help" | "-h" => {
             print!("{USAGE}");
             Ok(())

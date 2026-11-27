@@ -45,7 +45,7 @@ in `docs/ENGINE.md`; read it before changing architecture.
 ## The loop (use this to verify every change)
 
 `scripts/verify.sh` runs every check below that gates a merge (tests,
-validate, casual autoplay on every hole, bench, ten seeded runs) and prints
+validate, casual autoplay on every hole, golden images, bench, ten seeded runs) and prints
 one line each; `scripts/verify.sh quick` runs tests and validate only.
 `cargo drive` uses the `drive` profile (release without LTO, ~1 s rebuilds).
 CI (`.github/workflows/ci.yml`) runs `scripts/verify.sh` with
@@ -93,7 +93,18 @@ cargo drive run --hole content/holes/01_willow_bend.json --ball 9.55,4.55 \
   --png out/putt.png                                   # stage a putting close-up
 cargo drive art                                        # every sprite on a labelled sheet
 cargo drive bench --hole ...                           # ms per frame vs budget
+cargo drive golden [--scene tee_aim,putt]              # pixel regression vs content/golden
+cargo drive golden --bless                             # accept intended visual changes
 ```
+
+Golden images: `cargo drive golden` renders every scene in
+`content/golden/scenes.json` (ordinary `run`/`play` command lines: round and
+run screens, aim, meter, flight, lies, putting, relief, a `--state` snapshot,
+five device sizes) at `--scale 1` and compares hashes with
+`content/golden/hashes.json`. A mismatch writes expected | actual | diff
+sheets to `out/golden/` and fails. When a visual change is intended, run
+`cargo drive golden --bless` and review the sheets (or the updated PNGs in
+`content/golden/`) before committing. Add a scene for any new screen or HUD state.
 
 Art review loop: change art/palette/terrain → `cargo drive art` and a `--png`
 (plus `--crop` on the detail) → look at it → iterate. For motion use `--contact`.
