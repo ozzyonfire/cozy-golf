@@ -13,6 +13,7 @@ box (4 cores) on 2026-11-26.
 | Stage a state and save a PNG | `cargo drive run --ball … --preview … --png` | 0.04 s |
 | Play a scripted tap/meter session | `cargo drive play --script content/scripts/01_meter_swing.json` | ~1 s |
 | One shot as a contact sheet | `run --shot … --contact --every 5` | 0.1 s |
+| A scripted session as a contact sheet | `play --script … --contact out/s.png` | ~1.5 s |
 | Mid-run pouch screen | `run --screen runstatus --items …` | 0.26 s |
 | 30 seeded casual rounds of a hole | `autoplay --trials 30` | 0.18 s |
 | Golden image check (25 scenes) | `cargo drive golden` | ~1.8 s |
@@ -71,7 +72,10 @@ go away.
 **Status: done.** `cargo drive play --script FILE` drives `App` with taps,
 drags, pinches, keys, holds and waits, and saves PNGs at `png` steps.
 Golden input tests live in `crates/app/src/tests.rs`. Contact sheets of a
-scripted session are not built yet; use `png` steps.
+scripted session are done: `play --script FILE --contact out/s.png` tiles
+the first frame, one frame every 30 ticks (`--every`), one at each `png`
+and `{"mark":"label"}` step and the last, 8 across (`--cols`), each
+labelled with its step, kind and tick; `--crop` zooms each frame.
 
 Built on finding 1: `cargo drive play --script input.json` feeds a timed list
 of taps, drags, keys and waits (HUD or course coordinates, or named HUD

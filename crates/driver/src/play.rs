@@ -3,11 +3,21 @@
 
 use std::path::{Path, PathBuf};
 
-use golf_app::script::Step;
+use golf_app::script::{Point, Step};
 use golf_app::{App, Content};
+use golf_view::raster::Canvas;
 use serde_json::json;
 
-use super::{Args, configure, load_clubs, load_hole, print_json, read, run, setup, stage_ball, stage_preview, write_frame_png};
+use super::{
+    Args, configure, load_clubs, load_hole, parse_crop, print_json, read, run, setup, stage_ball, stage_preview,
+    tile_sheet, write_frame_png, write_png,
+};
+
+/// Default ticks between `play --contact` frames: half a second, so a
+/// 10-second script samples 20 frames and leaves room for `png`/`mark` ones.
+const CONTACT_EVERY: u64 = 30;
+/// Default columns: 8 × 195 px frames keep the sheet about 1600 px wide.
+const CONTACT_COLS: usize = 8;
 
 /// Every hole in the content directory, in course order.
 pub fn load_holes(args: &Args) -> Result<Vec<(String, golf_sim::Hole)>, String> {
@@ -78,21 +88,131 @@ pub fn cmd_play(args: &Args) -> Result<(), String> {
     stage_preview(&mut app, args)?;
     app.render();
 
+    let mut sheet = match args.get("contact") {
+        Some(_) => Some(Contact::new(args)?),
+        None => None,
+    };
+    if let Some(sheet) = &mut sheet {
+        sheet.add(&mut app, "0 start".into());
+    }
     let mut log = vec![state(&app, 0)];
     for (i, step) in steps.iter().enumerate() {
-        app.run_step(step, &mut |app, png| write_frame_png(args, Path::new(png), app))
+        let label = format!("{} {}", i + 1, describe(step));
+        let mut on_tick = |app: &mut App| {
+            if let Some(sheet) = &mut sheet {
+                sheet.tick(app, &label);
+            }
+        };
+        app.run_step_observed(step, &mut |app, png| write_frame_png(args, Path::new(png), app), &mut on_tick)
             .map_err(|e| format!("{path}: step {}: {e}", i + 1))?;
+        if let Some(sheet) = &mut sheet
+            && matches!(step, Step::Png { .. } | Step::Mark { .. })
+        {
+            sheet.add(&mut app, label);
+        }
         log.push(state(&app, i + 1));
     }
     if let Some(png) = args.get("png") {
         write_frame_png(args, Path::new(png), &mut app)?;
     }
+    let contact = match (sheet, args.get("contact")) {
+        (Some(mut sheet), Some(out)) => {
+            sheet.finish(&mut app, steps.len());
+            let canvas = sheet.render(args)?;
+            write_png(Path::new(out), &canvas)?;
+            json!({
+                "path": out,
+                "every": sheet.every,
+                "cols": sheet.cols,
+                "size": [canvas.w, canvas.h],
+                "hash": super::golden::hash(&canvas),
+                "frames": sheet.labels,
+            })
+        }
+        _ => serde_json::Value::Null,
+    };
     super::state::dump(&app, args)?;
     let swings = match app.play() {
         golf_app::Play::Round(round) => json!(round.inputs()),
         golf_app::Play::Run(run) => json!(run.replay().inputs),
         golf_app::Play::Hole { .. } => serde_json::Value::Null,
     };
-    print_json(&json!({ "steps": log, "inputs": swings, "last": app.world().snapshot() }));
+    let mut report = json!({ "steps": log, "inputs": swings, "last": app.world().snapshot() });
+    if !contact.is_null() {
+        report["contact"] = contact;
+    }
+    print_json(&report);
     Ok(())
+}
+
+/// `play --contact`: frames sampled every `every` ticks of the session plus
+/// one at each `png` and `mark` step, each labelled "STEP KIND T<tick>".
+struct Contact {
+    every: u64,
+    cols: usize,
+    tick: u64,
+    /// Tick of the last frame added, so the closing frame isn't a duplicate.
+    last: Option<u64>,
+    frames: Vec<Canvas>,
+    labels: Vec<String>,
+}
+
+impl Contact {
+    fn new(args: &Args) -> Result<Self, String> {
+        Ok(Contact {
+            every: args.num("every", CONTACT_EVERY)?.max(1),
+            cols: args.num("cols", CONTACT_COLS)?.max(1),
+            tick: 0,
+            last: None,
+            frames: Vec::new(),
+            labels: Vec::new(),
+        })
+    }
+
+    fn add(&mut self, app: &mut App, label: String) {
+        self.frames.push(app.frame());
+        self.labels.push(format!("{label} T{}", self.tick));
+        self.last = Some(self.tick);
+    }
+
+    fn tick(&mut self, app: &mut App, label: &str) {
+        self.tick += 1;
+        if self.tick.is_multiple_of(self.every) {
+            self.add(app, label.to_string());
+        }
+    }
+
+    /// Close the sheet on the final frame unless it's already the last one.
+    fn finish(&mut self, app: &mut App, steps: usize) {
+        if self.last != Some(self.tick) {
+            self.add(app, format!("{steps} end"));
+        }
+    }
+
+    fn render(&self, args: &Args) -> Result<Canvas, String> {
+        Ok(tile_sheet(&self.frames, &self.labels, self.cols, parse_crop(args)?, true))
+    }
+}
+
+/// Short label for a step: "tap swing", "wait 0.5", "png aim".
+fn describe(step: &Step) -> String {
+    let point = |p: &Point| match p {
+        Point::Ui([x, y]) => format!("{x},{y}"),
+        Point::World { world: [x, y] } => format!("w{x},{y}"),
+        Point::Named(name) => name.clone(),
+    };
+    let key = |k: &golf_app::Key| serde_json::to_value(k).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+    match step {
+        Step::Tap { tap } => format!("tap {}", point(tap)),
+        Step::Drag { drag } => format!("drag {}>{}", point(&drag.from), point(&drag.to)),
+        Step::Pinch { pinch } => format!("pinch {}>{}", pinch.from, pinch.to),
+        Step::Key { key: k } => format!("key {}", key(k)),
+        Step::Hold { hold, secs } => format!("hold {} {secs}", key(hold)),
+        Step::Wait { wait } => format!("wait {wait}"),
+        Step::Png { png } => {
+            let stem = Path::new(png).file_stem().map(|s| s.to_string_lossy().into_owned());
+            format!("png {}", stem.unwrap_or_else(|| png.clone()))
+        }
+        Step::Mark { mark } => format!("mark {mark}"),
+    }
 }
