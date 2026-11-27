@@ -15,6 +15,7 @@ box (4 cores) on 2026-11-26.
 | One shot as a contact sheet | `run --shot … --contact --every 5` | 0.1 s |
 | Mid-run pouch screen | `run --screen runstatus --items …` | 0.26 s |
 | 30 seeded casual rounds of a hole | `autoplay --trials 30` | 0.18 s |
+| Golden image check (25 scenes) | `cargo drive golden` | ~1.8 s |
 | Every check at once | `scripts/verify.sh` | ~26 s warm, `quick` mode tests + validate only |
 | Workspace tests | `cargo test --workspace` | ~4.3 s warm (was ~9.4 s; ~14 s before `golf-app` got opt-level 3) |
 | CI on a pull request | `.github/workflows/ci.yml` | ~3 min `verify.sh`, ~40 s wasm build (cold cache) |
@@ -98,6 +99,13 @@ after `feel` tables into its PR.
 
 ### 5. No visual regression check
 
+**Status: done.** `cargo drive golden` renders 25 staged scenes from
+`content/golden/scenes.json` in ~1.8 s and compares them with
+`content/golden/hashes.json`; `verify.sh` prints `golden ok (25 scenes)`.
+A mismatch writes `out/golden/<name>.png` (expected | actual | diff) and
+fails; `--bless` accepts the new frames. Expected images are indexed PNGs
+checked in beside the manifest (~0.5 MB for all 25).
+
 Art and HUD changes are verified by looking at PNGs. Nothing notices when an
 unrelated change shifts pixels.
 
@@ -168,5 +176,5 @@ where runs end (hole, reason, acorns) so balance changes can be judged.
 | 3 | State snapshots, `--wind`, copy-state hotkey | done |
 | 6 | CI (`verify.sh` + wasm build) | done (`.github/workflows/ci.yml`) |
 | 7 | Faster tests | done (~9.4 s → ~4.3 s) |
-| 5 | Golden images | small, any time |
+| 5 | Golden images | done (`cargo drive golden`) |
 | 8 | Run-end reporting | with the next balance pass |
