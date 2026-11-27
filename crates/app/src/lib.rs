@@ -43,6 +43,8 @@ const DIST_PER_SEC: f32 = 4.0;
 const AIM_DEG_PER_SEC: f32 = 70.0;
 const MAX_STEPS_PER_FRAME: u32 = 5;
 const TOAST_SECS: f32 = 2.5;
+/// Longest a struck swing waits for the camera to return to the golfer.
+const WINDUP_MAX_SECS: f32 = 1.0;
 /// How long the holed card shows before the scorecard.
 pub const HOLED_SECS: f32 = 2.0;
 
@@ -202,6 +204,9 @@ pub struct App {
     /// staged putting zoom on a native viewport).
     sample_step: usize,
     pending: Option<RoundInput>,
+    /// A struck swing held at the top of the backswing while the camera
+    /// returns to the golfer, with the seconds it has waited.
+    windup: Option<(RoundInput, f32)>,
     pouch_focus: Option<usize>,
     relief_distance: f32,
     acc: f32,
@@ -263,6 +268,7 @@ impl App {
             display: Display::native(view::W, view::H),
             sample_step: 1,
             pending: None,
+            windup: None,
             pouch_focus: None,
             relief_distance: 0.0,
             acc: 0.0,
@@ -440,6 +446,7 @@ impl App {
         if let Some(out) = self.meter.as_mut().and_then(|m| m.advance(dt)) {
             self.finish_swing(out);
         }
+        self.wind_up(dt);
 
         // Fixed-timestep sim.
         let mut all = Vec::new();
@@ -535,6 +542,7 @@ impl App {
         self.meter = None;
         self.gesture = Gesture::Idle;
         self.pending = None;
+        self.windup = None;
         self.pouch_focus = None;
         self.relief_distance = 0.0;
         self.preview = None;
@@ -591,7 +599,18 @@ impl App {
     }
 
     fn aiming(&self) -> bool {
-        self.world().phase == Phase::Aiming && self.pending.is_none()
+        self.world().phase == Phase::Aiming && self.pending.is_none() && self.windup.is_none()
+    }
+
+    /// Release a held swing once the camera shows the golfer, or after
+    /// `WINDUP_MAX_SECS` so a swing never waits long.
+    fn wind_up(&mut self, dt: f32) {
+        let Some((_, waited)) = &mut self.windup else { return };
+        *waited += dt;
+        let waited = *waited;
+        if waited >= WINDUP_MAX_SECS || self.scene.rig.watching_golfer(world_of(&self.play)) {
+            self.pending = self.windup.take().map(|(input, _)| input);
+        }
     }
 
     /// SWING button / Space / any tap while the meter runs: start the meter,
@@ -641,7 +660,15 @@ impl App {
                 if let Some(strike) = strike {
                     self.toast(strike);
                 }
-                self.pending = Some(RoundInput::Swing(swing));
+                // Strike at once when the golfer is in view. Otherwise bring
+                // the camera back to them first so the player sees the shot
+                // leave the club.
+                if self.scene.rig.watching_golfer(self.world()) {
+                    self.pending = Some(RoundInput::Swing(swing));
+                } else {
+                    self.scene.rig.return_to_golfer();
+                    self.windup = Some((RoundInput::Swing(swing), 0.0));
+                }
             }
         }
     }
@@ -874,7 +901,7 @@ impl App {
     /// preview matches the current target.
     pub fn ui(&self) -> Ui {
         let world = self.world();
-        let p = self.preview.as_ref().filter(|_| world.phase == Phase::Aiming);
+        let p = self.preview.as_ref().filter(|_| world.phase == Phase::Aiming && self.windup.is_none());
         let club = self.club();
         Ui {
             hud: self.stage.hud,
@@ -890,6 +917,7 @@ impl App {
             aim_deg: self.target.aim_deg,
             target_power: p.map_or(0.0, |p| p.power),
             meter: self.meter,
+            windup: self.windup.is_some(),
             preview: p.map(|p| p.path.clone()).unwrap_or_default(),
             landing: p.and_then(|p| p.landing),
             tree_contact: p.and_then(|p| p.tree_contact),

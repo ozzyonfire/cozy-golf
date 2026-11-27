@@ -99,6 +99,8 @@ pub struct Rig {
     landing_vel: P,
     /// Set by `snap` so the first framing after it applies without easing.
     fresh: bool,
+    /// Hurrying back to the golfer before a held swing; cleared by the swing.
+    returning: bool,
 }
 
 impl Default for Rig {
@@ -116,6 +118,7 @@ impl Default for Rig {
             vel: (0.0, 0.0),
             landing_vel: (0.0, 0.0),
             fresh: false,
+            returning: false,
         }
     }
 }
@@ -125,8 +128,14 @@ const DT: f32 = 1.0 / golf_sim::TICK_HZ as f32;
 /// tighter follow so a fast ball stays well inside the view.
 const EASE_SECS: f32 = 0.4;
 const EASE_FLIGHT_SECS: f32 = 0.22;
+/// Returning to the golfer while a struck swing waits.
+const EASE_RETURN_SECS: f32 = 0.2;
 /// The aim offset that brings a far landing point into view.
 const EASE_LANDING_SECS: f32 = 0.25;
+/// Camera speed (map px/s, summed over both axes) slow enough to strike.
+const WATCH_SPEED: f32 = 120.0;
+/// How close (UI px) the camera must be to the golfer framing to strike.
+const WATCH_NEAR: f32 = 10.0;
 
 /// One tick of a critically damped spring from `x` toward `goal` that settles
 /// in about `secs` (Game Programming Gems 4, "smooth damp"). Velocity carries
@@ -326,6 +335,7 @@ impl Rig {
     pub fn on_step(&mut self, world: &World, events: &[Event]) {
         if events.iter().any(|e| matches!(e, Event::Swing { .. })) {
             self.manual = false;
+            self.returning = false;
         }
         self.fresh = false;
         self.landing_offset = smooth2(self.landing_offset, self.landing_goal, &mut self.landing_vel, EASE_LANDING_SECS);
@@ -338,7 +348,13 @@ impl Rig {
             self.vel = (0.0, 0.0);
         } else {
             let t = self.target(world, &b);
-            let secs = if world.phase == Phase::Moving && !self.putting { EASE_FLIGHT_SECS } else { EASE_SECS };
+            let secs = if self.returning {
+                EASE_RETURN_SECS
+            } else if world.phase == Phase::Moving && !self.putting {
+                EASE_FLIGHT_SECS
+            } else {
+                EASE_SECS
+            };
             self.centre = smooth2(self.centre, t, &mut self.vel, secs);
         }
         // Relief and putting framings may sit past the map edge for the HUD.
@@ -346,14 +362,14 @@ impl Rig {
         if framed {
             return;
         }
+        // The aim target already keeps the ball clear of the HUD, so the
+        // spring eases there instead of clamping the view in one jump.
         self.centre = self.clamp(self.centre, &b);
-        if !self.manual && world.phase == Phase::Aiming {
-            self.centre = self.keep_ball_clear(self.centre, top(world.ball.pos));
-        }
     }
 
     /// Jump straight to the framing target (new hole, first frame).
     pub fn snap(&mut self, world: &World) {
+        self.returning = false;
         self.landing_offset = (0.0, 0.0);
         self.landing_goal = (0.0, 0.0);
         self.landing_vel = (0.0, 0.0);
@@ -403,6 +419,45 @@ impl Rig {
         self.landing_vel = (0.0, 0.0);
         let b = Bounds::of(&world.hole);
         self.centre = self.clamp((map.0 - at.0 + self.view.0 / 2.0, map.1 - at.1 + self.view.1 / 2.0), &b);
+    }
+
+    /// True when the golfer (at the ball) sits inside the HUD-clear part of
+    /// the view, or the camera is nearly at a framing that puts them there,
+    /// and it has slowed down: a good moment to strike.
+    pub fn watching_golfer(&self, world: &World) -> bool {
+        if !self.snapped {
+            return false;
+        }
+        let speed = |v: P| v.0.abs() + v.1.abs();
+        if speed(self.vel) >= WATCH_SPEED || speed(self.landing_vel) >= WATCH_SPEED {
+            return false;
+        }
+        let ball = top(world.ball.pos);
+        let (x, y) = (
+            ball.0 - self.centre.0 - self.landing_offset.0 + self.view.0 / 2.0,
+            ball.1 - self.centre.1 - self.landing_offset.1 + self.view.1 / 2.0,
+        );
+        let s = self.ui_to_world;
+        let inside = x >= FRAME_MARGIN_X * s - 1.0
+            && x <= self.view.0 - FRAME_MARGIN_X * s + 1.0
+            && y >= FRAME_MARGIN_TOP * s - 1.0
+            && y <= self.view.1 - FRAME_MARGIN_BOTTOM * s + 1.0;
+        if inside {
+            return true;
+        }
+        if self.manual {
+            return false;
+        }
+        let goal = self.target(world, &Bounds::of(&world.hole));
+        let near = WATCH_NEAR * s;
+        (goal.0 - self.centre.0).abs() <= near && (goal.1 - self.centre.1).abs() <= near
+    }
+
+    /// Give up manual control and hurry back to the aim framing, which shows
+    /// the golfer, before a held swing.
+    pub fn return_to_golfer(&mut self) {
+        self.manual = false;
+        self.returning = true;
     }
 
     pub fn recenter(&mut self) {

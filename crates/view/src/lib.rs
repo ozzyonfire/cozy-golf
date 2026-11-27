@@ -99,6 +99,9 @@ pub struct Ui {
     pub target_power: f32,
     /// The swing meter while a swing is in progress.
     pub meter: Option<Meter>,
+    /// The swing is struck and waits at the top of the backswing while the
+    /// camera returns to the golfer.
+    pub windup: bool,
     /// Pure strike path, or pre-spaced dots along the first part of a putt.
     pub preview: Vec<PathPoint>,
     /// Where that shot first meets the ground (`ShotSim::contact`): the ring.
@@ -135,6 +138,7 @@ impl Ui {
             aim_deg: world.aim_to_cup_deg(),
             target_power: 0.0,
             meter: None,
+            windup: false,
             preview: Vec::new(),
             pouch: Vec::new(),
             pouch_focus: None,
@@ -312,7 +316,7 @@ impl Scene {
         let facing_right = math::cos(a) >= 0.0;
         let pose = match world.phase {
             Phase::Holed => "golfer_cheer",
-            _ if ui.meter.is_some() => "golfer_back",
+            _ if ui.meter.is_some() || ui.windup => "golfer_back",
             Phase::Moving if world.shot_ticks < 45 => "golfer_follow",
             _ => "golfer_address",
         };
