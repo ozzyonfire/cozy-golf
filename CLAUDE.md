@@ -238,6 +238,9 @@ three holes give the player different choices around hazards.
 - The terrain is cached for the whole map (`camera::Bounds`); `camera::Rig`
   picks the viewport per sim tick (deterministic): frame ball+cup while aiming,
   follow the ball in flight, and allow manual pan until the next swing.
+  The view eases toward each framing with a critically damped spring
+  (`camera::smooth`), so it eases in and out rather than jumping. A `run`
+  screenshot after shots shows the settled framing unless `--settle` is set.
   With the putter selected on the green, the rig picks a closer integer zoom
   that fits ball and cup between the HUD controls. Manual pan and zoom still
   work. Leaving the green or holing restores the regular zoom.
