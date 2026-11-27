@@ -191,7 +191,7 @@ pub(super) fn cmd_gen(args: &Args) -> Result<(), String> {
 }
 
 fn overview(world: &World) -> Canvas {
-    let bounds = Bounds::of(&world.hole);
+    let bounds = Bounds::of(&world.hole, 1.0);
     let mut scene = Scene::new();
     scene.set_viewport(bounds.width(), bounds.height());
     let mut ui = Ui::idle(world);

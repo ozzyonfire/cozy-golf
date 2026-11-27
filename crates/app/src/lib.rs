@@ -824,7 +824,10 @@ impl App {
             }
             let base = Display::for_screen(w, h, self.zoom, dpi);
             let display = if putting {
-                let zoom = self.putt_zoom.unwrap_or_else(|| Rig::putting_zoom(world, &base));
+                // The close-up green draws twice the pixels per tile, so
+                // half the course scale still matches the regular view.
+                let min_scale = base.world.scale.div_ceil(view::camera::PUTT_DETAIL as u32);
+                let zoom = self.putt_zoom.unwrap_or_else(|| Rig::putting_zoom(world, &base, min_scale));
                 Display::for_screen(w, h, zoom, dpi)
             } else {
                 self.putt_zoom = None;
@@ -996,7 +999,9 @@ fn native_putting(display: Display, world: &World) -> Display {
     let (w, h) = (display.w * 2, display.h * 2);
     let mut base = Display::new(w, h, 2 - view::native_size(w as f32, h as f32).2 as i32);
     base.ui = Layer { w: display.w, h: display.h, scale: 2, x: 0, y: 0 };
-    let mut zoomed = Display::new(w, h, Rig::putting_zoom(world, &base));
+    // Never below one physical pixel per map pixel, so the sampled frame
+    // keeps every pixel of the close-up green.
+    let mut zoomed = Display::new(w, h, Rig::putting_zoom(world, &base, base.world.scale));
     zoomed.ui = base.ui;
     zoomed
 }

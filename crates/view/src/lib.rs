@@ -156,6 +156,8 @@ pub struct Scene {
     pub fx: fx::Fx,
     pub rig: Rig,
     terrain: Option<terrain::Layer>,
+    /// The same map at `camera::PUTT_DETAIL`, built on the first putt.
+    terrain_detail: Option<terrain::Layer>,
     overlay: Canvas,
     overlay_state: Option<Overlay<'static>>,
 }
@@ -288,10 +290,18 @@ impl Scene {
     }
 
     /// Build the terrain cache ahead of rendering, if necessary.
+    /// Builds the close-up green layer the first time a putt needs it.
     pub fn prepare_terrain(&mut self, hole: &golf_sim::Hole) {
-        if self.terrain.as_ref().is_none_or(|t| t.fingerprint != hole.fingerprint()) {
-            self.terrain = Some(terrain::Layer::build(hole));
+        let detail = self.rig.detail();
+        let slot = if detail > 1.0 { &mut self.terrain_detail } else { &mut self.terrain };
+        if slot.as_ref().is_none_or(|t| t.fingerprint != hole.fingerprint()) {
+            *slot = Some(terrain::Layer::build(hole, detail));
         }
+    }
+
+    fn terrain_layer(&self) -> &terrain::Layer {
+        let slot = if self.rig.detail() > 1.0 { &self.terrain_detail } else { &self.terrain };
+        slot.as_ref().expect("prepare_terrain before rendering")
     }
 
     pub fn render_world(&mut self, world: &World, ui: &Ui, out: &mut Canvas) {
@@ -303,7 +313,7 @@ impl Scene {
         self.rig.frame_landing(world, ui);
         let cam = self.fx.camera(self.rig.camera(), world.tick);
         self.prepare_terrain(hole);
-        let layer = self.terrain.as_ref().unwrap();
+        let layer = self.terrain_layer();
         layer.composite(out, &cam, world.tick);
 
         let art = Art::get();
@@ -333,7 +343,7 @@ impl Scene {
         out.ellipse((golfer_screen.0 + 1.0, golfer_screen.1 + 0.5), 5.0, 2.5, SHADOW, 0.35);
         if world.phase != Phase::Holed {
             let h = (ball.z - hole.ground(ball.x, ball.y)).max(0.0);
-            let r = (2.6 - h * 0.4).max(1.4);
+            let r = (2.6 - h * 0.4).max(1.4) * if cam.detail > 1.0 { 1.4 } else { 1.0 };
             out.ellipse(snap(cam.project(ground_at(ball))), r, r * 0.75, SHADOW, 0.45);
         }
 
@@ -376,7 +386,9 @@ impl Scene {
             match *item {
                 Item::Sprite(name, (x, y), flip) => out.blit(art.sprite(name), x as i32, y as i32, flip),
                 Item::Ball((x, y), height) => {
-                    let name = if height > 2.2 { "ball_l" } else if height > 0.9 { "ball_m" } else { "ball" };
+                    // The close-up green draws the ball one size up.
+                    let size = (height > 2.2) as usize + (height > 0.9) as usize + (cam.detail > 1.0) as usize;
+                    let name = ["ball", "ball_m", "ball_l", "ball_l"][size];
                     out.blit(art.sprite(name), x as i32, y as i32, false)
                 }
                 Item::Flag((x, y), right, tick) => {
@@ -481,12 +493,15 @@ impl Scene {
 
     fn draw_green_read(&self, out: &mut Canvas, cam: &Camera, world: &World) {
         let hole = &world.hole;
+        // The close-up green has room for twice the markers, drawn as streaks.
+        let close = cam.detail > 1.0;
         for j in 0..hole.h {
             for i in 0..hole.w {
                 if hole.surface(i, j) != Surface::Green {
                     continue;
                 }
-                for (ox, oy, offset) in [(0.28, 0.27, 0), (0.74, 0.70, 19)] {
+                let marks: &[(f32, f32, usize)] = if close { &CLOSE_MARKS } else { &CLOSE_MARKS[..2] };
+                for &(ox, oy, offset) in marks {
                     let (x, y) = (i as f32 + ox, j as f32 + oy);
                     let (_, gx, gy) = hole.ground_grad(x, y);
                     let grade = math::sqrt(gx * gx + gy * gy);
@@ -507,6 +522,26 @@ impl Scene {
                     }
                     let alpha = 0.72 + math::sin(t * std::f32::consts::PI) * 0.24;
                     let project = |p: V3| snap(cam.project(hole.on_ground(p.x, p.y)));
+                    if close {
+                        // A streak fading uphill, so the fall line reads at a glance.
+                        let tail = head - downhill * 0.3;
+                        if hole.surface_at(tail.x, tail.y) != Surface::Green {
+                            continue;
+                        }
+                        let (tx, ty) = cam.project(hole.on_ground(tail.x, tail.y));
+                        let (hx, hy) = project(head);
+                        let steps = (hx - tx).abs().max((hy - ty).abs()).round().max(1.0) as i32;
+                        for s in 0..steps {
+                            let f = s as f32 / steps as f32;
+                            let (x, y) = ((tx + (hx - tx) * f).round(), (ty + (hy - ty) * f).round());
+                            out.blend(x as i32, y as i32 + 1, palette::PUTTING[0], alpha * 0.3 * f);
+                            out.blend(x as i32, y as i32, palette::PUTTING[4], alpha * (0.2 + 0.7 * f));
+                        }
+                        let size = if grade >= 0.075 { 2 } else { 1 };
+                        out.rect_blend(hx as i32, hy as i32 + size, 2, 1, palette::PUTTING[0], alpha * 0.4);
+                        out.rect_blend(hx as i32, hy as i32, 2, size, palette::PUTTING[4], alpha);
+                        continue;
+                    }
                     let (tx, ty) = project(tail);
                     let (mx, my) = project(mid);
                     let (hx, hy) = project(head);
@@ -604,6 +639,9 @@ impl Scene {
         }
     }
 }
+
+/// Grain marker positions within a green tile, with animation phase offsets.
+const CLOSE_MARKS: [(f32, f32, usize); 4] = [(0.28, 0.27, 0), (0.74, 0.70, 19), (0.76, 0.24, 7), (0.24, 0.76, 33)];
 
 /// A regular putt previews part of its roll; Laser Line keeps the full sim path.
 pub fn preview_path(world: &World, putter: bool, path: Vec<PathPoint>) -> Vec<PathPoint> {

@@ -62,7 +62,7 @@ fn desktop_preview_frames_the_landing_between_the_top_cards() {
 #[test]
 fn tap_unprojects_back_to_the_ground_point() {
     let w = world();
-    let cam = Camera { ox: 200.0, oy: 60.0 };
+    let cam = Camera { ox: 200.0, oy: 60.0, detail: 1.0 };
     for p in [w.hole.cup, w.hole.tee, w.hole.on_ground(8.3, 6.1)] {
         let (sx, sy) = cam.project(p);
         let back = cam.unproject(&w.hole, sx, sy);
@@ -110,7 +110,7 @@ fn camera_never_leaves_the_map_when_panning() {
 #[test]
 fn putting_closeup_fits_ball_and_cup_and_yields_to_manual_pan() {
     use golf_sim::{Phase, Surface};
-    use golf_view::{Rig, display::Display};
+    use golf_view::{Rig, camera::PUTT_DETAIL, display::Display};
 
     let mut world = world();
     world.ball.pos = world.hole.on_ground(9.55, 4.55);
@@ -119,12 +119,15 @@ fn putting_closeup_fits_ball_and_cup_and_yields_to_manual_pan() {
     assert!(!Rig::putting_framing(&world, false));
     for (w, h) in [(1170, 2532), (960, 540)] {
         let base = Display::new(w, h, 0);
-        let zoom = Rig::putting_zoom(&world, &base);
-        assert!(zoom > 0);
+        let min_scale = base.world.scale.div_ceil(PUTT_DETAIL as u32);
+        let zoom = Rig::putting_zoom(&world, &base, min_scale);
         let display = Display::new(w, h, zoom);
+        // The close-up green is never smaller on screen than the regular view.
+        assert!(display.world.scale as f32 * PUTT_DETAIL >= base.world.scale as f32, "{display:?}");
         let mut scene = Scene::new();
         scene.set_display(&display);
         scene.rig.set_putting(&world, true, true);
+        assert_eq!(scene.rig.camera().detail, PUTT_DETAIL);
         for point in [world.ball.pos, world.hole.cup] {
             let (x, y) = scene.world_to_screen(point);
             let scale = display.world.scale as f32;
@@ -161,6 +164,7 @@ fn putting_closeup_fits_ball_and_cup_and_yields_to_manual_pan() {
         normal.set_display(&base);
         normal.rig.snap(&world);
         assert_eq!(scene.rig.camera(), normal.rig.camera());
+        assert_eq!(scene.rig.camera().detail, 1.0);
         assert!(!scene.rig.manual);
         world.phase = Phase::Aiming;
     }

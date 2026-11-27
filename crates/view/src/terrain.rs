@@ -268,25 +268,26 @@ impl TerrainRows<'_> {
 }
 
 impl Layer {
-    pub fn build(hole: &Hole) -> Layer {
+    /// Bake the whole map at `detail` map pixels per regular pixel.
+    pub fn build(hole: &Hole, detail: f32) -> Layer {
         // Share large maps across native cores. Web and small maps use the
         // same raster path without the cost of starting worker threads.
         #[cfg(target_family = "wasm")]
         let workers = 1;
         #[cfg(not(target_family = "wasm"))]
-        let workers = if hole.w * hole.h >= 1_200 {
+        let workers = if hole.w as f32 * hole.h as f32 * detail * detail >= 1_200.0 {
             std::thread::available_parallelism().map_or(1, |n| n.get().min(4))
         } else {
             1
         };
-        Self::build_with_workers(hole, workers)
+        Self::build_with_workers(hole, detail, workers)
     }
 
-    fn build_with_workers(hole: &Hole, workers: usize) -> Layer {
-        let b = Bounds::of(hole);
+    fn build_with_workers(hole: &Hole, detail: f32, workers: usize) -> Layer {
+        let b = Bounds::of(hole, detail);
         let (lw, lh) = (b.width(), b.height());
         let n = lw * lh;
-        let cam = Camera { ox: -b.min_x, oy: -b.min_y };
+        let cam = Camera { ox: -b.min_x, oy: -b.min_y, detail };
         let mut layer = Layer {
             fingerprint: hole.fingerprint(),
             cam,
@@ -407,8 +408,9 @@ impl Layer {
         }
         // Cup.
         let c = snap(cam.project(hole.cup));
-        self.base.ellipse(c, 3.2, 2.6, PUTTING[0], 1.0);
-        self.base.ellipse((c.0, c.1 - 0.4), 2.6, 2.0, pal::INK, 1.0);
+        let k = cam.detail;
+        self.base.ellipse(c, 3.2 * k, 2.6 * k, PUTTING[0], 1.0);
+        self.base.ellipse((c.0, c.1 - 0.4 * k), 2.6 * k, 2.0 * k, pal::INK, 1.0);
     }
 
     /// Draw the viewport seen by `cam` onto `out`: sky, then terrain with
@@ -421,6 +423,7 @@ impl Layer {
         // aligned to map pixels (so it doesn't swim when the camera pans) and
         // interpolate, instead of evaluating fbm for every pixel.
         const CS: i32 = 8;
+        let tile = crate::TILE * self.cam.detail;
         let (gx0, gy0) = (dx.div_euclid(CS), dy.div_euclid(CS));
         let gw = (out.w as i32 + CS - 1) / CS + 2;
         let gh = (out.h as i32 + CS - 1) / CS + 2;
@@ -428,7 +431,7 @@ impl Layer {
         for gy in 0..gh {
             for gx in 0..gw {
                 let (mx, my) = (((gx0 + gx) * CS) as f32, ((gy0 + gy) * CS) as f32);
-                let (wx, wy) = ((mx - self.cam.ox) / crate::TILE, (my - self.cam.oy) / crate::TILE);
+                let (wx, wy) = ((mx - self.cam.ox) / tile, (my - self.cam.oy) / tile);
                 grid[(gy * gw + gx) as usize] = fbm(wx * 0.11 - t * 0.05, wy * 0.11 - t * 0.02, 11);
             }
         }
@@ -623,7 +626,7 @@ mod tests {
             (include_str!("../../../content/holes/05_foxglove_ridge.json"), 0x0ac8_8fd3_f001_5200),
         ] {
             let hole = Hole::parse("reference", source).unwrap();
-            let layer = Layer::build_with_workers(&hole, 1);
+            let layer = Layer::build_with_workers(&hole, 1.0, 1);
             let hash = layer.base.px.iter().fold(0xcbf2_9ce4_8422_2325u64, |acc, &byte| {
                 (acc ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
             });
@@ -631,7 +634,7 @@ mod tests {
 
             #[cfg(not(target_family = "wasm"))]
             {
-                let parallel = Layer::build_with_workers(&hole, 4);
+                let parallel = Layer::build_with_workers(&hole, 1.0, 4);
                 assert!(parallel.base.px == layer.base.px, "{}: base pixels", hole.name);
                 assert!(parallel.kind == layer.kind, "{}: pixel kinds", hole.name);
                 assert!(parallel.water == layer.water, "{}: water samples", hole.name);
