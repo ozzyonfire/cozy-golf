@@ -1,17 +1,20 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use golf_app::{App, Content, Play};
 use golf_driver::evaluation::{Bot, Skill};
 use golf_sim::content::{ItemEffect, Reward, RunContent, Upgrade, parse_run_content};
 use golf_sim::rng::Rng;
 use golf_sim::run::{Run, RunInput, RunPhase, RunReplay};
 use golf_sim::{Club, Surface, Swing};
-use golf_app::{App, Content, Play};
 use golf_view::art::Art;
 use golf_view::run::Screen;
 use serde::Serialize;
 use serde_json::json;
 
-use super::{Args, configure, load_clubs, print_json, read, report_diags, stage_preview, write_frame_png};
+use super::{
+    Args, configure, load_clubs, print_json, read, report_diags, stage_preview, write_frame_png,
+};
 
 pub fn load_content(args: &Args, clubs: &[Club]) -> Result<RunContent, String> {
     let path = PathBuf::from(args.get("content").unwrap_or("content")).join("run.json");
@@ -62,23 +65,41 @@ struct Pick {
     picked: String,
 }
 
-fn apply(run: &mut Run, input: RunInput, picks: &mut Vec<Pick>) -> Result<(), String> {
-    if let RunInput::Choose { index } = input {
-        let offers: Vec<_> = run.offers().map(|u| u.id.clone()).collect();
-        run.apply(input)?;
-        picks.push(Pick {
-            after_hole: run.index() + 1,
-            picked: offers[index].clone(),
-            offers,
-            index,
-        });
-    } else {
-        run.apply(input)?;
-    }
-    Ok(())
+struct RunLog {
+    picks: Vec<Pick>,
+    opening_acorns: Vec<u32>,
 }
 
-fn setup(args: &Args) -> Result<(Run, Vec<Pick>), String> {
+impl RunLog {
+    fn new(run: &Run) -> Self {
+        Self {
+            picks: Vec::new(),
+            opening_acorns: vec![run.acorns()],
+        }
+    }
+
+    fn apply(&mut self, run: &mut Run, input: RunInput) -> Result<(), String> {
+        let hole = run.index();
+        if let RunInput::Choose { index } = input {
+            let offers: Vec<_> = run.offers().map(|u| u.id.clone()).collect();
+            run.apply(input)?;
+            self.picks.push(Pick {
+                after_hole: hole + 1,
+                picked: offers[index].clone(),
+                offers,
+                index,
+            });
+        } else {
+            run.apply(input)?;
+        }
+        if run.index() != hole {
+            self.opening_acorns.push(run.acorns());
+        }
+        Ok(())
+    }
+}
+
+fn setup(args: &Args) -> Result<(Run, RunLog), String> {
     let replay = args
         .get("replay")
         .map(|path| {
@@ -100,17 +121,17 @@ fn setup(args: &Args) -> Result<(Run, Vec<Pick>), String> {
     let version = replay.as_ref().map_or(RunReplay::VERSION, |r| r.version);
     let mut run = Run::with_version(seed, &clubs, load_content(args, &clubs)?, version)
         .map_err(report_diags)?;
-    let mut picks = Vec::new();
+    let mut log = RunLog::new(&run);
     if let Some(replay) = replay {
         for (i, input) in replay.inputs.into_iter().enumerate() {
-            apply(&mut run, input, &mut picks)
+            log.apply(&mut run, input)
                 .map_err(|e| format!("run replay input {}: {e}", i + 1))?;
         }
     }
-    Ok((run, picks))
+    Ok((run, log))
 }
 
-fn choose(run: &mut Run, policy: &str, picks: &mut Vec<Pick>, rng: &mut Rng) -> Result<(), String> {
+fn choose(run: &mut Run, policy: &str, log: &mut RunLog, rng: &mut Rng) -> Result<(), String> {
     let index = if policy == "random" {
         (rng.next_u64() % run.offers().len() as u64) as usize
     } else {
@@ -125,16 +146,21 @@ fn choose(run: &mut Run, policy: &str, picks: &mut Vec<Pick>, rng: &mut Rng) -> 
             })
             .unwrap_or(0)
     };
-    apply(run, RunInput::Choose { index }, picks)
+    log.apply(run, RunInput::Choose { index })
 }
 
-fn choose_route(run: &mut Run, policy: &str, rng: &mut Rng) -> Result<(), String> {
+fn choose_route(
+    run: &mut Run,
+    policy: &str,
+    log: &mut RunLog,
+    rng: &mut Rng,
+) -> Result<(), String> {
     let index = if policy == "random" {
         (rng.next_u64() % run.routes().len() as u64) as usize
     } else {
         0
     };
-    run.apply(RunInput::ChooseRoute { index })
+    log.apply(run, RunInput::ChooseRoute { index })
 }
 
 fn play_hole(run: &mut Run, skill: Skill) -> Result<(), String> {
@@ -170,33 +196,184 @@ fn play_hole(run: &mut Run, skill: Skill) -> Result<(), String> {
     Ok(())
 }
 
+fn play_run(run: &mut Run, log: &mut RunLog, skill: Skill, policy: &str) -> Result<(), String> {
+    let mut rng = Rng::new(run.world().seed ^ 0x524F_5554_4550_4943);
+    while !run.is_finished() {
+        play_hole(run, skill)?;
+        if run.phase() == RunPhase::Offer {
+            choose(run, policy, log, &mut rng)?;
+            choose_route(run, policy, log, &mut rng)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn simulate(args: &Args) -> Result<(), String> {
     let policy = args.get("picks").unwrap_or("first");
     if !matches!(policy, "first" | "random" | "relic" | "club" | "item") {
         return Err("--picks must be first, random, relic, club or item".into());
     }
     let skill = args.get("skill").unwrap_or("perfect").parse::<Skill>()?;
-    let (mut run, mut picks) = setup(args)?;
-    if args.get("replay").is_none() {
-        let mut rng = Rng::new(run.world().seed ^ 0x524F_5554_4550_4943);
-        while !run.is_finished() {
-            play_hole(&mut run, skill)?;
-            if run.phase() == RunPhase::Offer {
-                choose(&mut run, policy, &mut picks, &mut rng)?;
-                choose_route(&mut run, policy, &mut rng)?;
-            }
+    if let Some(seeds) = args.get("seeds") {
+        if ["seed", "replay", "out"]
+            .iter()
+            .any(|key| args.get(key).is_some())
+        {
+            return Err("--seeds cannot be combined with --seed, --replay or --out".into());
         }
+        return batch(args, seeds, skill, policy);
+    }
+    let (mut run, mut log) = setup(args)?;
+    if args.get("replay").is_none() {
+        play_run(&mut run, &mut log, skill, policy)?;
     }
     let replay = run.replay();
     if let Some(path) = args.get("out") {
         let data = serde_json::to_string_pretty(&replay).map_err(|e| e.to_string())?;
         std::fs::write(path, data).map_err(|e| format!("{path}: {e}"))?;
     }
-    print_json(&report(&run, &picks, replay.seed));
+    print_json(&report(&run, &log, replay.seed));
     Ok(())
 }
 
-fn report(run: &Run, picks: &[Pick], seed: u64) -> serde_json::Value {
+fn total_vs_par(run: &Run) -> i64 {
+    let partial = if run.scores()[run.index()].strokes.is_none() {
+        i64::from(run.world().strokes) - i64::from(run.world().hole.par)
+    } else {
+        0
+    };
+    run.total().vs_par() + partial
+}
+
+struct SeedResult {
+    completed: bool,
+    hole: usize,
+    vs_par: i64,
+    acorns: u32,
+    picks: Vec<Pick>,
+}
+
+fn play_seed(
+    seed: u64,
+    clubs: &[Club],
+    content: &RunContent,
+    skill: Skill,
+    policy: &str,
+) -> Result<SeedResult, String> {
+    let mut run = Run::new(seed, clubs, content.clone()).map_err(report_diags)?;
+    let mut log = RunLog::new(&run);
+    play_run(&mut run, &mut log, skill, policy)?;
+    Ok(SeedResult {
+        completed: run.phase() == RunPhase::Complete,
+        hole: run.index() + 1,
+        vs_par: total_vs_par(&run),
+        acorns: run.acorns(),
+        picks: log.picks,
+    })
+}
+
+#[derive(Default)]
+struct PickCount {
+    offered: usize,
+    picked: usize,
+}
+
+fn batch(args: &Args, seeds: &str, skill: Skill, policy: &str) -> Result<(), String> {
+    let (first, last) = seeds
+        .split_once("..")
+        .and_then(|(first, last)| Some((first.parse::<u64>().ok()?, last.parse::<u64>().ok()?)))
+        .filter(|(first, last)| first <= last)
+        .ok_or("--seeds must be an ascending inclusive range like 1..50")?;
+    let count = usize::try_from(u128::from(last) - u128::from(first) + 1)
+        .map_err(|_| "--seeds range is too large")?;
+    let clubs = load_clubs(args)?;
+    let content = load_content(args, &clubs)?;
+    let workers = count.min(std::thread::available_parallelism().map_or(1, usize::from));
+
+    let mut histogram = BTreeMap::new();
+    let mut completed = 0;
+    let mut acorns = 0.0;
+    let mut scores = Vec::new();
+    let mut upgrades: BTreeMap<_, _> = content
+        .upgrades()
+        .iter()
+        .map(|upgrade| (upgrade.id.as_str(), PickCount::default()))
+        .collect();
+
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|worker| {
+                let clubs = &clubs;
+                let content = &content;
+                scope.spawn(move || {
+                    (first + worker as u64..=last)
+                        .step_by(workers)
+                        .map(|seed| {
+                            play_seed(seed, clubs, content, skill, policy)
+                                .map_err(|err| format!("runsim seed {seed}: {err}"))
+                        })
+                        .collect::<Result<Vec<_>, _>>()
+                })
+            })
+            .collect();
+        for handle in handles {
+            for result in handle.join().map_err(|_| "runsim worker panicked")?? {
+                completed += usize::from(result.completed);
+                *histogram.entry(result.hole).or_insert(0) += 1;
+                scores.push(result.vs_par);
+                acorns += f64::from(result.acorns);
+                for pick in result.picks {
+                    upgrades.get_mut(pick.picked.as_str()).unwrap().picked += 1;
+                    for offered in pick.offers {
+                        upgrades.get_mut(offered.as_str()).unwrap().offered += 1;
+                    }
+                }
+            }
+        }
+        Ok::<_, String>(())
+    })?;
+    scores.sort_unstable();
+    let n = count as f64;
+    let percentile = |p| {
+        let index: f64 = p * (n - 1.0);
+        let lo = scores[index as usize] as f64;
+        let hi = scores[index.ceil() as usize] as f64;
+        lo + (hi - lo) * index.fract()
+    };
+    let upgrade_pick_rates: BTreeMap<_, _> = upgrades
+        .into_iter()
+        .map(|(id, PickCount { picked, offered })| {
+            let rate = (offered > 0).then(|| picked as f64 / offered as f64);
+            (
+                id,
+                json!({ "picked": picked, "offered": offered, "rate": rate }),
+            )
+        })
+        .collect();
+    println!(
+        "{}",
+        json!({
+            "seeds": { "first": first, "last": last },
+            "skill": skill,
+            "picks": policy,
+            "runs": count,
+            "completed": completed,
+            "completion_rate": completed as f64 / n,
+            "end_holes": histogram,
+            "score_vs_par": {
+                "mean": scores.iter().map(|&score| score as f64).sum::<f64>() / n,
+                "p10": percentile(0.1),
+                "p50": percentile(0.5),
+                "p90": percentile(0.9),
+            },
+            "mean_acorns": acorns / n,
+            "upgrade_pick_rates": upgrade_pick_rates,
+        })
+    );
+    Ok(())
+}
+
+fn report(run: &Run, log: &RunLog, seed: u64) -> serde_json::Value {
     let holes: Vec<_> = run
         .scores()
         .iter()
@@ -204,33 +381,64 @@ fn report(run: &Run, picks: &[Pick], seed: u64) -> serde_json::Value {
         .enumerate()
         .map(|(i, (s, seed))| {
             let route = run.route_picks().iter().find(|pick| pick.hole == i + 1);
+            let strokes = s
+                .strokes
+                .or_else(|| (i == run.index()).then_some(run.world().strokes));
+            let acorns = log.opening_acorns.get(i).map(|&opening| {
+                let closing = log
+                    .opening_acorns
+                    .get(i + 1)
+                    .copied()
+                    .unwrap_or_else(|| run.acorns());
+                (
+                    closing.saturating_sub(opening),
+                    opening.saturating_sub(closing),
+                )
+            });
             json!({
                 "hole": i + 1,
                 "seed": seed,
                 "name": s.name,
                 "par": s.par,
-                "strokes": s.strokes.or_else(|| (i == run.index()).then_some(run.world().strokes)),
+                "strokes": strokes,
+                "vs_par": strokes.map(|n| i64::from(n) - i64::from(s.par)),
+                "acorns_earned": acorns.map(|(earned, _)| earned),
+                "acorns_spent": acorns.map(|(_, spent)| spent),
                 "holed": s.strokes.is_some(),
                 "reached": i <= run.index(),
                 "modifier": route.map(|pick| pick.route.modifier),
             })
         })
         .collect();
+    let reason = match run.phase() {
+        RunPhase::Complete => Some("completed"),
+        RunPhase::AcornsSpent => Some("out_of_acorns"),
+        RunPhase::Playing | RunPhase::Offer | RunPhase::Route | RunPhase::Ready => None,
+    };
     json!({
         "seed": seed,
+        "end": reason.map(|reason| json!({
+            "hole": run.index() + 1,
+            "name": run.world().hole.name,
+            "reason": reason,
+            "acorns": run.acorns(),
+        })),
         "phase": run.phase(),
         "acorns": run.acorns(),
         "holes_reached": run.index() + 1,
         "holes_completed": run.scores().iter().filter(|s| s.strokes.is_some()).count(),
         "total": run.total(),
         "vs_par": run.total().vs_par(),
+        "total_vs_par": total_vs_par(run),
         "holes": holes,
-        "picks": picks,
+        "picks": log.picks,
         "routes": run.route_picks(),
         "relief": run.relief_taken(),
         "items_gained": run.items_gained(),
         "items_used": run.items_used(),
         "pouch": run.pouch().map(|u| &u.id).collect::<Vec<_>>(),
+        "clubs": run.acquired().filter(|u| matches!(u.reward, Reward::Club { .. }))
+            .map(|u| &u.id).collect::<Vec<_>>(),
         "relics": run.relics().map(|(u, _)| &u.id).collect::<Vec<_>>(),
     })
 }
@@ -244,15 +452,15 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
         "runend" => Some(Screen::End),
         _ => None,
     };
-    let (mut run, mut picks) = setup(args)?;
+    let (mut run, mut log) = setup(args)?;
     if args.get("replay").is_none() && screen != Some(Screen::Start) {
         let mut rng = Rng::new(0);
         play_hole(&mut run, Skill::Perfect)?;
         if screen != Some(Screen::Offer) && run.phase() == RunPhase::Offer {
-            choose(&mut run, "relic", &mut picks, &mut rng)?;
+            choose(&mut run, "relic", &mut log, &mut rng)?;
         }
         if screen != Some(Screen::Route) && run.phase() == RunPhase::Route {
-            choose_route(&mut run, "first", &mut rng)?;
+            choose_route(&mut run, "first", &mut log, &mut rng)?;
         }
         if screen == Some(Screen::End) {
             while run.phase() == RunPhase::Playing {
@@ -282,7 +490,7 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
         ));
     }
     let staged = staged_items(args, &run.world().clubs)?;
-    let mut summary = report(&run, &picks, run.replay().seed);
+    let mut summary = report(&run, &log, run.replay().seed);
     if args.get("png").is_some() || args.get("dump-state").is_some() {
         let content = if args.get("dump-state").is_some() {
             let clubs = load_clubs(args)?;
