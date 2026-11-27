@@ -1,6 +1,5 @@
 //! In-canvas HUD: pixel font on cream panels, so screenshots include it.
-//! Layout adapts to the canvas size; `layout()` exposes the touch targets so
-//! the game hit-tests exactly what is drawn.
+//! Layout adapts to the canvas size and shares control geometry with input.
 
 use std::borrow::Cow;
 
@@ -53,6 +52,7 @@ pub struct Layout {
     pub club_down: Rect,
     pub spin: Option<Circle>,
     pub shots: Option<[Rect; 3]>,
+    shot_buttons: Option<[Rect; 3]>,
     club_scale: i32,
     club_wrap: Option<usize>,
     pub sound: Rect,
@@ -207,14 +207,15 @@ impl<'a> State<'a> {
     }
 }
 
-pub fn layout(w: usize, h: usize, club: &str, show_shot_controls: bool) -> Layout {
+pub fn layout(w: usize, h: usize, club: &str, show_shot_controls: bool, touch: bool) -> Layout {
     let (w, h) = (w as i32, h as i32);
     let name = club.to_uppercase();
     let swing = Circle { cx: (w - 30) as f32 + 0.5, cy: (h - 30) as f32 + 0.5, r: 22.0 };
     let full_width = font::width(&name, 2).max(if show_shot_controls { 46 } else { 30 }) + 26;
     let spin_space = if show_shot_controls { 30 } else { 0 };
     let available = w - 52 - 6 - spin_space - 2;
-    let wrapped = name.rsplit_once(' ')
+    let split = name.rsplit_once(' ');
+    let wrapped = split
         .map(|(first, last)| {
             let width = font::width(first, 2).max(font::width(last, 2)) + 26;
             (first.len(), width)
@@ -225,11 +226,19 @@ pub fn layout(w: usize, h: usize, club: &str, show_shot_controls: bool) -> Layou
     } else if full_width <= available {
         (full_width, 2, None)
     } else {
-        ((font::width(&name, 1) + 19).max(56), 1, None)
+        let available = available.max(56);
+        let width = (font::width(&name, 1) + 19).max(56);
+        let small_wrap = split.filter(|&(first, last)| {
+            width > available && font::width(first, 1).max(font::width(last, 1)) + 19 <= available
+        });
+        (width.min(available), 1, small_wrap.map(|(first, _)| first.len()))
     };
     let club = Rect { x: 6, y: h - CARD_H - 6, w: cw, h: CARD_H };
-    let club_up = Rect { h: CARD_H / 2, ..club };
-    let club_down = Rect { y: club.y + CARD_H / 2, h: CARD_H - CARD_H / 2, ..club };
+    let club_split = club.y + CARD_H / 2;
+    let club_up_h = if touch { 22 } else { CARD_H / 2 };
+    let club_down_h = if touch { 22 } else { CARD_H - CARD_H / 2 };
+    let club_up = Rect { y: club_split - club_up_h, h: club_up_h, ..club };
+    let club_down = Rect { y: club_split, h: club_down_h, ..club };
     let spin = show_shot_controls.then_some(Circle {
         cx: (club.x + club.w + 4) as f32 + SPIN_RADIUS,
         cy: h as f32 - 21.5,
@@ -239,9 +248,14 @@ pub fn layout(w: usize, h: usize, club: &str, show_shot_controls: bool) -> Layou
     // selector, just clear of the SWING button's top edge.
     let meter_y = (swing.cy - swing.r) as i32 - 14;
     let shot_w = ((w - 64) / 3).clamp(25, 40);
-    let shots_y = club.y - 23;
-    let shots = show_shot_controls.then(|| std::array::from_fn(|i| Rect {
+    // Two 22 px club hits reach up to h - 44. Move the painted shot row
+    // four pixels up and add two pixels of hit area along its top edge.
+    let shots_y = club.y - 23 - if touch { 4 } else { 0 };
+    let shot_buttons = show_shot_controls.then(|| std::array::from_fn(|i| Rect {
         x: 6 + i as i32 * shot_w, y: shots_y, w: shot_w, h: 20,
+    }));
+    let shots = shot_buttons.map(|buttons| buttons.map(|r| {
+        if touch { Rect { y: r.y - 2, h: r.h + 2, ..r } } else { r }
     }));
     // Portrait keeps it in one place whatever the club card's width.
     let sound = if w > h && w - 84 >= club.x + cw + spin_space + 6 {
@@ -252,7 +266,12 @@ pub fn layout(w: usize, h: usize, club: &str, show_shot_controls: bool) -> Layou
     };
     // Pouch and UNPLAYABLE sit just above the shot selector (or the club
     // card for putts); both hide while the meter runs.
-    let extras_y = if show_shot_controls { shots_y } else { club.y } - 27;
+    let extras_y = if show_shot_controls {
+        shots_y - 27
+    } else {
+        // With no shot row, clear the top of SWING on the right as well.
+        (swing.cy - swing.r).floor() as i32 - 24
+    };
     Layout {
         swing,
         club,
@@ -260,6 +279,7 @@ pub fn layout(w: usize, h: usize, club: &str, show_shot_controls: bool) -> Layou
         club_down,
         spin,
         shots,
+        shot_buttons,
         club_scale,
         club_wrap,
         sound,
@@ -619,7 +639,7 @@ fn draw_pouch(c: &mut Canvas, lay: Layout, ui: &State<'_>) {
 
 pub(crate) fn draw(c: &mut Canvas, ui: &State<'_>, show_sound: bool) {
     let w = c.w as i32;
-    let lay = layout(c.w, c.h, &ui.club, ui.can_spin && !ui.putting);
+    let lay = layout(c.w, c.h, &ui.club, ui.can_spin && !ui.putting, ui.touch);
     if show_sound && ui.relief.is_none() {
         sound_button(c, lay.sound, ui.muted);
     }
@@ -705,8 +725,9 @@ pub(crate) fn draw(c: &mut Canvas, ui: &State<'_>, show_sound: bool) {
         let r = lay.club;
         panel(c, r.x, r.y, r.w, r.h);
         if let Some(split) = lay.club_wrap {
-            font::draw(c, r.x + 7, r.y + 4, &club[..split], INK, 2);
-            font::draw(c, r.x + 7, r.y + 16, &club[split + 1..], INK, 2);
+            let (first_y, last_y) = if lay.club_scale == 1 { (8, 18) } else { (4, 16) };
+            font::draw(c, r.x + 7, r.y + first_y, &club[..split], INK, lay.club_scale);
+            font::draw(c, r.x + 7, r.y + last_y, &club[split + 1..], INK, lay.club_scale);
             if ui.auto_club {
                 font::draw(c, r.x + r.w - 19, r.y + 13, "AUTO", GRASS[2], 1);
             }
@@ -717,6 +738,7 @@ pub(crate) fn draw(c: &mut Canvas, ui: &State<'_>, show_sound: bool) {
                 font::draw(c, x, r.y + 6, "AUTO", GRASS[2], 1);
             }
             let y = if lay.club_scale == 1 { 16 } else { 15 };
+            let club = crate::round::fit_name(&club, r.w - 19, lay.club_scale);
             font::draw(c, r.x + 7, r.y + y, &club, INK, lay.club_scale);
         }
         let ax = r.x + r.w - 10;
@@ -728,7 +750,7 @@ pub(crate) fn draw(c: &mut Canvas, ui: &State<'_>, show_sound: bool) {
         if let Some(ball) = lay.spin.filter(|_| ui.phase == Phase::Aiming) {
             spin_ball(c, ball, ui.spin);
         }
-        if let Some(shots) = lay.shots.filter(|_| ui.phase == Phase::Aiming && ui.meter.is_none()) {
+        if let Some(shots) = lay.shot_buttons.filter(|_| ui.phase == Phase::Aiming && ui.meter.is_none()) {
             shot_buttons(c, shots, ui.shot_type);
         }
 

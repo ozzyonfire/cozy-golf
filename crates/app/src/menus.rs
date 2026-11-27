@@ -69,8 +69,12 @@ impl App {
     }
 
     pub(crate) fn run_layout(&self, screen: RunScreen) -> run::Layout {
-        let routes = self.run().map_or(0, |run| run.routes().len());
-        run::layout(self.display.ui.w, self.display.ui.h, screen, routes)
+        let card_count = self.run().map_or(0, |run| match screen {
+            RunScreen::Offer => run.offers().len(),
+            RunScreen::Route => run.routes().len(),
+            _ => 0,
+        });
+        run::layout(self.display.ui.w, self.display.ui.h, screen, card_count)
     }
 
     /// A pointer press (UI native px) on a round screen.
@@ -241,9 +245,9 @@ impl App {
 
     pub(crate) fn run_tap(&mut self, screen: RunScreen, x: f32, y: f32) {
         let layout = self.run_layout(screen);
-        let press = if layout.action.contains(x, y) {
+        let press = if layout.action.is_some_and(|r| r.contains(x, y)) {
             MenuPress::Action
-        } else if let Some(i) = layout.offers.iter().position(|r| r.contains(x, y)) {
+        } else if let Some(i) = layout.cards().iter().position(|r| r.contains(x, y)) {
             MenuPress::Card(i)
         } else {
             return;

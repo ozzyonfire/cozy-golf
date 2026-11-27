@@ -250,16 +250,25 @@ impl Scene {
         self.rig.camera().project(p)
     }
 
+    /// The course point and its numbered badge start the same drag.
+    pub fn relief_marker_targets(&self, spot: V3, min_radius: f32) -> [hud::Circle; 2] {
+        let (cx, cy) = snap(self.world_to_screen(spot));
+        let (w, h) = self.viewport();
+        let (bx, by) = relief_badge_position((cx, cy), 1, w, h, self.rig.relief_panel_top());
+        [
+            hud::Circle { cx, cy, r: 10.0_f32.max(min_radius) },
+            hud::Circle { cx: bx as f32, cy: by as f32, r: 9.0_f32.max(min_radius) },
+        ]
+    }
+
     /// Grab the marker without moving it under an off-center finger. Tapping
     /// the visible ray also starts a drag, even when the marker is off-screen.
-    pub fn relief_drag_offset(&self, world: &World, distance: f32, x: f32, y: f32) -> Option<f32> {
+    pub fn relief_drag_offset(&self, world: &World, distance: f32, x: f32, y: f32, min_radius: f32) -> Option<f32> {
         let options = world.relief_options(distance)?;
         let spot = options.line?;
         let cursor = self.screen_to_ground(world, x, y);
         let cursor_distance = world.relief_line_distance(cursor)?;
-        let (mx, my) = self.world_to_screen(spot);
-        let (dx, dy) = RELIEF_MARKER_OFFSETS[1];
-        if (mx - x).hypot(my - y) <= 10.0 || (mx + dx as f32 - x).hypot(my + dy as f32 - y) <= 9.0 {
+        if self.relief_marker_targets(spot, min_radius).iter().any(|c| c.contains(x, y)) {
             return Some(world.relief_line_distance(spot)? - cursor_distance);
         }
         let ray = (world.relief_line_end()? - options.reference).with_z(0.0).normalized();
@@ -627,6 +636,15 @@ pub fn putt_preview(path: &[PathPoint]) -> Vec<PathPoint> {
 
 const RELIEF_MARKER_OFFSETS: [(i32, i32); 3] = [(-12, 7), (12, 7), (0, -14)];
 
+fn relief_badge_position((x, y): P, i: usize, w: usize, h: usize, panel_top: f32) -> (i32, i32) {
+    let (dx, dy) = RELIEF_MARKER_OFFSETS[i];
+    let safe_bottom = (panel_top - 12.0).clamp(18.0, (h as f32 - 10.0).max(18.0));
+    (
+        (x as i32 + dx).clamp(10, (w as i32 - 10).max(10)),
+        (y as i32 + dy).clamp(9, safe_bottom as i32),
+    )
+}
+
 fn draw_relief(
     out: &mut Canvas,
     cam: &Camera,
@@ -648,13 +666,11 @@ fn draw_relief(
         }
     }
     let markers = [options.beside, options.line, Some(options.replay)];
-    for (i, (spot, (dx, dy))) in markers.into_iter().zip(RELIEF_MARKER_OFFSETS).enumerate() {
+    for (i, spot) in markers.into_iter().enumerate() {
         let Some(spot) = spot else { continue };
         let (x, y) = snap(cam.project(spot));
         let color = hud::RELIEF_COLORS[i];
-        let safe_bottom = (panel_top - 12.0).clamp(18.0, (out.h as f32 - 10.0).max(18.0));
-        let bx = (x as i32 + dx).clamp(10, (out.w as i32 - 10).max(10));
-        let by = (y as i32 + dy).clamp(9, safe_bottom as i32);
+        let (bx, by) = relief_badge_position((x, y), i, out.w, out.h, panel_top);
         if x >= 4.0 && x <= out.w as f32 - 4.0 && y >= 4.0 && y <= panel_top - 4.0 {
             out.line((x, y), (bx as f32, by as f32), INK);
             out.ellipse((x, y), 4.0, 4.0, INK, 1.0);
