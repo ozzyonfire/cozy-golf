@@ -497,5 +497,8 @@ cargo drive run --hole content/holes/03_lily_pond.json \
 ## Builds
 
 - Native: `cargo play` (F5 reloads content from disk; F6 saves a state; finishing a round writes `replays/latest-round.json`).
-- Web preview: `scripts/web.sh [serve|zip]` → `web/dist/` (index.html + gl.js + golf.wasm).
-  The zip uploads to itch.io as an HTML5 game.
+- Web preview: `scripts/web.sh [serve|zip|watch]` → `web/dist/` (index.html + gl.js + golf.wasm).
+  The zip uploads to itch.io as an HTML5 game. `watch` rebuilds whenever
+  `crates/`, `content/` or the page change (polling once a second), swaps
+  the new build in whole, keeps the last good build when one fails, and
+  serves on :8000 if nothing else does.
