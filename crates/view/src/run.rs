@@ -155,12 +155,19 @@ impl<'a> Status<'a> {
 }
 
 pub struct Layout {
-    pub action: Rect,
-    pub offers: [Rect; 3],
+    pub action: Option<Rect>,
+    offers: [Rect; 3],
+    card_count: usize,
     card: Rect,
 }
 
-pub fn layout(w: usize, h: usize, screen: Screen, route_count: usize) -> Layout {
+impl Layout {
+    pub fn cards(&self) -> &[Rect] {
+        &self.offers[..self.card_count]
+    }
+}
+
+pub fn layout(w: usize, h: usize, screen: Screen, card_count: usize) -> Layout {
     let (w, h) = (w as i32, h as i32);
     let wide = w >= 380 && h >= 150;
     if screen == Screen::Route {
@@ -175,7 +182,7 @@ pub fn layout(w: usize, h: usize, screen: Screen, route_count: usize) -> Layout 
         let body_h = if wide {
             card_h
         } else {
-            37 + route_count as i32 * (card_h + 5)
+            37 + card_count as i32 * (card_h + 5)
         };
         let card = Rect {
             x: (w - card_w) / 2,
@@ -185,7 +192,7 @@ pub fn layout(w: usize, h: usize, screen: Screen, route_count: usize) -> Layout 
         };
         let offers = std::array::from_fn(|i| {
             if wide {
-                let bw = (card_w - 24 - 8 * (route_count as i32 - 1)) / route_count.max(1) as i32;
+                let bw = (card_w - 24 - 8 * (card_count as i32 - 1)) / card_count.max(1) as i32;
                 Rect {
                     x: card.x + 12 + i as i32 * (bw + 8),
                     y: card.y + 61,
@@ -202,8 +209,9 @@ pub fn layout(w: usize, h: usize, screen: Screen, route_count: usize) -> Layout 
             }
         });
         return Layout {
-            action: card,
+            action: None,
             offers,
+            card_count,
             card,
         };
     }
@@ -265,8 +273,9 @@ pub fn layout(w: usize, h: usize, screen: Screen, route_count: usize) -> Layout 
         h: if short { 24 } else { 33 },
     };
     Layout {
-        action,
+        action: (screen != Screen::Offer).then_some(action),
         offers,
+        card_count: if screen == Screen::Offer { card_count } else { 0 },
         card,
     }
 }
@@ -312,7 +321,12 @@ fn bonus_label(bonus: u32) -> String {
 }
 
 pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
-    let lay = layout(c.w, c.h, menu.screen, menu.routes.len());
+    let card_count = match menu.screen {
+        Screen::Offer => menu.offers.len(),
+        Screen::Route => menu.routes.len(),
+        _ => 0,
+    };
+    let lay = layout(c.w, c.h, menu.screen, card_count);
     let r = lay.card;
     let short = r.h < 100;
     let row = |offset| r.y + if short { offset * 2 / 3 } else { offset };
@@ -359,7 +373,7 @@ pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
                 },
                 1,
             );
-            round::action(c, lay.action, "TEE OFF");
+            round::action(c, lay.action.unwrap(), "TEE OFF");
         }
         Screen::Offer => {
             let compact = lay.offers[0].h < 30;
@@ -377,8 +391,7 @@ pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
                 ),
                 1,
             );
-            for (i, upgrade) in menu.offers.iter().enumerate() {
-                let b = lay.offers[i];
+            for (i, (&b, upgrade)) in lay.cards().iter().zip(&menu.offers).enumerate() {
                 let wide = b.h > 45;
                 panel(c, b.x, b.y, b.w, b.h);
                 c.rect(b.x + 2, b.y + 2, b.w - 4, b.h - 5, SAND[4]);
@@ -442,7 +455,7 @@ pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
                 copy(c, r, row(85), &modifier.name().to_uppercase(), 2);
                 copy(c, r, row(107), &bonus_label(modifier.bonus()), 1);
             }
-            round::action(c, lay.action, "TEE OFF");
+            round::action(c, lay.action.unwrap(), "TEE OFF");
         }
         Screen::End => {
             let complete = menu.complete;
@@ -492,7 +505,7 @@ pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
             for (i, id) in relics.iter().enumerate() {
                 icon(c, id, left + i as i32 * 16, row(114));
             }
-            round::action(c, lay.action, "BACK TO TITLE");
+            round::action(c, lay.action.unwrap(), "BACK TO TITLE");
         }
     }
 }
@@ -515,7 +528,7 @@ fn draw_routes(c: &mut Canvas, lay: &Layout, menu: &Menu) {
         ),
         1,
     );
-    let cards = &lay.offers[..menu.routes.len()];
+    let cards = lay.cards();
     let Some(first) = cards.first() else { return };
     let last = cards.last().unwrap();
     let wide = first.h > 60;

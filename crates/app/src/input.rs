@@ -372,7 +372,7 @@ impl App {
                 } else if aiming && lay.unplayable.contains(x, y) && self.world().can_declare_unplayable() {
                     self.pending = Some(RoundInput::DeclareUnplayable);
                     Gesture::Button
-                } else if lay.club.contains(x, y) {
+                } else if lay.club_up.contains(x, y) || lay.club_down.contains(x, y) {
                     if aiming {
                         // The bag runs weakest to strongest. Stop at either end.
                         let (index, n) = (self.selection.index(), self.world().clubs.len());
@@ -453,7 +453,8 @@ impl App {
                     Gesture::Button
                 } else {
                     let (x, y) = self.display.world.native(p.0, p.1);
-                    if let Some(offset) = self.scene.relief_drag_offset(self.world(), self.relief_distance, x, y) {
+                    let min_radius = self.course_touch_radius();
+                    if let Some(offset) = self.scene.relief_drag_offset(self.world(), self.relief_distance, x, y, min_radius) {
                         self.move_relief_marker(x, y, offset);
                         Gesture::ReliefLine { offset }
                     } else {
@@ -511,11 +512,21 @@ impl App {
         }
     }
 
-    /// Is (x, y) on the landing ring of the current preview?
+    /// Minimum touch radius in the independently zoomable course canvas.
+    pub(crate) fn course_touch_radius(&self) -> f32 {
+        if self.touch_mode {
+            11.0 * self.display.ui.scale as f32 / self.display.world.scale as f32
+        } else {
+            0.0
+        }
+    }
+
+    pub(crate) fn landing_target(&self) -> Option<hud::Circle> {
+        let (cx, cy) = self.scene.world_to_screen(self.preview.as_ref()?.landing?);
+        Some(hud::Circle { cx, cy, r: RING_GRAB.max(self.course_touch_radius()) })
+    }
+
     fn near_landing(&self, x: f32, y: f32) -> bool {
-        self.preview.as_ref().and_then(|p| p.landing).is_some_and(|p| {
-            let (lx, ly) = self.scene.world_to_screen(p);
-            (lx - x).hypot(ly - y) <= RING_GRAB
-        })
+        self.landing_target().is_some_and(|c| c.contains(x, y))
     }
 }

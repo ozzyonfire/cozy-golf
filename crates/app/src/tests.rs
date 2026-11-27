@@ -238,3 +238,5 @@ fn snapshot_restores_acorn_trail_with_an_earned_pouch_item() {
     assert_eq!(loaded.use_item(0).unwrap(), app.use_item(0).unwrap());
     assert_eq!(serde_json::to_vec(&loaded.snapshot().unwrap()).unwrap(), serde_json::to_vec(&app.snapshot().unwrap()).unwrap());
 }
+
+mod touch_targets;

@@ -138,13 +138,13 @@ pub fn layout(w: usize, h: usize, ui: &Ui<'_>) -> Layout {
         x: card.x + 10,
         y: page_y,
         w: 23,
-        h: 19,
+        h: 22,
     });
     let next = (paged && end < ui.scores.len()).then_some(Rect {
         x: card.x + card.w - 33,
         y: page_y,
         w: 23,
-        h: 19,
+        h: 22,
     });
     Layout {
         action,
@@ -218,7 +218,7 @@ pub fn par_label(delta: i64) -> String {
 }
 
 /// Fit a hole name into a fixed-width column, including long custom names.
-fn fit_name(name: &str, w: i32, scale: i32) -> String {
+pub(crate) fn fit_name(name: &str, w: i32, scale: i32) -> String {
     if font::width(name, scale) <= w {
         return name.to_owned();
     }
@@ -395,7 +395,7 @@ fn scores(c: &mut Canvas, lay: &Layout, ui: &Ui<'_>) {
 
     for (button, label) in [(lay.previous, "<"), (lay.next, ">")] {
         if let Some(b) = button {
-            panel(c, b.x, b.y, b.w, b.h);
+            panel(c, b.x, b.y, b.w, 19);
             centered(c, b, b.y + 6, label, INK, 1);
         }
     }

@@ -108,10 +108,10 @@ impl App {
         if let Some(screen) = self.run_screen {
             let lay = self.run_layout(screen);
             return match name {
-                "action" => ui(rect_centre(lay.action)),
-                "card1" => ui(rect_centre(lay.offers[0])),
-                "card2" => ui(rect_centre(lay.offers[1])),
-                "card3" => ui(rect_centre(lay.offers[2])),
+                "action" => lay.action.and_then(|r| ui(rect_centre(r))),
+                "card1" => lay.cards().first().and_then(|&r| ui(rect_centre(r))),
+                "card2" => lay.cards().get(1).and_then(|&r| ui(rect_centre(r))),
+                "card3" => lay.cards().get(2).and_then(|&r| ui(rect_centre(r))),
                 _ => None,
             };
         }

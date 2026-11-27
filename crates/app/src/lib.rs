@@ -423,7 +423,7 @@ impl App {
     /// The HUD layout for the current club, in UI native pixels.
     pub fn hud_layout(&self) -> hud::Layout {
         let club = self.club();
-        hud::layout(self.display.ui.w, self.display.ui.h, &club.name, club.launch_deg > 0.0)
+        hud::layout(self.display.ui.w, self.display.ui.h, &club.name, club.launch_deg > 0.0, self.touch_mode)
     }
 
     /// Advance real time: held keys, the swing meter, the fixed-step sim and

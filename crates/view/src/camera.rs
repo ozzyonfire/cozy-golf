@@ -241,7 +241,7 @@ impl Rig {
                 && ball_x - dx >= 128.0 * scale
                 && ball_x - dx <= w - 90.0 * scale
             {
-                let meter = crate::hud::layout(ui_w, ui_h, &ui.club, !ui.putter).meter;
+                let meter = crate::hud::layout(ui_w, ui_h, &ui.club, !ui.putter, false).meter;
                 let gap_dy = land_y - land_y.clamp(gap_top, gap_bottom);
                 if ball_y - gap_dy <= (meter.y - 6) as f32 * scale {
                     dy = gap_dy;
