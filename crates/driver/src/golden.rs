@@ -220,8 +220,7 @@ fn write_expected(path: &Path, c: &Canvas) -> Result<(), String> {
     let mut colors: Vec<[u8; 4]> = Vec::new();
     let mut lookup: HashMap<[u8; 4], u8> = HashMap::new();
     let mut indices = Vec::with_capacity(c.w * c.h);
-    for p in c.px.chunks_exact(4) {
-        let p = [p[0], p[1], p[2], p[3]];
+    for &p in c.px.as_chunks::<4>().0 {
         let next = colors.len();
         let i = *lookup.entry(p).or_insert_with(|| {
             colors.push(p);
