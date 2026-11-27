@@ -92,6 +92,8 @@ pub(crate) struct State<'a> {
     shot_type: ShotType,
     can_spin: bool,
     lie: Option<Surface>,
+    /// Stance cross slope in degrees, positive with the ball above the feet.
+    lie_tilt_deg: f32,
     slope_rows: [Option<(&'static str, i32)>; 2],
     meter: Option<Meter>,
     /// Putter selected: two-tap meter without the accuracy zone.
@@ -148,6 +150,7 @@ impl<'a> State<'a> {
             can_spin: loft.is_some_and(|loft| loft > 0.0),
             meter: ui.meter,
             lie: stance.map(|s| s.surface),
+            lie_tilt_deg: stance.map_or(0.0, |s| s.slope.across_deg),
             slope_rows,
             putting: ui.meter.map_or(loft == Some(0.0), |m| m.putt),
             window: ui.meter.map_or_else(
@@ -199,6 +202,7 @@ impl<'a> State<'a> {
             putting: self.putting,
             window: self.window,
             lie: self.lie,
+            lie_tilt_deg: self.lie_tilt_deg,
             slope_rows: self.slope_rows,
             target_power: self.target_power,
             help: self.help,
@@ -331,7 +335,7 @@ pub fn spin_point(strike_x: f32, top: f32) -> Spin {
     Spin { top: round(top), side: round(side) }
 }
 
-fn spin_ball(c: &mut Canvas, ball: Circle, spin: Spin) {
+fn spin_ball(c: &mut Canvas, ball: Circle, spin: Spin, lie: Option<(Surface, f32)>) {
     let (cx, cy, r) = (ball.cx, ball.cy, ball.r - 0.5);
     c.ellipse((cx, cy + 2.0), r, r, SHADOW, 0.35);
     c.ellipse((cx, cy), r, r, INK, 1.0);
@@ -340,11 +344,86 @@ fn spin_ball(c: &mut Canvas, ball: Circle, spin: Spin) {
     for (x, y) in [(0, -6), (0, 6), (-6, 0), (6, 0)] {
         c.rect(cx as i32 + x, cy as i32 + y, 1, 1, CREAM_DARK);
     }
+    if let Some((surface, tilt_deg)) = lie {
+        lie_patch(c, ball, surface, tilt_deg);
+    }
     let spin = spin.on_ball();
     // The dot is the strike point: right of centre draws the ball left.
     let point = (cx - spin.side * SPIN_POINT_RADIUS, cy - spin.top * SPIN_POINT_RADIUS);
     c.ellipse(point, 2.5, 2.5, INK, 1.0);
     c.ellipse(point, 1.5, 1.5, RED, 1.0);
+}
+
+/// Ground of each lie, drawn over the foot of the spin ball as seen from
+/// behind it: how deep the ball sits (fraction of its height), how ragged
+/// the top edge is, and the ramp from the lit top row to the shaded bottom.
+struct LieLook {
+    depth: f32,
+    blades: &'static [i32],
+    colors: [crate::Rgba; 3],
+    /// Pixels the ground sits below the ball (a teed-up ball).
+    gap: i32,
+}
+
+fn lie_look(surface: Surface) -> Option<LieLook> {
+    const FLAT: &[i32] = &[0];
+    const CUT: &[i32] = &[0, 1, 0, 0, 1, 0, 1, 0];
+    const ROUGH: &[i32] = &[0, 2, 1, 3, 0, 1, 2, 0, 3, 1];
+    const THICK: &[i32] = &[1, 4, 2, 5, 0, 3, 5, 1, 4, 2, 0, 3];
+    let look = |depth, blades, colors, gap| Some(LieLook { depth, blades, colors, gap });
+    match surface {
+        Surface::Tee => look(0.0, CUT, [GRASS[5], GRASS[4], GRASS[3]], 3),
+        Surface::Fairway => look(0.08, CUT, [GRASS[5], GRASS[4], GRASS[3]], 0),
+        Surface::SecondCut => look(0.14, CUT, [GRASS[4], GRASS[3], GRASS[2]], 0),
+        Surface::Fringe => look(0.08, CUT, [PUTTING[3], PUTTING[2], PUTTING[1]], 0),
+        Surface::Green => look(0.04, FLAT, [PUTTING[4], PUTTING[3], PUTTING[2]], 0),
+        Surface::Rough => look(0.24, ROUGH, [GRASS[4], GRASS[3], GRASS[2]], 0),
+        Surface::ThickRough => look(0.42, THICK, [GRASS[3], GRASS[2], GRASS[1]], 0),
+        Surface::Sand => look(0.3, FLAT, [SAND[4], SAND[3], SAND[2]], 0),
+        Surface::Water | Surface::OutOfBounds => None,
+    }
+}
+
+/// The lie under the spin ball: a patch of the surface over the ball's foot,
+/// tilted with the cross slope (exaggerated so a few degrees read).
+fn lie_patch(c: &mut Canvas, ball: Circle, surface: Surface, tilt_deg: f32) {
+    let Some(look) = lie_look(surface) else { return };
+    let (cx, cy, r) = (ball.cx, ball.cy, ball.r - 0.5);
+    let bottom = (cy + r).round() as i32;
+    let ground = bottom + look.gap - (look.depth * 2.0 * r).round() as i32;
+    // Ball above the feet: ground rises toward the ball, right of a
+    // right-handed player seen from behind.
+    let rise = (tilt_deg * 1.5).clamp(-18.0, 18.0) / 57.3;
+    let half = r.round() as i32 + 3;
+    let base = bottom + look.gap + 1;
+    let x0 = cx.floor() as i32;
+    if look.gap > 0 {
+        // A peg between the ball and the ground.
+        c.rect(x0 - 1, bottom, 2, look.gap, crate::palette::DIRT[4]);
+        c.rect(x0, bottom, 1, look.gap, crate::palette::DIRT[3]);
+    }
+    // Round the ends of the patch so it reads as a tuft, not a box.
+    const ROUND: [i32; 3] = [3, 1, 0];
+    for dx in -half..=half {
+        let x = x0 + dx;
+        let corner = ROUND.get((half - dx.abs()) as usize).copied().unwrap_or(0);
+        let blade = look.blades[(dx + half) as usize % look.blades.len()];
+        let top = ground - (rise * dx as f32).round() as i32 - blade + corner;
+        let floor = base - corner;
+        for y in top..=floor {
+            let row = y - top;
+            let color = if y == floor || dx.abs() == half {
+                INK
+            } else if row == 0 {
+                look.colors[0]
+            } else if row >= 3 && (x + y) % 2 == 0 {
+                look.colors[2]
+            } else {
+                look.colors[1]
+            };
+            c.set(x, y, color);
+        }
+    }
 }
 
 /// Rounded cream panel with a soft drop shadow.
@@ -756,7 +835,7 @@ pub(crate) fn draw(c: &mut Canvas, ui: &State<'_>, show_sound: bool) {
         }
 
         if let Some(ball) = lay.spin.filter(|_| ui.phase == Phase::Aiming) {
-            spin_ball(c, ball, ui.spin);
+            spin_ball(c, ball, ui.spin, ui.lie.map(|surface| (surface, ui.lie_tilt_deg)));
         }
         if let Some(shots) = lay.shot_buttons.filter(|_| ui.phase == Phase::Aiming && ui.meter.is_none()) {
             shot_buttons(c, shots, ui.shot_type);

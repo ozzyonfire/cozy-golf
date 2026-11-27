@@ -29,6 +29,8 @@
    "args": ["play", "--hole", "content/holes/01_willow_bend.json", "--script", "content/golden/scripts/windup.json", "--size", "195x422", "--touch", "true"]},
   {"name": "thick_rough_slope", "about": "Thick rough lie on a steep side slope (hole card lie line)",
    "args": ["run", "--hole", "content/holes/04_fern_creek.json", "--ball", "8.5,15.5", "--preview", "{\"club\":\"iron\",\"power\":0.7}", "--size", "195x422", "--touch", "true"]},
+  {"name": "lie_sand", "about": "Bunker lie: the spin ball sits sunk in sand",
+   "args": ["run", "--hole", "content/holes/04_fern_creek.json", "--ball", "6.5,28.5", "--preview", "{\"club\":\"sand_wedge\",\"power\":0.6}", "--size", "195x422", "--touch", "true"]},
   {"name": "putt", "about": "Putting close-up: roll dots and green grain",
    "args": ["run", "--hole", "content/holes/01_willow_bend.json", "--ball", "9.55,4.55", "--preview", "{\"club\":\"putter\",\"power\":0.7}", "--size", "195x422", "--touch", "true"]},
   {"name": "relief", "about": "Water relief panel with three choices",
