@@ -22,12 +22,18 @@ macroquad = { version = "0.4", default-features = false }
 opt-level = 2
 
 # The software renderer and sim are hot loops: keep them fast in dev builds too.
+# Overflow checks cost a third of `cargo test --workspace` (~6.3 s -> ~4.3 s
+# without them) and match release, where they are off too; intentional wraps
+# use explicit `wrapping_*`. Debug assertions stay on.
 [profile.dev.package.golf-view]
 opt-level = 3
+overflow-checks = false
 [profile.dev.package.golf-sim]
 opt-level = 3
+overflow-checks = false
 [profile.dev.package.golf-app]
 opt-level = 3
+overflow-checks = false
 
 [profile.release]
 lto = "thin"

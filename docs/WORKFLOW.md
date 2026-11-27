@@ -15,13 +15,17 @@ box (4 cores) on 2026-11-26.
 | One shot as a contact sheet | `run --shot … --contact --every 5` | 0.1 s |
 | Mid-run pouch screen | `run --screen runstatus --items …` | 0.26 s |
 | 30 seeded casual rounds of a hole | `autoplay --trials 30` | 0.18 s |
-| Every check at once | `scripts/verify.sh` | ~28 s cold, `quick` mode tests + validate only |
-| Workspace tests | `cargo test --workspace` | ~14 s, 10 s of it in one driver test |
+| Every check at once | `scripts/verify.sh` | ~26 s warm, `quick` mode tests + validate only |
+| Workspace tests | `cargo test --workspace` | ~4.3 s warm (was ~9.4 s; ~14 s before `golf-app` got opt-level 3) |
+| CI on a pull request | `.github/workflows/ci.yml` | ~3 min `verify.sh`, ~40 s wasm build (cold cache) |
 
 `scripts/verify.sh` runs the tests, content validation, casual autoplay on
 every authored hole, the frame-time bench on the largest hole, and ten
 seeded casual runs. It prints one line per check and exits non-zero on a
 failure, so an agent can verify a branch without reading pages of JSON.
+CI runs the same script on every pull request and push to `main`, with
+`VERIFY_BENCH=report` so the frame-time bench is reported but can't fail
+on a slower hosted runner (it stays strict locally), plus `scripts/web.sh`.
 
 ## What works well
 
@@ -104,16 +108,34 @@ side-by-side diff sheet. `--bless` accepts the new images.
 
 ### 6. No CI
 
-Checks only run when an agent remembers to. **Fix:** a GitHub Actions
+**Status: done.** `.github/workflows/ci.yml` runs `scripts/verify.sh` on
+ubuntu-latest (rust-cache, macroquad's X11/GL/ALSA headers) and the wasm
+build on every pull request and push to `main`. The bench is report-only
+there (`VERIFY_BENCH=report`); it read 0.81 ms/frame on the first run.
+Casual autoplay on the runner matched the dev box exactly.
+
+Checks only ran when an agent remembered to. The fix was a GitHub Actions
 workflow that runs `scripts/verify.sh` on every pull request (with the
 cargo cache), plus the wasm build so web breakage shows up before merge.
 
 ### 7. Slow test
 
-`runsim_completes_seeded_routes_and_reports_each_modifier` takes ~10 s of the
-~14 s test run because it plays three full runs through the debug-built
-binary. Build test binaries for the driver with optimisation (as the sim
-and view already are) or call the run code in-process.
+**Status: done.** `cargo test --workspace` takes ~4.3 s warm (was ~9.4 s).
+By then `runsim_completes_seeded_routes_and_reports_each_modifier` already
+ran in 0.47 s (0.30 s now), since `golf-app` got opt-level 3 and the run
+code it spawns is optimised. The slow one had become the hole generator
+gate (`gen::tests`, 5.1 s for twelve sequential generations). Building the
+driver at opt-level 3 didn't help: the hot code is in sim and app. Two
+changes did:
+
+- The generator gate and evaluation tests run their independent cases on
+  scoped threads (driver binary tests 5.1 s → 1.3 s).
+- Overflow checks are off for `golf-sim`, `golf-view` and `golf-app` in dev
+  builds, as in release (~6.3 s → ~4.3 s). Debug assertions stay on.
+
+Originally `runsim_completes_seeded_routes_and_reports_each_modifier` took
+~10 s of the ~14 s test run because it played three full runs through the
+debug-built binary.
 
 ### 8. Run balance has no signal
 
@@ -144,5 +166,7 @@ where runs end (hole, reason, acorns) so balance changes can be judged.
 | 1 | Extract `golf-app` from the host | done (`golf-app`, driver stages through `App`) |
 | 2 | Scripted input and golden input tests | done (`play --script`, `crates/app/src/tests.rs`) |
 | 3 | State snapshots, `--wind`, copy-state hotkey | done |
-| 5, 6, 7 | Golden images, CI, faster tests | small, any time |
+| 6 | CI (`verify.sh` + wasm build) | done (`.github/workflows/ci.yml`) |
+| 7 | Faster tests | done (~9.4 s → ~4.3 s) |
+| 5 | Golden images | small, any time |
 | 8 | Run-end reporting | with the next balance pass |

@@ -48,6 +48,9 @@ in `docs/ENGINE.md`; read it before changing architecture.
 validate, casual autoplay on every hole, bench, ten seeded runs) and prints
 one line each; `scripts/verify.sh quick` runs tests and validate only.
 `cargo drive` uses the `drive` profile (release without LTO, ~1 s rebuilds).
+CI (`.github/workflows/ci.yml`) runs `scripts/verify.sh` with
+`VERIFY_BENCH=report` (bench reported, not gated) and the wasm build on
+every pull request.
 `docs/WORKFLOW.md` lists known gaps in the loop and the plan to close them.
 
 ```sh
