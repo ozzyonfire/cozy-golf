@@ -3,6 +3,8 @@
 # non-zero if any check fails. Run it from any worktree.
 #   scripts/verify.sh            everything
 #   scripts/verify.sh quick      tests + validate only
+# VERIFY_BENCH=report reports the frame-time bench without failing on it
+# (CI runners are slower than the dev box; keep it strict locally).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
@@ -35,7 +37,8 @@ done
 
 # The longest hole has the largest terrain cache, so it is the worst case.
 bench=$($D bench --hole content/holes/05_foxglove_ridge.json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["verdict"], "%.2f ms/frame, preview %.2f ms" % (d["frame_ms"], d["preview_sim_ms"]))')
-step bench "$bench"; [[ $bench == ok* ]] || fail=1
+if [ "${VERIFY_BENCH:-}" = report ]; then step bench "$bench (report only)"
+else step bench "$bench"; [[ $bench == ok* ]] || fail=1; fi
 
 done=0
 for seed in $(seq 1 10); do
