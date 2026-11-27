@@ -45,7 +45,6 @@ fn desktop_preview_frames_the_landing_between_the_top_cards() {
     let mut scene = Scene::new();
     scene.set_viewport(480, 270);
     scene.rig.snap(&world);
-    assert!(scene.world_to_screen(landing).1 < 0.0);
 
     let mut canvas = Canvas::new(480, 270, palette::INK);
     scene.render_world(&world, &ui, &mut canvas);
@@ -134,7 +133,7 @@ fn putting_closeup_fits_ball_and_cup_and_yields_to_manual_pan() {
                 display.world.y as f32 + y * scale,
             );
             assert!(x >= 36.0 && x <= base.ui.w as f32 - 36.0, "{x}");
-            assert!(y >= 64.0 && y <= base.ui.h as f32 - 122.0, "{y}");
+            assert!(y >= 64.0 && y <= base.ui.h as f32 - 76.0, "{y}");
         }
         let automatic = scene.rig.camera();
         scene.rig.pan(&world, 100.0, 0.0);

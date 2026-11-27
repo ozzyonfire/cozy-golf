@@ -235,16 +235,24 @@ pub fn layout(w: usize, h: usize, club: &str, show_shot_controls: bool) -> Layou
         cy: h as f32 - 21.5,
         r: SPIN_RADIUS,
     });
-    let meter_y = (swing.cy - swing.r) as i32 - 16 - if show_shot_controls { 8 } else { 0 };
+    // The meter only shows while swinging, so it shares space with the shot
+    // selector, just clear of the SWING button's top edge.
+    let meter_y = (swing.cy - swing.r) as i32 - 14;
     let shot_w = ((w - 64) / 3).clamp(25, 40);
+    let shots_y = club.y - 23;
     let shots = show_shot_controls.then(|| std::array::from_fn(|i| Rect {
-        x: 6 + i as i32 * shot_w, y: meter_y + 17, w: shot_w, h: 20,
+        x: 6 + i as i32 * shot_w, y: shots_y, w: shot_w, h: 20,
     }));
-    let sound = if w - 84 >= club.x + cw + spin_space + 6 {
+    // Portrait keeps it in one place whatever the club card's width.
+    let sound = if w > h && w - 84 >= club.x + cw + spin_space + 6 {
         Rect { x: w - 84, y: h - 35, w: 26, h: 26 }
     } else {
-        Rect { x: 6, y: meter_y - 34, w: 26, h: 26 }
+        // Portrait and narrow screens: under the wind card, out of the thumb zone.
+        Rect { x: w - 32, y: 6 + CARD_H + 4, w: 26, h: 26 }
     };
+    // Pouch and UNPLAYABLE sit just above the shot selector (or the club
+    // card for putts); both hide while the meter runs.
+    let extras_y = if show_shot_controls { shots_y } else { club.y } - 27;
     Layout {
         swing,
         club,
@@ -256,9 +264,9 @@ pub fn layout(w: usize, h: usize, club: &str, show_shot_controls: bool) -> Layou
         club_wrap,
         sound,
         meter: Rect { x: 12, y: meter_y, w: (w - 24).min(260), h: 10 },
-        unplayable: Rect { x: w - 79, y: meter_y - 65, w: 73, h: 23 },
+        unplayable: Rect { x: w - 79, y: extras_y + 1, w: 73, h: 23 },
         pouch: std::array::from_fn(|i| Rect {
-            x: 6 + i as i32 * 31, y: meter_y - 67, w: 28, h: 24,
+            x: 6 + i as i32 * 31, y: extras_y, w: 28, h: 24,
         }),
     }
 }
@@ -420,7 +428,39 @@ fn meter(c: &mut Canvas, r: Rect, ui: &State<'_>) {
     }
 }
 
-fn lie_badge(c: &mut Canvas, lay: Layout, surface: Surface, slope_rows: [Option<(&str, i32)>; 2]) {
+/// One entry in the hole card's lie line: the surface swatch or a stance slope.
+enum LieItem {
+    Surface(Cow<'static, str>, crate::Rgba),
+    Slope(&'static str, i32),
+}
+
+impl LieItem {
+    fn width(&self) -> i32 {
+        match self {
+            LieItem::Surface(label, _) => 11 + font::width(label, 1),
+            LieItem::Slope(label, _) => 11 + font::width(label, 1),
+        }
+    }
+
+    fn draw(&self, c: &mut Canvas, x: i32, y: i32) {
+        match self {
+            LieItem::Surface(label, color) => {
+                c.rect(x, y, 7, 6, INK);
+                c.rect(x + 1, y + 1, 5, 4, *color);
+                font::draw(c, x + 11, y + 1, label, INK, 1);
+            }
+            LieItem::Slope(label, rise) => {
+                c.line((x as f32, (y + 3 + rise) as f32), ((x + 7) as f32, (y + 3 - rise) as f32), GRASS[2]);
+                c.rect(x + 3, y, 2, 2, INK);
+                font::draw(c, x + 11, y + 1, label, INK, 1);
+            }
+        }
+    }
+}
+
+/// The lie under the ball (with the rough's distance cost or the green's
+/// speed) and any noticeable stance slopes, for the hole card.
+fn lie_items(surface: Surface, green_speed: Option<f32>, slope_rows: [Option<(&'static str, i32)>; 2]) -> Vec<LieItem> {
     let (name, color) = match surface {
         Surface::Tee => ("TEE", GRASS[4]),
         Surface::Fairway => ("FAIRWAY", GRASS[3]),
@@ -436,30 +476,30 @@ fn lie_badge(c: &mut Canvas, lay: Layout, surface: Surface, slope_rows: [Option<
     let label = if matches!(surface, Surface::SecondCut | Surface::Rough | Surface::ThickRough) {
         let penalty = ((1.0 - surface.lie(0.0).distance) * 100.0).round() as u32;
         Cow::Owned(format!("{name} -{penalty}%"))
+    } else if let Some(speed) = green_speed {
+        Cow::Owned(format!("{name} {speed:.1}"))
     } else {
         Cow::Borrowed(name)
     };
-    let x = if lay.sound.y < lay.meter.y { lay.sound.x + lay.sound.w + 5 } else { lay.meter.x - 4 };
-    let rows = slope_rows.into_iter().flatten();
-    let width = rows.clone().fold(font::width(&label, 1), |w, (label, _)| {
-        w.max(font::width(label, 1))
-    });
-    let height = 14 + 9 * rows.clone().count() as i32;
-    let y = lay.meter.y - 8 - height;
-    panel(c, x, y, width + 23, height);
-    c.rect(x + 5, y + 4, 7, 6, INK);
-    c.rect(x + 6, y + 5, 5, 4, color);
-    font::draw(c, x + 17, y + 4, &label, INK, 1);
-    for (idx, (label, rise)) in rows.enumerate() {
-        let y = y + 13 + idx as i32 * 9;
-        c.line(
-            ((x + 5) as f32, (y + 3 + rise) as f32),
-            ((x + 12) as f32, (y + 3 - rise) as f32),
-            GRASS[2],
-        );
-        c.rect(x + 8, y, 2, 2, INK);
-        font::draw(c, x + 17, y, label, INK, 1);
+    let mut items = vec![LieItem::Surface(label, color)];
+    items.extend(slope_rows.into_iter().flatten().map(|(label, rise)| LieItem::Slope(label, rise)));
+    items
+}
+
+/// Flow lie items into lines no wider than `max` (at least one item a line).
+fn flow(items: &[LieItem], max: i32) -> Vec<(i32, std::ops::Range<usize>)> {
+    let mut lines: Vec<(i32, std::ops::Range<usize>)> = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        let w = item.width();
+        match lines.last_mut() {
+            Some((lw, range)) if *lw + 6 + w <= max => {
+                *lw += 6 + w;
+                range.end = i + 1;
+            }
+            _ => lines.push((w, i..i + 1)),
+        }
     }
+    lines
 }
 
 pub(crate) const RELIEF_COLORS: [crate::Rgba; 3] = [PUTTING[3], YELLOW, CREAM_DARK];
@@ -589,25 +629,31 @@ pub(crate) fn draw(c: &mut Canvas, ui: &State<'_>, show_sound: bool) {
     let info = format!("PAR {}  SHOT {}  PIN {}Y", ui.par, ui.strokes, ui.pin);
     let full_w = full_card_width(&name, &info);
     let compact = full_w + WIND_W + 18 > w;
+    let wind_w = if compact { 44 } else { WIND_W };
     let modifier_h = if ui.modifier.is_some() { 10 } else { 0 };
-    let card_h = CARD_H + modifier_h + if ui.green_speed.is_some() { 10 } else { 0 };
-    let wind_w = if compact {
+    // The lie line flows into the space left of the wind card.
+    let lie = ui.lie.filter(|_| ui.phase != Phase::Holed)
+        .map(|surface| lie_items(surface, ui.green_speed, ui.slope_rows))
+        .unwrap_or_default();
+    let lie_max = w - wind_w - 18 - 14;
+    let lie_lines = flow(&lie, lie_max);
+    let lie_w = lie_lines.iter().map(|(lw, _)| *lw).max().unwrap_or(0) + 14;
+    let card_h = CARD_H + modifier_h + 10 * lie_lines.len() as i32;
+    if compact {
         let max_info_w = w - 44 - 18 - 14;
         let info = if font::width(&info, 1) <= max_info_w {
             info
         } else {
             format!("PAR {} SHOT {} {}Y", ui.par, ui.strokes, ui.pin)
         };
-        panel(c, 6, 6, font::width(&name, 1).max(font::width(&info, 1)) + 14, card_h);
+        panel(c, 6, 6, (font::width(&name, 1).max(font::width(&info, 1)) + 14).max(lie_w), card_h);
         font::draw(c, 13, 12, &name, INK, 1);
         font::draw(c, 13, 23, &info, GRASS[2], 1);
-        44
     } else {
-        panel(c, 6, 6, full_w, card_h);
+        panel(c, 6, 6, full_w.max(lie_w), card_h);
         font::draw(c, 13, 11, &name, INK, 2);
         font::draw(c, 13, 26, &info, GRASS[2], 1);
-        WIND_W
-    };
+    }
 
     let extra_y = 6 + CARD_H - 2;
     if let Some(modifier) = ui.modifier {
@@ -615,8 +661,13 @@ pub(crate) fn draw(c: &mut Canvas, ui: &State<'_>, show_sound: bool) {
         c.rect(12, extra_y - 2, font::width(&label, 1) + 3, 9, SAND[3]);
         font::draw(c, 13, extra_y, &label, INK, 1);
     }
-    if let Some(speed) = ui.green_speed {
-        font::draw(c, 13, extra_y + modifier_h, &format!("GREEN {speed:.1}"), GRASS[2], 1);
+    for (line, (_, range)) in lie_lines.iter().enumerate() {
+        let mut x = 13;
+        let y = extra_y + modifier_h + 10 * line as i32 - 1;
+        for item in &lie[range.clone()] {
+            item.draw(c, x, y);
+            x += item.width() + 6;
+        }
     }
 
     let (wx, wy) = (ui.wind.x, ui.wind.y);
@@ -677,16 +728,15 @@ pub(crate) fn draw(c: &mut Canvas, ui: &State<'_>, show_sound: bool) {
         if let Some(ball) = lay.spin.filter(|_| ui.phase == Phase::Aiming) {
             spin_ball(c, ball, ui.spin);
         }
-        if let Some(shots) = lay.shots.filter(|_| ui.phase == Phase::Aiming) {
+        if let Some(shots) = lay.shots.filter(|_| ui.phase == Phase::Aiming && ui.meter.is_none()) {
             shot_buttons(c, shots, ui.shot_type);
         }
 
         // Swing button (bottom-right).
         swing_button(c, lay.swing, ui, ui.phase == Phase::Aiming);
 
-        // Swing meter (while aiming).
-        if let Some(surface) = ui.lie {
-            lie_badge(c, lay, surface, ui.slope_rows);
+        // Swing meter (while swinging).
+        if ui.meter.is_some() {
             meter(c, lay.meter, ui);
         }
 
