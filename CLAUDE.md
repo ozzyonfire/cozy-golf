@@ -279,6 +279,8 @@ three holes give the player different choices around hazards.
   capped at that club's reach. Choosing a club by hand clears the AUTO label
   until the next shot. A shot type the club can't play (FLOP below 40° loft)
   picks again.
+  The spin ball sits in a patch of the current lie (tee peg, cut grass,
+  rough blades, sunk in sand), tilted with the stance cross slope.
   Tap or drag the ball beside the club card to set the strike point. Up adds
   topspin and down adds backspin. As in real golf, striking right of centre
   draws the ball left (negative `side`) and left of centre fades it right.
