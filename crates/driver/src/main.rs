@@ -68,6 +68,7 @@ commands:
   play --script FILE [--hole FILE | --state FILE] [--dump-state FILE] [--seed N]
       [--ball x,y] [--wind x,y] [--items ID,ID] [--preview SHOT]
       [--size WxH | --screen-size WxH] [--touch true] [--png FILE]
+      [--contact FILE [--every N] [--cols C] [--crop x,y,w,h]]
       Drive the game's App with scripted input, as a player would. The script is
       a JSON list of steps: {\"tap\":[x,y]} (UI native px), {\"tap\":{\"world\":[x,y]}},
       {\"tap\":\"swing\"} (named: swing, club_card, club_up, club_down, spin, sound,
@@ -75,7 +76,11 @@ commands:
       replay, relief_line, action, play_run, previous, next, card1..card3, ball,
       cup, ring), {\"drag\":{\"from\":P,\"to\":P,\"steps\"?:8,\"secs\"?:0}},
       {\"pinch\":{\"at\":P,\"from\":40,\"to\":80}}, {\"key\":\"space\"},
-      {\"hold\":\"left\",\"secs\":0.5}, {\"wait\":SECS} (60 Hz ticks), {\"png\":\"out/x.png\"}.
+      {\"hold\":\"left\",\"secs\":0.5}, {\"wait\":SECS} (60 Hz ticks), {\"png\":\"out/x.png\"},
+      {\"mark\":\"label\"} (a labelled frame for --contact, no PNG of its own).
+      --contact tiles the session into one sheet: the first frame, one every N
+      ticks (default 30), one at each png and mark step and the last, C across
+      (default 8), labelled \"STEP KIND T<tick>\". --crop zooms each frame ×3.
       Without --hole it starts at the title screen with the whole course; --seed
       sets the Acorn Trail seed. Prints the state after each step.
 
@@ -635,6 +640,14 @@ fn crop_canvas(f: &Canvas, (cx, cy, cw, ch): Crop) -> Canvas {
 
 /// Frames tiled 4 across, each labelled with its index.
 fn contact_sheet(frames: &[Canvas], crop: Option<Crop>) -> Canvas {
+    let labels: Vec<String> = (1..=frames.len()).map(|k| k.to_string()).collect();
+    tile_sheet(frames, &labels, 4, crop, false)
+}
+
+/// Tile frames `cols` across with a label on each: drawn over the frame's
+/// top-left corner, or (`below`) in a strip under it, cut to the frame width.
+fn tile_sheet(frames: &[Canvas], labels: &[String], cols: usize, crop: Option<Crop>, below: bool) -> Canvas {
+    use golf_view::{font, palette};
     let cropped;
     let frames = if let Some(r) = crop {
         cropped = frames.iter().map(|f| crop_canvas(f, r)).collect::<Vec<_>>();
@@ -642,11 +655,12 @@ fn contact_sheet(frames: &[Canvas], crop: Option<Crop>) -> Canvas {
     } else {
         frames
     };
-    let (cols, gap) = (4usize, 4usize);
+    let (cols, gap) = (cols.max(1), 4usize);
+    let strip = if below { 14 } else { 0 };
     let fw = frames.iter().map(|f| f.w).max().unwrap_or(golf_view::W);
-    let fh = frames.iter().map(|f| f.h).max().unwrap_or(golf_view::H);
+    let fh = frames.iter().map(|f| f.h).max().unwrap_or(golf_view::H) + strip;
     let rows = frames.len().div_ceil(cols).max(1);
-    let mut sheet = Canvas::new(cols * (fw + gap) + gap, rows * (fh + gap) + gap, golf_view::palette::INK);
+    let mut sheet = Canvas::new(cols * (fw + gap) + gap, rows * (fh + gap) + gap, palette::INK);
     for (k, f) in frames.iter().enumerate() {
         let (ox, oy) = (gap + k % cols * (fw + gap), gap + k / cols * (fh + gap));
         for y in 0..f.h {
@@ -654,9 +668,13 @@ fn contact_sheet(frames: &[Canvas], crop: Option<Crop>) -> Canvas {
             let d = ((oy + y) * sheet.w + ox) * 4;
             sheet.px[d..d + src.len()].copy_from_slice(src);
         }
-        let label = format!("{}", k + 1);
-        sheet.rect(ox as i32, oy as i32, golf_view::font::width(&label, 2) + 6, 14, golf_view::palette::INK);
-        golf_view::font::draw(&mut sheet, ox as i32 + 3, oy as i32 + 2, &label, golf_view::palette::CREAM, 2);
+        let mut label: String = labels.get(k).map_or("", String::as_str).replace('_', "-");
+        while label.chars().count() > 1 && font::width(&label, 2) + 6 > f.w as i32 {
+            label.pop();
+        }
+        let ly = if below { oy + f.h } else { oy } as i32;
+        sheet.rect(ox as i32, ly, font::width(&label, 2) + 6, 14, palette::INK);
+        font::draw(&mut sheet, ox as i32 + 3, ly + 2, &label, palette::CREAM, 2);
     }
     sheet
 }

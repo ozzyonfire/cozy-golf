@@ -65,6 +65,8 @@ cargo drive round --replay replays/latest-round.json --png out/round.png
 cargo drive play --script content/scripts/01_meter_swing.json --touch true  # taps, keys, waits, PNGs
 cargo drive play --hole content/holes/01_willow_bend.json --script s.json --png out/s.png
 cargo drive play --script content/scripts/01_meter_swing.json --dump-state out/rest.json
+cargo drive play --script content/scripts/01_meter_swing.json --contact out/s.png \
+  [--every 30] [--cols 8] [--crop x,y,w,h]             # whole session as one labelled sheet
 cargo drive run --state out/rest.json --png out/restored.png
 cargo drive play --state out/rest.json --script s.json --dump-state out/next.json
 cargo drive run --hole content/holes/01_willow_bend.json --wind -0.5,1 --png out/wind.png
@@ -246,7 +248,7 @@ three holes give the player different choices around hazards.
   `"drop_beside"`, `"action"`, `"card1"`, `"ball"` or `"ring"`, `{"drag":{"from":P,"to":P}}`,
   `{"pinch":{"at":P,"from":40,"to":80}}`, `{"key":"space"}`,
   `{"hold":"left","secs":0.5}`, `{"wait":SECS}` (60 Hz ticks) and
-  `{"png":"out/x.png"}`. It prints the state after every step. Golden
+  `{"png":"out/x.png"}` and `{"mark":"label"}` (a `--contact` frame, no PNG). It prints the state after every step. Golden
   input tests are in `crates/app/src/tests.rs`.
   One pointer for touch + mouse (mouse ignored once a touch is
   seen); a second finger turns it into a pinch. Drag = pan, tap course = set

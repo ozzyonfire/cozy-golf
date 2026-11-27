@@ -203,7 +203,7 @@ fn render(scene: &Scene, content: Option<&str>) -> Result<Canvas, String> {
 }
 
 /// FNV-1a over the size and RGBA bytes. Stable across platforms and runs.
-fn hash(c: &Canvas) -> String {
+pub(crate) fn hash(c: &Canvas) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     let size = [(c.w as u32).to_le_bytes(), (c.h as u32).to_le_bytes()];
     for b in size.iter().flatten().chain(&c.px) {

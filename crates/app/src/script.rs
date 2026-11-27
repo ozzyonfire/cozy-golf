@@ -9,6 +9,8 @@
 //! `--crop` uses for a native viewport) or a named target. Course targets
 //! (`ball`, `cup`, `ring`) follow the camera; `{"world": [x, y]}` taps a
 //! world position. Waits tick the app at 60 Hz and render each tick.
+//! `{"mark": "label"}` does nothing in the app; `play --contact` adds a
+//! labelled frame to its sheet there.
 
 use golf_sim::{DT, V3};
 use golf_view::hud::{Circle, Rect};
@@ -61,6 +63,9 @@ pub enum Step {
     /// Advance time, in seconds.
     Wait { wait: f32 },
     Png { png: String },
+    /// A labelled point in the session: a no-op for the app; the driver's
+    /// `play --contact` adds a frame with this label to the sheet.
+    Mark { mark: String },
 }
 
 /// Named HUD and course targets for `{"tap": NAME}`.
@@ -180,10 +185,16 @@ impl App {
 
     /// Advance `secs` at the sim rate, rendering every tick like a frame.
     pub fn wait(&mut self, secs: f32) {
+        self.wait_observed(secs, &mut |_| {});
+    }
+
+    /// `wait`, calling `on_tick` after each rendered tick.
+    fn wait_observed(&mut self, secs: f32, on_tick: &mut dyn FnMut(&mut App)) {
         let ticks = (secs / DT).round().max(0.0) as u32;
         for _ in 0..ticks {
             self.tick(DT);
             self.render();
+            on_tick(self);
         }
     }
 
@@ -192,6 +203,17 @@ impl App {
         &mut self,
         step: &Step,
         snapshot: &mut dyn FnMut(&mut App, &str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.run_step_observed(step, snapshot, &mut |_| {})
+    }
+
+    /// `run_step`, calling `on_tick` after every 60 Hz tick the step runs
+    /// (waits, holds and timed drags), with the frame already rendered.
+    pub fn run_step_observed(
+        &mut self,
+        step: &Step,
+        snapshot: &mut dyn FnMut(&mut App, &str) -> Result<(), String>,
+        on_tick: &mut dyn FnMut(&mut App),
     ) -> Result<(), String> {
         // Inputs map through the camera and layout of the last frame.
         self.render();
@@ -211,7 +233,7 @@ impl App {
                 for i in 1..=steps {
                     let t = i as f32 / steps as f32;
                     if dt > 0.0 {
-                        self.wait(dt);
+                        self.wait_observed(dt, on_tick);
                     }
                     self.input(Input::PointerMove { id, x: x0 + (x1 - x0) * t, y: y0 + (y1 - y0) * t });
                 }
@@ -241,11 +263,12 @@ impl App {
             }
             Step::Hold { hold, secs } => {
                 self.input(Input::KeyDown { key: *hold });
-                self.wait(*secs);
+                self.wait_observed(*secs, on_tick);
                 self.input(Input::KeyUp { key: *hold });
             }
-            Step::Wait { wait } => self.wait(*wait),
+            Step::Wait { wait } => self.wait_observed(*wait, on_tick),
             Step::Png { png } => snapshot(self, png)?,
+            Step::Mark { .. } => {}
         }
         self.render();
         Ok(())
