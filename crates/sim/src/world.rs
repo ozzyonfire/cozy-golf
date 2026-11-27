@@ -85,8 +85,10 @@ pub struct Swing {
     pub shot_type: ShotType,
 }
 
-/// Strike point on the ball face. Positive top rolls forward; positive side
-/// curves right of travel. Each axis takes values from -1 to 1.
+/// Spin on the ball. Positive top rolls forward; positive side curves right
+/// of travel (fade/slice spin). Each axis takes values from -1 to 1. The HUD
+/// sets it from a strike point, where striking right of centre gives
+/// negative side (a draw), as in real golf.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Spin {

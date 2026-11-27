@@ -286,7 +286,8 @@ impl App {
                     }
                     Key::X => self.spin = Spin::NONE,
                     Key::E | Key::Q | Key::T | Key::F => {
-                        let side = match key {
+                        // Q/E move the strike point left/right on the ball.
+                        let strike_x = match key {
                             Key::E => 1.0,
                             Key::Q => -1.0,
                             _ => 0.0,
@@ -296,7 +297,7 @@ impl App {
                             Key::F => -1.0,
                             _ => 0.0,
                         };
-                        let x = (self.spin.side + 0.25 * side).clamp(-1.0, 1.0);
+                        let x = (-self.spin.side + 0.25 * strike_x).clamp(-1.0, 1.0);
                         let y = (self.spin.top + 0.25 * top).clamp(-1.0, 1.0);
                         self.spin = hud::spin_point(x, y);
                     }
