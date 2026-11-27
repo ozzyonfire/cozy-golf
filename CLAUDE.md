@@ -296,14 +296,15 @@ three holes give the player different choices around hazards.
   preview. On the green, tapered trails of green dots show downhill grain
   using the same height gradient as rolling physics. The hole card shows
   the green speed.
-- Three-tap meter (`sim/src/meter.rs`, pure, host passes dt): tap 1 starts,
-  cursor rises 0→1 and bounces back (back at 0 = cancelled); tap 2 locks power
+- Three-tap meter (`sim/src/meter.rs`, pure, host passes dt). The meter track
+  appears in place of the shot selector only while it runs. Tap 1 starts,
+  the cursor rises 0→1 and bounces back (back at 0 = cancelled); tap 2 locks power
   (the ink notch marks the target's power); the cursor falls toward the white
   sweet line; tap 3 sets `accuracy` (early = hook, late = slice, inside
   the sweet band = pure; leaving the zone = full slice). The pure band lasts
   100 ms on flat fairway, 78 ms in rough, and 62 ms in thick rough. Putts
   have a 1.8-second power sweep and strike on the power tap.
-- Lie: the HUD shows the surface under the ball. Rough and thick rough reduce
+- Lie: the hole card shows the surface under the ball. Rough and thick rough reduce
   nominal distance (15% and 30%) and narrow the meter window. Thick rough also
   increases miss curve. The sand wedge has the widest bunker strike window
   and loses the least carry in sand. Lie effects are tuned
@@ -312,7 +313,7 @@ three holes give the player different choices around hazards.
   starting `lie` and ending `surface` of each shot.
 - Stance slope: the ground gradient at the ball is split along and across the
   aim. Noticeable grades change full-swing loft, carry, rollout, strike window
-  or direction through the same lie used by the preview. The lie badge shows
+  or direction through the same lie used by the preview. The hole card's lie line shows
   the active grade for a right-handed stance. Putts keep their usual slope
   physics. Driver `run` reports `stance_slope` (degrees) and `slope_effect`
   per shot. Stage positions with `--ball x,y`.
