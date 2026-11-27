@@ -142,7 +142,14 @@ fn putting_closeup_fits_ball_and_cup_and_yields_to_manual_pan() {
         scene.rig.on_step(&world, &[]);
         assert_eq!(scene.rig.camera(), manual);
         scene.rig.recenter();
-        scene.rig.on_step(&world, &[]);
+        for _ in 0..10 {
+            scene.rig.on_step(&world, &[]);
+        }
+        let partway = scene.rig.camera();
+        assert!(partway.ox < manual.ox && partway.ox > automatic.ox, "recentring eases back: {partway:?}");
+        for _ in 0..120 {
+            scene.rig.on_step(&world, &[]);
+        }
         assert_eq!(scene.rig.camera(), automatic);
 
         scene.rig.pan(&world, 100.0, 0.0);

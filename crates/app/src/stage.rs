@@ -71,6 +71,15 @@ impl App {
         }
     }
 
+    /// Put the camera where it comes to rest instead of partway through
+    /// easing there, so a staged screenshot shows the settled framing.
+    pub fn stage_camera_settled(&mut self) {
+        if !self.scene.rig.manual {
+            let world = crate::world_of(&self.play);
+            self.scene.rig.snap(world);
+        }
+    }
+
     pub fn stage_hud(&mut self, visible: bool) {
         self.stage.hud = visible;
     }

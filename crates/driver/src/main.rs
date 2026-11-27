@@ -836,6 +836,10 @@ fn cmd_run(args: &Args) -> Result<(), String> {
     }
     // Keep time running so effects (splashes, sparkles) play out on camera.
     let settle: u64 = args.num("settle", 0)?;
+    if settle == 0 && !shots.is_empty() {
+        // Without --settle, show the camera framing at rest, not mid-ease.
+        app.stage_camera_settled();
+    }
     for _ in 0..settle {
         let ev = app.tick(DT);
         let tick = app.world().tick;

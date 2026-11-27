@@ -80,6 +80,7 @@ fn clamp_axis(c: f32, view: f32, lo: f32, hi: f32) -> f32 {
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Rig {
     /// Centre of the view in map pixels.
     pub centre: (f32, f32),
@@ -91,15 +92,64 @@ pub struct Rig {
     ui_to_world: f32,
     landing_offset: P,
     landing_in_gap: bool,
+    /// Where `frame_landing` wants the landing offset; `landing_offset` eases to it.
+    landing_goal: P,
+    /// Camera velocity in map pixels per second (critically damped follow).
+    vel: P,
+    landing_vel: P,
+    /// Set by `snap` so the first framing after it applies without easing.
+    fresh: bool,
 }
 
 impl Default for Rig {
     fn default() -> Self {
-        Rig { centre: (0.0, 0.0), manual: false, snapped: false, putting: false, view: (crate::W as f32, crate::H as f32), ui_to_world: 1.0, landing_offset: (0.0, 0.0), landing_in_gap: false }
+        Rig {
+            centre: (0.0, 0.0),
+            manual: false,
+            snapped: false,
+            putting: false,
+            view: (crate::W as f32, crate::H as f32),
+            ui_to_world: 1.0,
+            landing_offset: (0.0, 0.0),
+            landing_in_gap: false,
+            landing_goal: (0.0, 0.0),
+            vel: (0.0, 0.0),
+            landing_vel: (0.0, 0.0),
+            fresh: false,
+        }
     }
 }
 
-const FOLLOW: f32 = 0.08;
+const DT: f32 = 1.0 / golf_sim::TICK_HZ as f32;
+/// Seconds the camera takes to settle on a still target. Flight uses a
+/// tighter follow so a fast ball stays well inside the view.
+const EASE_SECS: f32 = 0.4;
+const EASE_FLIGHT_SECS: f32 = 0.22;
+/// The aim offset that brings a far landing point into view.
+const EASE_LANDING_SECS: f32 = 0.25;
+
+/// One tick of a critically damped spring from `x` toward `goal` that settles
+/// in about `secs` (Game Programming Gems 4, "smooth damp"). Velocity carries
+/// over between ticks, so the camera eases in as well as out. Plain
+/// arithmetic only, so it is identical on every platform.
+fn smooth(x: f32, goal: f32, vel: &mut f32, secs: f32) -> f32 {
+    let omega = 2.0 / secs;
+    let k = omega * DT;
+    let decay = 1.0 / (1.0 + k + 0.48 * k * k + 0.235 * k * k * k);
+    let change = x - goal;
+    let temp = (*vel + omega * change) * DT;
+    *vel = (*vel - omega * temp) * decay;
+    let next = goal + (change + temp) * decay;
+    if (next - goal).abs() < 0.01 && vel.abs() < 0.5 {
+        *vel = 0.0;
+        return goal;
+    }
+    next
+}
+
+fn smooth2(x: P, goal: P, vel: &mut P, secs: f32) -> P {
+    (smooth(x.0, goal.0, &mut vel.0, secs), smooth(x.1, goal.1, &mut vel.1, secs))
+}
 /// While aiming, keep the ball at least this far (native UI pixels) from the viewport edges
 /// (left/right, top, bottom). Top and bottom clear the HUD bars and leave the
 /// golfer room; the bottom bar (club card + SWING button) is the taller one.
@@ -206,12 +256,22 @@ impl Rig {
         )
     }
 
+    /// Work out how far to shift the aim view so the landing point shows.
+    /// The shift eases in over the next ticks, except straight after a snap.
     pub(crate) fn frame_landing(&mut self, world: &World, ui: &crate::Ui) {
-        self.landing_offset = (0.0, 0.0);
+        self.landing_goal = self.landing_shift(world, ui);
+        if self.fresh {
+            self.landing_offset = self.landing_goal;
+            self.landing_vel = (0.0, 0.0);
+            self.fresh = false;
+        }
+    }
+
+    fn landing_shift(&mut self, world: &World, ui: &crate::Ui) -> P {
         self.landing_in_gap = false;
-        let Some(landing) = ui.landing.filter(|_| world.phase == Phase::Aiming) else { return };
+        let Some(landing) = ui.landing.filter(|_| world.phase == Phase::Aiming) else { return (0.0, 0.0) };
         if self.manual || self.putting {
-            return;
+            return (0.0, 0.0);
         }
         let ball = top(world.ball.pos);
         let land = top(landing);
@@ -249,7 +309,7 @@ impl Rig {
                 }
             }
         }
-        self.landing_offset = (dx, dy);
+        (dx, dy)
     }
 
     pub(crate) fn landing_limits(&self, hud: bool) -> (f32, f32, f32, f32) {
@@ -267,19 +327,24 @@ impl Rig {
         if events.iter().any(|e| matches!(e, Event::Swing { .. })) {
             self.manual = false;
         }
+        self.fresh = false;
+        self.landing_offset = smooth2(self.landing_offset, self.landing_goal, &mut self.landing_vel, EASE_LANDING_SECS);
         let b = Bounds::of(&world.hole);
-        if !self.manual && (world.phase == Phase::Relief || (self.putting && Self::putting_framing(world, true))) {
-            self.centre = self.target(world, &b);
-            self.snapped = true;
-            return;
-        }
         if !self.snapped {
             self.centre = self.target(world, &b);
+            self.vel = (0.0, 0.0);
             self.snapped = true;
-        } else if !self.manual {
+        } else if self.manual {
+            self.vel = (0.0, 0.0);
+        } else {
             let t = self.target(world, &b);
-            self.centre.0 += (t.0 - self.centre.0) * FOLLOW;
-            self.centre.1 += (t.1 - self.centre.1) * FOLLOW;
+            let secs = if world.phase == Phase::Moving && !self.putting { EASE_FLIGHT_SECS } else { EASE_SECS };
+            self.centre = smooth2(self.centre, t, &mut self.vel, secs);
+        }
+        // Relief and putting framings may sit past the map edge for the HUD.
+        let framed = world.phase == Phase::Relief || (self.putting && Self::putting_framing(world, true));
+        if framed {
+            return;
         }
         self.centre = self.clamp(self.centre, &b);
         if !self.manual && world.phase == Phase::Aiming {
@@ -290,6 +355,10 @@ impl Rig {
     /// Jump straight to the framing target (new hole, first frame).
     pub fn snap(&mut self, world: &World) {
         self.landing_offset = (0.0, 0.0);
+        self.landing_goal = (0.0, 0.0);
+        self.landing_vel = (0.0, 0.0);
+        self.vel = (0.0, 0.0);
+        self.fresh = true;
         self.snapped = true;
         self.manual = false;
         let b = Bounds::of(&world.hole);
@@ -302,6 +371,7 @@ impl Rig {
 
     pub fn unsnap(&mut self) {
         self.landing_offset = (0.0, 0.0);
+        self.landing_goal = (0.0, 0.0);
         self.putting = false;
         self.snapped = false;
         self.manual = false;
@@ -313,6 +383,8 @@ impl Rig {
         let b = Bounds::of(&world.hole);
         let (ox, oy) = self.landing_offset;
         self.landing_offset = (0.0, 0.0);
+        self.landing_goal = (0.0, 0.0);
+        self.landing_vel = (0.0, 0.0);
         self.centre = self.clamp((self.centre.0 + ox - dx, self.centre.1 + oy - dy), &b);
     }
 
@@ -327,6 +399,8 @@ impl Rig {
     pub fn put(&mut self, world: &World, map: (f32, f32), at: (f32, f32)) {
         self.manual = true;
         self.landing_offset = (0.0, 0.0);
+        self.landing_goal = (0.0, 0.0);
+        self.landing_vel = (0.0, 0.0);
         let b = Bounds::of(&world.hole);
         self.centre = self.clamp((map.0 - at.0 + self.view.0 / 2.0, map.1 - at.1 + self.view.1 / 2.0), &b);
     }
