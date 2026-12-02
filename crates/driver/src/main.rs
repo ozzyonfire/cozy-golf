@@ -63,6 +63,8 @@ commands:
 
   run --screen stamps [--stamps ID,ID | --stamp-book FILE] [--size WxH] [--png FILE]
   run --screen runstart|offer|route|map|clubhouse|runintro|runstatus|runend [--seed N | --date YYYY-MM-DD] [--replay FILE] [--png FILE]
+  run --screen runintro|runstatus|runend --hole-index 0..8 [--seed N | --date YYYY-MM-DD] [--png FILE]
+      --strokes N plays up to N strokes on a staged runstatus hole.
       [--size WxH | --screen-size WxH] [--zoom min|max|OFFSET]
       Stage a run screen, optionally using a saved replay. For runstatus, --items ID[,ID]
       stages the pouch and --pouch-focus SLOT opens its tooltip (zero-based).

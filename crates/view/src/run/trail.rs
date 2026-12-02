@@ -1,6 +1,6 @@
 //! The Acorn Trail board and its shared drawing and touch geometry.
 
-use golf_sim::run::{HOLES, Modifier, Run, TrailNode};
+use golf_sim::run::{HOLES, Modifier, Run, TrailNode, TrailNodeKind};
 
 use super::icon;
 use crate::hud::{Rect, panel};
@@ -79,13 +79,23 @@ impl Layout {
     }
 
     pub(super) fn target(&self, row: usize, node: usize, count: usize) -> Rect {
-        let r = self.node(row, node, count);
+        let r = self.node_rect(row, node, count);
         Rect {
             x: r.x - 1,
             y: r.y - 3,
             w: r.w + 1,
             h: (r.h + 3).max(22),
         }
+    }
+
+    fn node_rect(&self, row: usize, node: usize, count: usize) -> Rect {
+        let mut r = self.node(row, node, count);
+        if row + 1 == self.rows && count == 1 {
+            let width = 110.min(self.board.w - 8);
+            r.x -= (width - r.w) / 2;
+            r.w = width;
+        }
+        r
     }
 }
 
@@ -118,7 +128,7 @@ pub(super) fn draw(c: &mut Canvas, menu: &Menu, index: usize, acorns: u32, touch
         }
     }
 
-    let rect = |row: usize, node| layout.node(row, node, menu.rows[row].len());
+    let rect = |row: usize, node| layout.node_rect(row, node, menu.rows[row].len());
     let centre = |r: Rect, y| (r.x as f32 + (r.w / 2) as f32, y as f32);
     for (i, nodes) in menu.rows.iter().enumerate() {
         for (j, node) in nodes.iter().enumerate() {
@@ -151,8 +161,11 @@ pub(super) fn draw(c: &mut Canvas, menu: &Menu, index: usize, acorns: u32, touch
             let choice = (i == row + 1)
                 .then(|| choices.iter().position(|&next| next == j))
                 .flatten();
+            let grove = matches!(node.kind, TrailNodeKind::Grove { .. });
             let (fill, border) = if choice.is_some() {
                 (PUTTING[4], GRASS[3])
+            } else if grove {
+                (YELLOW, DIRT[3])
             } else if i == row && menu.path[i] == j {
                 (YELLOW, SAND[1])
             } else if i <= row + 1 && menu.path.get(i) != Some(&j) {
@@ -165,7 +178,16 @@ pub(super) fn draw(c: &mut Canvas, menu: &Menu, index: usize, acorns: u32, touch
             c.rect(r.x, r.y, r.w, r.h, border);
             c.rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, fill);
             let ink = if fill == FOREST[1] { CREAM_DARK } else { INK };
-            if let Some(route) = node.hole() {
+            if let TrailNodeKind::Grove { route, .. } = &node.kind {
+                icon(c, "grove", r.x + 17, r.y + r.h / 2);
+                let label = Rect { x: r.x + 27, w: r.w - 32, ..r };
+                let y = r.y + (r.h - if r.h >= 17 { 11 } else { 5 }) / 2;
+                round::centered(c, label, y, &route.name.to_uppercase(), INK, 1);
+                if r.h >= 17 {
+                    let stats = format!("P{} {}YD +{}", route.par, route.yards, route.bonus_acorns);
+                    round::centered(c, label, y + 6, &stats, INK, 1);
+                }
+            } else if let Some(route) = node.hole() {
                 let y = r.y + (r.h - 11) / 2;
                 let units = if r.w < 45 { "Y" } else { "YD" };
                 let stats = format!(

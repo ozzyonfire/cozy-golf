@@ -6,7 +6,8 @@ request that keeps `scripts/verify.sh` green and the whole run replayable
 
 ## Today (December 2026)
 
-- Nine generated holes (par 3 3 4 3 4 4 5 4 5) with rising difficulty.
+- Nine generated holes (par 3 3 4 3 4 4 5 4 5) with rising difficulty and a
+  signature Grove finale.
 - Acorns are health and money. Start with 10, lose one per stroke over par,
   gain one under par, and carry up to 13. Zero ends the run. One or two
   clubhouses sell upgrades and offer a rest between holes.
@@ -41,9 +42,10 @@ request that keeps `scripts/verify.sh` green and the whole run replayable
 3. **Clubhouse node (done).** One or two stops between holes sell a relic,
    club variant and pouch item. Rest once per stop for two acorns up to the
    cap. Replay v11 records the stop and actions.
-4. **Signature final hole.** The last row is a single "Grove" hole with a
-   twist (island green, split fairway, forced carry). Finishing it ends the
-   trail with a flourish on the end screen.
+4. **Signature final hole (done).** Every path converges on a par-five Grove
+   with a seeded split fairway, creek carry, or amphitheatre green. The map
+   marks the Grove, the intro describes the twist, and the end screen
+   celebrates the finish. Replay v13 adds the Grove.
 5. **Stamp book (done).** Eight stamps reward trail feats such as a first
    eagle, a penalty-free finish and finishing with 13 acorns. The app saves
    the collection through file requests. Three stamps unlock relics in later

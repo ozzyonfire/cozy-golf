@@ -5,7 +5,7 @@ use golf_app::{App, Content, DailyDate, DailyResult, Play};
 use golf_driver::evaluation::{Bot, Skill};
 use golf_sim::content::{ItemEffect, Reward, RunContent, Upgrade, parse_run_content};
 use golf_sim::rng::Rng;
-use golf_sim::run::{CLUBHOUSE_PRICES, MAX_ACORNS, Run, RunInput, RunPhase, RunReplay};
+use golf_sim::run::{CLUBHOUSE_PRICES, HOLES, MAX_ACORNS, Run, RunInput, RunPhase, RunReplay};
 use golf_sim::stamps::{Stamp, StampBook};
 use golf_sim::{Club, Surface, Swing};
 use golf_view::art::Art;
@@ -281,11 +281,18 @@ fn shop(run: &mut Run, policy: &str, log: &mut RunLog, rng: &mut Rng) -> Result<
 }
 
 fn play_hole(run: &mut Run, skill: Skill) -> Result<(), String> {
+    play_hole_until(run, skill, u32::MAX)
+}
+
+fn play_hole_until(run: &mut Run, skill: Skill, strokes: u32) -> Result<(), String> {
     let mut bot = Bot::new(skill, run.world().seed);
     while run.phase() == RunPhase::Playing {
         if let Some(choice) = bot.relief_choice(run.world()) {
             run.apply(RunInput::Relief(choice))?;
             continue;
+        }
+        if run.world().strokes >= strokes {
+            break;
         }
         let item_slot = run.pouch().position(|card| {
             let Reward::Item { effect } = card.reward else {
@@ -602,7 +609,40 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
         _ => None,
     };
     let (mut run, mut log) = setup(args)?;
-    if args.get("replay").is_none() && screen == Some(Screen::Clubhouse) {
+    if args.get("hole-index").is_some() {
+        let index = args.num("hole-index", 0usize)?;
+        if index >= HOLES || args.get("replay").is_some()
+            || !matches!(screen, None | Some(Screen::Intro | Screen::End))
+        {
+            return Err(format!("--hole-index expects 0..{} on runintro, runstatus, or runend without a replay", HOLES - 1));
+        }
+        if screen == Some(Screen::End) && index + 1 != HOLES {
+            return Err("--screen runend requires the final --hole-index".into());
+        }
+        let mut rng = Rng::new(0);
+        while !run.is_finished() && run.index() < index {
+            match run.phase() {
+                RunPhase::Playing => play_hole(&mut run, Skill::Good)?,
+                RunPhase::Offer => choose(&mut run, "relic", &mut log, &mut rng)?,
+                RunPhase::Route => choose_route(&mut run, "first", &mut log, &mut rng)?,
+                RunPhase::Clubhouse => {
+                    if run.acorns() < MAX_ACORNS {
+                        log.apply(&mut run, RunInput::Rest)?;
+                    }
+                    log.apply(&mut run, RunInput::Leave)?;
+                }
+                _ => return Err("unexpected phase while staging a hole".into()),
+            }
+        }
+        if run.index() != index {
+            return Err(format!("run ended before hole index {index}; try another seed"));
+        }
+        if screen == Some(Screen::End) {
+            play_hole(&mut run, Skill::Perfect)?;
+        } else if screen.is_none() {
+            play_hole_until(&mut run, Skill::Perfect, args.num("strokes", 0u32)?)?;
+        }
+    } else if args.get("replay").is_none() && screen == Some(Screen::Clubhouse) {
         let mut rng = Rng::new(0);
         while !run.is_finished() && run.phase() != RunPhase::Clubhouse {
             play_hole(&mut run, Skill::Perfect)?;
@@ -650,6 +690,9 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
     }
     let staged = staged_items(args, &run.world().clubs)?;
     let mut summary = report(&run, &log, run.replay().seed);
+    if let Some(twist) = run.grove_twist() {
+        summary["grove_twist"] = json!(twist);
+    }
     if screen == Some(Screen::Route) && let Some(trail) = run.trail() {
         summary["trail"] = json!(trail);
         summary["current_row"] = json!(run.trail_row());

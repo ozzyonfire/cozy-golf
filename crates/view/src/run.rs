@@ -5,11 +5,12 @@ use std::borrow::Cow;
 use golf_sim::World;
 use golf_sim::stamps::Stamp;
 use golf_sim::content::{ItemEffect, Reward, Upgrade};
+use golf_sim::r#gen::GroveTwist;
 use golf_sim::run::{HOLES, MAX_ACORNS, Modifier, RoutePreview, Run, RunPhase, START_ACORNS};
 
 use crate::art::Art;
 use crate::hud::{Rect, panel};
-use crate::palette::{CREAM_DARK, GRASS, INK, SAND, SHADOW};
+use crate::palette::{CREAM_DARK, DIRT, GRASS, INK, SAND, SHADOW, YELLOW};
 use crate::{Canvas, font, round, yards};
 
 mod clubhouse;
@@ -75,6 +76,7 @@ pub(crate) struct Menu {
     trail: Option<trail::Menu>,
     clubhouse: Option<clubhouse::Menu>,
     modifier: Option<Modifier>,
+    grove_twist: Option<GroveTwist>,
     hole_name: String,
     par: u32,
     yards: i32,
@@ -136,6 +138,7 @@ impl Menu {
             trail: if screen == Screen::Route { trail::Menu::new(run) } else { None },
             clubhouse: (screen == Screen::Clubhouse).then(|| clubhouse::Menu::new(run)),
             modifier: run.modifier(),
+            grove_twist: run.grove_twist(),
             hole_name: hole.name.to_uppercase(),
             par: hole.par,
             yards: yards(hole.tee.dist_xy(hole.cup)),
@@ -526,7 +529,11 @@ pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
                 &format!("PAR {}  /  {} YD", menu.par, menu.yards),
                 2,
             );
-            if let Some(modifier) = menu.modifier {
+            if let Some(twist) = menu.grove_twist {
+                line(c, r, row(76));
+                copy(c, r, row(85), &twist.name().to_uppercase(), 2);
+                description(c, r, row(104), &twist.description().to_uppercase());
+            } else if let Some(modifier) = menu.modifier {
                 line(c, r, row(76));
                 copy(c, r, row(85), &modifier.name().to_uppercase(), 2);
                 copy(c, r, row(107), &bonus_label(modifier.bonus()), 1);
@@ -535,7 +542,14 @@ pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
         }
         Screen::End => {
             let complete = menu.complete;
-            badge(c, "acorn", r.x + r.w / 2, row(15));
+            if complete && menu.grove_twist.is_some() {
+                let center = r.x + r.w / 2;
+                badge(c, "grove", center, row(15) - if short { 0 } else { 2 });
+                c.rect(r.x + 9, row(26), r.w - 18, 13, DIRT[3]);
+                c.rect(r.x + 10, row(26), r.w - 20, 12, YELLOW);
+            } else {
+                badge(c, "acorn", r.x + r.w / 2, row(15));
+            }
             copy(
                 c,
                 r,
