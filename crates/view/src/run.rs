@@ -221,7 +221,7 @@ pub fn layout_for_run(w: usize, h: usize, screen: Screen, run: &Run, daily_end: 
         let choices = run.reachable_nodes();
         let mut offers = [Rect { x: 0, y: 0, w: 0, h: 0 }; 3];
         for (&node, target) in choices.iter().zip(&mut offers) {
-            *target = map.target(next, node, rows[next].len());
+            *target = map.target(next, node, &rows[next]);
         }
         return Layout { action: None, rest: None, offers, card_count: choices.len(), card: map.board };
     }
