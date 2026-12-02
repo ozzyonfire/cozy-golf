@@ -14,7 +14,7 @@ in `docs/ENGINE.md`; read it before changing architecture.
 | `crates/view` (`golf-view`) | `Scene` → pixels, all software at the native size (phone portrait 195×422 reference, adapts per device): cached terrain layer (per-pixel materials, animated water + cloud shadows), depth-sorted sprites, fx, in-canvas HUD | sim, serde |
 | `crates/app` (`golf-app`) | everything the player interacts with, headless: `App::input(Input)`, `App::tick(dt)`, `App::render()`/`ui()`; target, AUTO club, spin, shot type, meter taps, pointer/pinch/key gestures, relief panel, menus, preview cache, camera; queues sound cues and file `Request`s for the host | sim, view, serde |
 | `crates/driver` (`golf-driver`) | headless CLI: validate / run / play / best / autoplay, JSON out, PNG screenshots; stages every screen through `App` | sim, view, app |
-| `crates/game` (`golf`) | thin macroquad host: maps window/touch/mouse/keys to `golf_app::Input`, ticks the app, uploads its canvases, plays sounds, reads and writes records and replays | sim, view, app, macroquad |
+| `crates/game` (`golf`) | thin macroquad host: maps window/touch/mouse/keys to `golf_app::Input`, ticks the app, uploads its canvases, plays sounds, reads and writes records, replays and stamp books | sim, view, app, macroquad |
 | `content/` | holes (`holes/*.json`), clubs, hand-drawn sprites (`art/sprites.txt`), example shot scripts | n/a |
 
 ## Hard rules
@@ -74,7 +74,10 @@ cargo drive run --screen title --png out/title.png      # also intro, holed, sco
 cargo drive run --screen offer --screen-size 1170x2532 --zoom max --png out/offer.png
 cargo drive run --screen map --seed 1 --size 195x422 --touch true --png out/trail.png
 cargo drive run --screen runintro --seed 1 --png out/runintro.png
+cargo drive run --screen stamps --stamps birdie,trail,chip_in --size 146x316 --png out/stamps.png
+cargo drive run --screen runend --seed 5 --png out/run-end.png
 cargo drive runsim --seed 1 --skill casual --picks first --out out/trail.json
+cargo drive runsim --seed 5 --stamps shot_sampler,clean_trail,golden_hour --out out/unlocked.json
 cargo drive runsim --seed 2 --skill casual --picks item --out out/items.json
 cargo drive runsim --seeds 1..50 --skill casual --picks first # inclusive range, one aggregate JSON line
 cargo drive runsim --seeds 1..50 --skill casual --picks random # random routes and upgrade pick rates
@@ -450,7 +453,7 @@ cargo drive run --hole content/holes/03_lily_pond.json \
   Breezy strengthens wind, Narrow Fairway narrows the fairway and widens its
   thick-rough shoulders, and Wooded plants extra trees. Each awards three.
   The bonus stacks with the usual under-par acorn up to the 13-acorn cap.
-- Run replay v7 and v9 store map picks as `{"type":"choose_node","node":0}`, where
+- Run replays v7, v9 and v10 store map picks as `{"type":"choose_node","node":0}`, where
   `node` is the zero-based column in the next row. v4–v6 and v8 use their original
   route cards and `{"type":"choose_route","index":0}`.
   v2 and v3 play the original unmodified holes through their recorded
@@ -479,8 +482,26 @@ cargo drive run --hole content/holes/03_lily_pond.json \
   with above-normal fairway friction. Strong backspin caps at 1.15.
 - Maple Seed gives lofted clubs 15% more nominal carry and makes the green
   speed 25% faster. The green speed bonus stacks with Fast Greens.
-- Run replay v8 adds the six synergy relics to route cards, and v9 (current)
+- Run replay v8 adds the six synergy relics to route cards, and v9
   combines them with the trail map. Versions 2–7 deal their original pools.
+
+### Stamp book
+
+- Tap **Stamp Book** or press B on the title screen. The book shows hints for
+  the eight stamps still to earn, and the run end card shows stamps first earned
+  during that run. A clean trail requires finishing all nine holes without
+  receiving a penalty stroke.
+- Shots, penalties, hole scores and completion are tracked in the sim. The app
+  requests a save when a stamp is earned. The host stores the book as
+  `stamps.json` beside native records, or as JSON in browser local storage.
+  A missing or corrupt book starts empty.
+- Shot Sampler unlocks Swallow Feather, Clean Trail unlocks River Pebble, and
+  Golden Hour unlocks Maple Seed. Eligibility comes from `starting_stamps` in
+  run replay v10. Stamps earned during play affect later runs. Replays v2–v9
+  deal their original pools.
+- `runsim` reports `stamps_earned` for each seed. Use `--stamps ID,ID` or
+  `--stamp-book FILE` to start with a collection, or to stage the book screen.
+  A replay supplies its own starting collection.
 
 ### Consumable pouch
 

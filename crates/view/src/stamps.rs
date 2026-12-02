@@ -10,7 +10,7 @@ use crate::{Canvas, Rgba, round};
 fn layout(w: usize, h: usize) -> (Rect, Rect, i32, i32) {
     let (w, h) = (w as i32, h as i32);
     let columns = if w >= 284 { 4 } else { 2 };
-    let rows = Stamp::ALL.len() as i32 / columns;
+    let rows = Stamp::ALL.len().div_ceil(columns as usize) as i32;
     let cell_h = ((h - 76) / rows).clamp(39, 68);
     let page_w = (w - 10).min(if columns == 4 { 374 } else { 218 });
     let page_h = 34 + rows * cell_h + 5;

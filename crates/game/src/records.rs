@@ -111,8 +111,8 @@ impl Records {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn load_stamps() -> StampBook {
-    #[cfg(not(target_arch = "wasm32"))]
     match disk::load_stamps() {
         Ok(book) => return book,
         Err(e) => eprintln!("stamp book could not be loaded: {e}"),
@@ -120,16 +120,44 @@ pub fn load_stamps() -> StampBook {
     StampBook::default()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn save_stamps(book: &StampBook) -> Option<StampBook> {
-    #[cfg(not(target_arch = "wasm32"))]
     match disk::update("stamps", disk::read_stamps, |stored| {
         stored.earned.extend(book.earned.iter().copied());
     }) {
         Ok(stored) => return Some(stored),
         Err(e) => eprintln!("stamp book could not be saved: {e}"),
     }
-    let _ = book;
     None
+}
+
+#[cfg(target_arch = "wasm32")]
+pub use browser::{load_stamps, save_stamps};
+
+#[cfg(target_arch = "wasm32")]
+mod browser {
+    use super::StampBook;
+
+    #[link(wasm_import_module = "env")]
+    unsafe extern "C" {
+        fn cozy_golf_load_stamps(bytes: *mut u8, capacity: usize) -> usize;
+        fn cozy_golf_save_stamps(bytes: *const u8, len: usize) -> i32;
+    }
+
+    pub fn load_stamps() -> StampBook {
+        // Compact JSON for a full book fits comfortably in this buffer.
+        let mut bytes = [0; 1024];
+        let len = unsafe { cozy_golf_load_stamps(bytes.as_mut_ptr(), bytes.len()) };
+        bytes.get(..len).and_then(|json| serde_json::from_slice(json).ok()).unwrap_or_default()
+    }
+
+    pub fn save_stamps(book: &StampBook) -> Option<StampBook> {
+        let mut stored = load_stamps();
+        stored.earned.extend(book.earned.iter().copied());
+        let bytes = serde_json::to_vec(&stored).ok()?;
+        let saved = unsafe { cozy_golf_save_stamps(bytes.as_ptr(), bytes.len()) };
+        (saved != 0).then_some(stored)
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -1031,6 +1031,64 @@ mod tests {
     }
 
     #[test]
+    fn stamp_replays_preserve_the_starting_pool_and_legacy_deals() {
+        let (clubs, data) = content();
+        // The opening three strokes of seed 5 earn Golden Hour on map runs.
+        let inputs: Vec<RunInput> = serde_json::from_str(r#"[
+            {"type":"swing","club":"driver","aim_deg":-84.2894,"power":0.9496523},
+            {"type":"swing","club":"putter","aim_deg":-99.176216,"power":0.7613049},
+            {"type":"swing","club":"putter","aim_deg":-49.720097,"power":0.19255295}
+        ]"#).unwrap();
+        let full = StampBook { earned: Stamp::ALL.into_iter().collect() };
+        let empty = StampBook::default();
+
+        for (version, book, has_trail, expected) in [
+            (7, &full, true, ["moss_marble", "steady_iron", "mulligan_acorn"]),
+            (8, &full, false, ["swallow_feather", "four_leaf", "mulligan_acorn"]),
+            (9, &full, true, ["swallow_feather", "four_leaf", "mulligan_acorn"]),
+            (10, &empty, true, ["raincap", "bank_putter", "mulligan_acorn"]),
+            (10, &full, true, ["swallow_feather", "four_leaf", "mulligan_acorn"]),
+        ] {
+            let start = RunReplay { version, seed: 5, inputs: inputs.clone(), starting_stamps: book.clone() };
+            let mut run = Run::from_replay_start(&start, &clubs, data.clone()).unwrap();
+            assert_eq!(run.trail().is_some(), has_trail);
+            for input in &start.inputs {
+                run.apply(input.clone()).unwrap();
+            }
+            assert_eq!(run.phase(), RunPhase::Offer);
+            assert!(run.offers().map(|u| u.id.as_str()).eq(expected), "v{version}, {book:?}");
+            let earned: Vec<_> = run.new_stamps().collect();
+            if version == 10 && book.is_empty() {
+                assert_eq!(earned, [Stamp::GoldenHour]);
+                assert!(!run.upgrade_pool().any(|i| run.content.upgrades[i].id == "maple_seed"));
+            }
+            if version == 10 && !book.is_empty() {
+                assert!(earned.is_empty());
+                assert!(run.upgrade_pool().any(|i| run.content.upgrades[i].id == "maple_seed"));
+            }
+            run.apply(RunInput::Choose { index: 0 }).unwrap();
+            run.apply(if has_trail {
+                RunInput::ChooseNode { node: 0 }
+            } else {
+                RunInput::ChooseRoute { index: 0 }
+            }).unwrap();
+
+            let saved = run.replay();
+            let replay: RunReplay = serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+            assert_eq!(&replay.starting_stamps, if version == 10 { book } else { &empty });
+            let mut restored = Run::from_replay_start(&replay, &clubs, data.clone()).unwrap();
+            for input in replay.inputs {
+                restored.apply(input).unwrap();
+            }
+            assert_eq!(restored.replay(), saved);
+            assert_eq!(restored.scores(), run.scores());
+            assert_eq!(restored.world().seed, run.world().seed);
+            assert_eq!(restored.new_stamps().collect::<Vec<_>>(), earned);
+            assert!(restored.acquired().map(|u| u.id.as_str()).eq([expected[0]]));
+        }
+    }
+
+    #[test]
     fn full_run_replays_offers_picks_loadout_and_scores() {
         let mut original = fixture(17);
         assert!(original.apply(RunInput::Advance).is_err());
@@ -1458,7 +1516,7 @@ mod tests {
         }
         assert!(saw_three);
 
-        let mut a = Run::new(1, &clubs, data.clone()).unwrap();
+        let mut a = Run::with_version(1, &clubs, data.clone(), RunReplay::TRAIL_SYNERGY_VERSION).unwrap();
         let b = Run::new(1, &clubs, data.clone()).unwrap();
         let mut legacy = Run::with_version(1, &clubs, data, RunReplay::SYNERGY_VERSION).unwrap();
         assert_eq!(a.trail(), b.trail());

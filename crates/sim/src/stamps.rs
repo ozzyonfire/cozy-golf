@@ -55,12 +55,12 @@ impl Stamp {
         match self {
             Self::Birdie => ["BIRDIE A HOLE", "1 UNDER PAR"],
             Self::Eagle => ["EAGLE A HOLE", "2 UNDER PAR"],
-            Self::CleanTrail => ["FINISH WITH NO", "PENALTY STROKES"],
+            Self::CleanTrail => ["FINISH WITH", "NO PENALTIES"],
             Self::Trail => ["FINISH ALL", "NINE HOLES"],
             Self::FullPockets => ["FINISH WITH", "13 ACORNS"],
             Self::ChipIn => ["HOLE OUT FROM", "OFF THE GREEN"],
-            Self::ShotSampler => ["ALL 3 SHOT TYPES", "IN ONE HOLE"],
-            Self::GoldenHour => ["PAR OR BETTER", "ON GOLDEN HOUR"],
+            Self::ShotSampler => ["3 SHOT TYPES", "IN ONE HOLE"],
+            Self::GoldenHour => ["PAR OR BETTER", "AT GOLDEN HOUR"],
         }
     }
 }

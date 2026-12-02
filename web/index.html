@@ -33,6 +33,7 @@
   <script src="audio.js"></script>
   <script>
     const muteKey = "cozy-golf.muted";
+    const stampKey = "cozy-golf.stamps";
     miniquad_add_plugin({
       name: "cozy_golf_preferences", version: 1,
       register_plugin(imports) {
@@ -43,6 +44,23 @@
         imports.env.cozy_golf_save_mute = muted => {
           try { localStorage.setItem(muteKey, muted ? "1" : "0"); }
           catch { /* The in-game setting still applies when storage is blocked. */ }
+        };
+        imports.env.cozy_golf_load_stamps = (ptr, capacity) => {
+          try {
+            const json = localStorage.getItem(stampKey);
+            if (json === null) return 0;
+            const bytes = new TextEncoder().encode(json);
+            if (bytes.length > capacity) return 0;
+            new Uint8Array(wasm_memory.buffer, ptr, capacity).set(bytes);
+            return bytes.length;
+          } catch { return 0; }
+        };
+        imports.env.cozy_golf_save_stamps = (ptr, len) => {
+          try {
+            const bytes = new Uint8Array(wasm_memory.buffer, ptr, len);
+            localStorage.setItem(stampKey, new TextDecoder().decode(bytes));
+            return 1;
+          } catch { return 0; }
         };
       }
     });

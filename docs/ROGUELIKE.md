@@ -42,9 +42,10 @@ request that keeps `scripts/verify.sh` green and the whole run replayable
 4. **Signature final hole.** The last row is a single "Grove" hole with a
    twist (island green, split fairway, forced carry). Finishing it ends the
    trail with a flourish on the end screen.
-5. **Stamp book.** Persistent meta progress written through `Request`s:
-   stamps for feats (first eagle, no-penalty trail, finish with 13 acorns)
-   unlock new rewards into the pool. Pure data in, pure data out.
+5. **Stamp book (done).** Eight stamps reward trail feats such as a first
+   eagle, a penalty-free finish and finishing with 13 acorns. The app saves
+   the collection through file requests. Three stamps unlock relics in later
+   runs, and replay v10 records the starting collection.
 6. **Daily trail.** The host passes the date; the seed derives from it.
    Same trail for everyone that day.
 7. **Balance pass.** Use `runsim` batches to hit the pillar 1 targets.

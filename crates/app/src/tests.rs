@@ -167,6 +167,51 @@ fn title_menu_starts_the_round_by_tap() {
     assert_eq!(app.target(), target);
 }
 
+#[test]
+fn stamp_book_opens_from_title_and_saves_earned_stamps() {
+    use crate::{Request, RoundScreen};
+    use golf_sim::stamps::{Stamp, StampBook};
+
+    let holes = vec![(
+        "01_willow_bend.json".to_string(),
+        include_str!("../../../content/holes/01_willow_bend.json").to_string(),
+    )];
+    let content = Content::parse(&holes, include_str!("../../../content/clubs.json"), include_str!("../../../content/run.json")).unwrap();
+    let mut app = App::new(content);
+    assert!(matches!(app.drain_requests().as_slice(), [Request::LoadStampBook]));
+    let book = StampBook { earned: [Stamp::ChipIn].into_iter().collect() };
+    app.merge_stamp_book(book.clone());
+
+    script(&mut app, r#"[{"tap":"stamps"}]"#);
+    assert_eq!(app.round_screen(), Some(RoundScreen::Stamps));
+    script(&mut app, r#"[{"tap":"action"}]"#);
+    assert_eq!(app.round_screen(), Some(RoundScreen::Title));
+    script(&mut app, r#"[{"key":"b"}]"#);
+    assert_eq!(app.round_screen(), Some(RoundScreen::Stamps));
+    script(&mut app, r#"[{"key":"escape"}]"#);
+    assert_eq!(app.round_screen(), Some(RoundScreen::Title));
+
+    app.set_run_seed(5);
+    script(&mut app, r#"[{"key":"g"},{"key":"enter"}]"#);
+    for (club, aim_deg, power) in [
+        ("driver", -84.2894, 0.9496523),
+        ("putter", -99.176216, 0.7613049),
+        ("putter", -49.720097, 0.19255295),
+    ] {
+        app.submit(RoundInput::Swing(Swing {
+            club: club.into(), aim_deg, power, accuracy: 0.0, spin: Spin::NONE, shot_type: ShotType::Normal,
+        }));
+        app.tick(1.0 / 60.0);
+        while app.world().phase == Phase::Moving {
+            app.tick(1.0 / 60.0);
+        }
+    }
+    let updated = StampBook { earned: [Stamp::ChipIn, Stamp::GoldenHour].into_iter().collect() };
+    assert!(matches!(app.drain_requests().as_slice(), [Request::SaveStampBook(saved)] if saved == &updated));
+    assert_eq!(app.stamp_book(), &updated);
+    assert_eq!(app.run().unwrap().replay().starting_stamps, book);
+}
+
 fn round_trip(app: &mut App) -> App {
     // Compare the composited pixels directly, including the HUD and effects.
     let frame = app.frame();

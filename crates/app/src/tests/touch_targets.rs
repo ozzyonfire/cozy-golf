@@ -319,6 +319,17 @@ fn phone_touch_targets() {
         }
     }
 
+    for (w, h) in [(195, 422), (146, 316), (480, 270)] {
+        audit(
+            w,
+            h,
+            "stamp book",
+            &[("back", Shape::Rect(golf_view::stamps::back_button(w, h)))],
+            &[],
+            &mut failures,
+        );
+    }
+
     for (screen, count) in [
         (run::Screen::Start, 0),
         (run::Screen::Offer, 2),
@@ -340,7 +351,8 @@ fn phone_touch_targets() {
                 .into_iter()
                 .zip(lay.cards().iter().copied().map(Shape::Rect)),
         );
-        assert_eq!(lay.cards().len(), count);
+        let selectable = if screen == run::Screen::End { 0 } else { count };
+        assert_eq!(lay.cards().len(), selectable);
         audit(
             W,
             H,
