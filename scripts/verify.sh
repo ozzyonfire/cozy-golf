@@ -52,7 +52,9 @@ if out=$($D runsim --seeds 1..10 --skill casual --picks first 2>&1) &&
 d=json.load(sys.stdin)
 ends=",".join(f"{hole}:{count}" for hole,count in d["end_holes"].items())
 print(f"{d['"'"'completed'"'"']}/{d['"'"'runs'"'"']} complete, ends {{{ends}}}, "
-      f"score {d['"'"'score_vs_par'"'"']['"'"'mean'"'"']:+.1f} vs par, acorns {d['"'"'mean_acorns'"'"']:.1f}")' <<<"$out"); then
+      f"score {d['"'"'score_vs_par'"'"']['"'"'mean'"'"']:+.1f} vs par, acorns {d['"'"'mean_acorns'"'"']:.1f}")
+if any(int(hole) <= 3 and count for hole, count in d["end_holes"].items()):
+    sys.exit("a casual run ended in the opening three holes")' <<<"$out"); then
   step runsim "$summary"
 else
   step runsim FAIL

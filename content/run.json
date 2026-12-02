@@ -15,7 +15,7 @@
     {"id":"river_pebble","requires_stamp":"clean_trail","name":"River Pebble","description":"Half wind, shorter rollout","reward":{"type":"relic","rule":"heavy_ball"}},
     {"id":"pine_runner","name":"Pine Runner","description":"Punches roll much farther","reward":{"type":"relic","rule":"punch_roll"}},
     {"id":"moss_cushion","name":"Moss Cushion","description":"Flops stop on landing","reward":{"type":"relic","rule":"flop_stop"}},
-    {"id":"raincap","name":"Raincap","description":"Stronger backspin in Soggy","reward":{"type":"relic","rule":"wet_backspin"}},
+    {"id":"raincap","name":"Raincap","description":"More backspin, strongest in Soggy","reward":{"type":"relic","rule":"wet_backspin"}},
     {"id":"maple_seed","requires_stamp":"golden_hour","name":"Maple Seed","description":"More carry, faster greens","reward":{"type":"relic","rule":"carry_fast_greens"}},
     {"id":"mulligan_acorn","name":"Mulligan Acorn","description":"Undo your last shot for free","reward":{"type":"item","effect":"mulligan"}},
     {"id":"still_air","name":"Still Air","description":"No wind on your next shot","reward":{"type":"item","effect":"still_air"}},

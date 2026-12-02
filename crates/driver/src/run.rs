@@ -221,14 +221,17 @@ fn choose(run: &mut Run, policy: &str, log: &mut RunLog, rng: &mut Rng) -> Resul
             .position(|u| {
                 matches!(
                     (&u.reward, policy),
-                    (Reward::Relic { .. }, "relic")
-                        | (Reward::Club { .. }, "club")
-                        | (Reward::Item { .. }, "item")
-                )
+                    (Reward::Relic { .. }, "relic") | (Reward::Club { .. }, "club")
+                ) || (policy == "item" && useful_bot_item(&u.reward))
             })
             .unwrap_or(0)
     };
     log.apply(run, RunInput::Choose { index })
+}
+
+fn useful_bot_item(reward: &Reward) -> bool {
+    // The bot already plans from the complete shot path.
+    matches!(reward, Reward::Item { effect } if *effect != ItemEffect::LaserLine)
 }
 
 fn choose_route(
@@ -250,10 +253,17 @@ fn choose_route(
 }
 
 fn shop(run: &mut Run, policy: &str, log: &mut RunLog, rng: &mut Rng) -> Result<(), String> {
-    let affordable = |slot| run.shop_card(slot).is_some_and(|card| card.unavailable.is_none());
+    let affordable = |slot| run.shop_card(slot).is_some_and(|card| {
+        // The earliest shop can come after two holes. Leave room for the
+        // opening stretch's mistakes before spending acorns on a reward.
+        let reserve = if run.index() == 1 { 6 } else { 1 };
+        card.unavailable.is_none() && run.acorns().saturating_sub(card.price) >= reserve
+            && (policy != "item" || useful_bot_item(&card.upgrade.reward))
+    });
     let minimum = match policy {
         "relic" => 11,
-        "club" => 9,
+        "club" if run.index() == 1 => MAX_ACORNS,
+        "club" => 10,
         "item" => 7,
         _ => 6,
     };
@@ -285,7 +295,7 @@ fn play_hole(run: &mut Run, skill: Skill) -> Result<(), String> {
 }
 
 fn play_hole_until(run: &mut Run, skill: Skill, strokes: u32) -> Result<(), String> {
-    let mut bot = Bot::new(skill, run.world().seed);
+    let mut bot = Bot::new(skill, run.world().seed).with_trail_shots();
     while run.phase() == RunPhase::Playing {
         if let Some(choice) = bot.relief_choice(run.world()) {
             run.apply(RunInput::Relief(choice))?;
