@@ -15,6 +15,7 @@ pub mod rng;
 pub mod relief;
 pub mod round;
 pub mod run;
+pub mod stamps;
 pub mod trees;
 pub mod world;
 

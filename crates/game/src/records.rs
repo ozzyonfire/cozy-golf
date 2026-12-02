@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use golf_app::Bests;
-use golf_sim::Hole;
+use golf_sim::{Hole, stamps::StampBook};
 #[cfg(not(target_arch = "wasm32"))]
 use serde::{Deserialize, Serialize};
 
@@ -85,7 +85,7 @@ impl Records {
     /// Merge the app's bests into storage and return what is stored now.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn save(&self, bests: &Bests) -> Option<Bests> {
-        let saved = disk::update(|scores| {
+        let saved = disk::update("records", disk::read_scores, |scores| {
             for (key, best) in self.hole_keys.iter().zip(&bests.holes) {
                 if let Some(strokes) = best {
                     keep_best(&mut scores.holes, key, *strokes);
@@ -111,13 +111,35 @@ impl Records {
     }
 }
 
+pub fn load_stamps() -> StampBook {
+    #[cfg(not(target_arch = "wasm32"))]
+    match disk::load_stamps() {
+        Ok(book) => return book,
+        Err(e) => eprintln!("stamp book could not be loaded: {e}"),
+    }
+    StampBook::default()
+}
+
+pub fn save_stamps(book: &StampBook) -> Option<StampBook> {
+    #[cfg(not(target_arch = "wasm32"))]
+    match disk::update("stamps", disk::read_stamps, |stored| {
+        stored.earned.extend(book.earned.iter().copied());
+    }) {
+        Ok(stored) => return Some(stored),
+        Err(e) => eprintln!("stamp book could not be saved: {e}"),
+    }
+    let _ = book;
+    None
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod disk {
     use std::fs::{self, OpenOptions};
     use std::io::{self, Write};
     use std::path::{Path, PathBuf};
 
-    use super::Scores;
+    use super::{Scores, StampBook};
+    use serde::Serialize;
 
     fn data_dir() -> io::Result<PathBuf> {
         let env_path = |var| {
@@ -137,7 +159,7 @@ mod disk {
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no local data directory"))
     }
 
-    fn read(path: &Path) -> io::Result<Scores> {
+    pub(super) fn read_scores(path: &Path) -> io::Result<Scores> {
         match fs::read(path) {
             Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Scores::default()),
@@ -146,10 +168,26 @@ mod disk {
     }
 
     pub(super) fn load() -> io::Result<Scores> {
-        read(&data_dir()?.join("records.json"))
+        read_scores(&data_dir()?.join("records.json"))
     }
 
-    pub(super) fn update(change: impl FnOnce(&mut Scores)) -> io::Result<Scores> {
+    pub(super) fn read_stamps(path: &Path) -> io::Result<StampBook> {
+        match fs::read(path) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_default()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(StampBook::default()),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub(super) fn load_stamps() -> io::Result<StampBook> {
+        read_stamps(&data_dir()?.join("stamps.json"))
+    }
+
+    pub(super) fn update<T: Serialize>(
+        name: &str,
+        read: impl FnOnce(&Path) -> io::Result<T>,
+        change: impl FnOnce(&mut T),
+    ) -> io::Result<T> {
         let dir = data_dir()?;
         fs::create_dir_all(&dir)?;
         let lock = OpenOptions::new()
@@ -157,19 +195,19 @@ mod disk {
             .truncate(false)
             .read(true)
             .write(true)
-            .open(dir.join("records.lock"))?;
+            .open(dir.join(format!("{name}.lock")))?;
         lock.lock()?;
 
-        let path = dir.join("records.json");
-        let temp = dir.join("records.json.tmp");
-        let mut scores = read(&path)?;
-        change(&mut scores);
+        let path = dir.join(format!("{name}.json"));
+        let temp = dir.join(format!("{name}.json.tmp"));
+        let mut data = read(&path)?;
+        change(&mut data);
         let mut file = fs::File::create(&temp)?;
-        serde_json::to_writer_pretty(&mut file, &scores)?;
+        serde_json::to_writer_pretty(&mut file, &data)?;
         file.write_all(b"\n")?;
         file.sync_all()?;
         drop(file);
         fs::rename(temp, path)?;
-        Ok(scores)
+        Ok(data)
     }
 }

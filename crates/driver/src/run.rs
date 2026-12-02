@@ -6,10 +6,11 @@ use golf_driver::evaluation::{Bot, Skill};
 use golf_sim::content::{ItemEffect, Reward, RunContent, Upgrade, parse_run_content};
 use golf_sim::rng::Rng;
 use golf_sim::run::{Run, RunInput, RunPhase, RunReplay};
+use golf_sim::stamps::{Stamp, StampBook};
 use golf_sim::{Club, Surface, Swing};
 use golf_view::art::Art;
 use golf_view::run::Screen;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::{
@@ -28,6 +29,11 @@ pub fn load_content(args: &Args, clubs: &[Club]) -> Result<RunContent, String> {
                 path.display(),
                 u.id
             ));
+        }
+    }
+    for stamp in Stamp::ALL {
+        if art.get_sprite(stamp.icon()).is_none() {
+            return Err(format!("content/art/sprites.txt: missing sprite '{}'", stamp.icon()));
         }
     }
     Ok(data)
@@ -55,6 +61,24 @@ pub fn staged_items(args: &Args, clubs: &[Club]) -> Result<Vec<Upgrade>, String>
                 .ok_or_else(|| format!("--items: unknown item '{id}'"))
         })
         .collect()
+}
+
+pub fn stamp_book(args: &Args) -> Result<StampBook, String> {
+    match (args.get("stamps"), args.get("stamp-book")) {
+        (Some(_), Some(_)) => Err("use either --stamps or --stamp-book".into()),
+        (None, Some(path)) => serde_json::from_str(&read(Path::new(path))?)
+            .map_err(|e| format!("{path}: {e}")),
+        (Some(ids), None) => {
+            let mut book = StampBook::default();
+            for id in ids.split(',').map(str::trim) {
+                let stamp = Stamp::deserialize(serde::de::value::StrDeserializer::<serde::de::value::Error>::new(id))
+                    .map_err(|_| format!("--stamps: unknown stamp '{id}'"))?;
+                book.earned.insert(stamp);
+            }
+            Ok(book)
+        }
+        (None, None) => Ok(StampBook::default()),
+    }
 }
 
 #[derive(Serialize)]
@@ -114,13 +138,16 @@ fn setup(args: &Args) -> Result<(Run, RunLog), String> {
             Ok::<_, String>(replay)
         })
         .transpose()?;
-    let seed = replay
-        .as_ref()
-        .map_or_else(|| args.num("seed", 1), |r| Ok(r.seed))?;
     let clubs = load_clubs(args)?;
-    let version = replay.as_ref().map_or(RunReplay::VERSION, |r| r.version);
-    let mut run = Run::with_version(seed, &clubs, load_content(args, &clubs)?, version)
-        .map_err(report_diags)?;
+    let content = load_content(args, &clubs)?;
+    let mut run = if let Some(replay) = &replay {
+        if args.get("stamps").is_some() || args.get("stamp-book").is_some() {
+            return Err("the replay already supplies the starting stamp book".into());
+        }
+        Run::from_replay_start(replay, &clubs, content)
+    } else {
+        Run::with_stamp_book(args.num("seed", 1)?, &clubs, content, stamp_book(args)?)
+    }.map_err(report_diags)?;
     let mut log = RunLog::new(&run);
     if let Some(replay) = replay {
         for (i, input) in replay.inputs.into_iter().enumerate() {
@@ -250,6 +277,8 @@ fn total_vs_par(run: &Run) -> i64 {
 }
 
 struct SeedResult {
+    seed: u64,
+    stamps: Vec<Stamp>,
     completed: bool,
     hole: usize,
     vs_par: i64,
@@ -261,13 +290,16 @@ fn play_seed(
     seed: u64,
     clubs: &[Club],
     content: &RunContent,
+    book: &StampBook,
     skill: Skill,
     policy: &str,
 ) -> Result<SeedResult, String> {
-    let mut run = Run::new(seed, clubs, content.clone()).map_err(report_diags)?;
+    let mut run = Run::with_stamp_book(seed, clubs, content.clone(), book.clone()).map_err(report_diags)?;
     let mut log = RunLog::new(&run);
     play_run(&mut run, &mut log, skill, policy)?;
     Ok(SeedResult {
+        seed,
+        stamps: run.new_stamps().collect(),
         completed: run.phase() == RunPhase::Complete,
         hole: run.index() + 1,
         vs_par: total_vs_par(&run),
@@ -292,9 +324,11 @@ fn batch(args: &Args, seeds: &str, skill: Skill, policy: &str) -> Result<(), Str
         .map_err(|_| "--seeds range is too large")?;
     let clubs = load_clubs(args)?;
     let content = load_content(args, &clubs)?;
+    let book = stamp_book(args)?;
     let workers = count.min(std::thread::available_parallelism().map_or(1, usize::from));
 
     let mut histogram = BTreeMap::new();
+    let mut stamps_earned = BTreeMap::new();
     let mut completed = 0;
     let mut acorns = 0.0;
     let mut scores = Vec::new();
@@ -309,11 +343,12 @@ fn batch(args: &Args, seeds: &str, skill: Skill, policy: &str) -> Result<(), Str
             .map(|worker| {
                 let clubs = &clubs;
                 let content = &content;
+                let book = &book;
                 scope.spawn(move || {
                     (first + worker as u64..=last)
                         .step_by(workers)
                         .map(|seed| {
-                            play_seed(seed, clubs, content, skill, policy)
+                            play_seed(seed, clubs, content, book, skill, policy)
                                 .map_err(|err| format!("runsim seed {seed}: {err}"))
                         })
                         .collect::<Result<Vec<_>, _>>()
@@ -325,6 +360,7 @@ fn batch(args: &Args, seeds: &str, skill: Skill, policy: &str) -> Result<(), Str
                 completed += usize::from(result.completed);
                 *histogram.entry(result.hole).or_insert(0) += 1;
                 scores.push(result.vs_par);
+                stamps_earned.insert(result.seed, result.stamps);
                 acorns += f64::from(result.acorns);
                 for pick in result.picks {
                     upgrades.get_mut(pick.picked.as_str()).unwrap().picked += 1;
@@ -364,6 +400,7 @@ fn batch(args: &Args, seeds: &str, skill: Skill, policy: &str) -> Result<(), Str
             "completed": completed,
             "completion_rate": completed as f64 / n,
             "end_holes": histogram,
+            "stamps_earned": stamps_earned,
             "score_vs_par": {
                 "mean": scores.iter().map(|&score| score as f64).sum::<f64>() / n,
                 "p10": percentile(0.1),
@@ -438,6 +475,7 @@ fn report(run: &Run, log: &RunLog, seed: u64) -> serde_json::Value {
         "total_vs_par": total_vs_par(run),
         "holes": holes,
         "picks": log.picks,
+        "stamps_earned": run.new_stamps().collect::<Vec<_>>(),
         "routes": run.route_picks(),
         "relief": run.relief_taken(),
         "items_gained": run.items_gained(),

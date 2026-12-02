@@ -86,6 +86,7 @@ pub fn stage_screen(app: &mut App, name: &str) -> Result<(), String> {
     app.close_menus();
     let round = match name {
         "title" => Round::Title,
+        "stamps" => Round::Stamps,
         "intro" => Round::Intro,
         "holed" => Round::Holed,
         "scorecard" => Round::Scorecard,

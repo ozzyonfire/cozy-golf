@@ -299,6 +299,7 @@ fn phone_touch_targets() {
             ];
             for (name, rect) in [
                 ("play_run", lay.play_run),
+                ("stamps", lay.stamps),
                 ("previous", lay.previous),
                 ("next", lay.next),
             ] {
@@ -326,6 +327,7 @@ fn phone_touch_targets() {
         (run::Screen::Route, 3),
         (run::Screen::Intro, 0),
         (run::Screen::End, 0),
+        (run::Screen::End, 8),
     ] {
         let lay = run::layout(W, H, screen, count);
         let mut targets: Vec<_> = lay

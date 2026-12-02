@@ -60,6 +60,7 @@ commands:
   run --screen title|intro|holed|scorecard|summary [--png FILE] [--size WxH | --screen-size WxH] [--zoom min|max|OFFSET] [--muted true]
       Stage a round screen with sample scores. --hole-no N sets the backdrop.
 
+  run --screen stamps [--stamps ID,ID | --stamp-book FILE] [--size WxH] [--png FILE]
   run --screen runstart|offer|route|map|runintro|runstatus|runend [--seed N] [--replay FILE] [--png FILE]
       [--size WxH | --screen-size WxH] [--zoom min|max|OFFSET]
       Stage a run screen, optionally using a saved replay. For runstatus, --items ID[,ID]
@@ -84,7 +85,7 @@ commands:
       Without --hole it starts at the title screen with the whole course; --seed
       sets the Acorn Trail seed. Prints the state after each step.
 
-  runsim [--seed N] [--skill novice|casual|good|perfect] [--picks first|random|relic|club|item] [--out FILE]
+  runsim [--seed N] [--skill novice|casual|good|perfect] [--picks first|random|relic|club|item] [--stamps ID,ID | --stamp-book FILE] [--out FILE]
   runsim --replay FILE
       Autoplay or replay Acorn Trail and report scores, picks and item activity.
 
@@ -737,6 +738,9 @@ fn cmd_run(args: &Args) -> Result<(), String> {
     let (mut app, shots) = if let Some(mut app) = loaded {
         if let Some(screen) = args.get("screen").filter(|s| *s != "relief") {
             state::stage_screen(&mut app, screen)?;
+            if screen == "stamps" {
+                app.merge_stamp_book(run::stamp_book(args)?);
+            }
         }
         if args.get("items").is_some() {
             let cards = run::staged_items(args, &app.content().clubs)?;

@@ -16,6 +16,7 @@ use crate::{App, DT, Gesture, HOLED_SECS, Key, Play, Request};
 pub(crate) enum MenuPress {
     Sound,
     PlayRun,
+    Stamps,
     Action,
     Previous,
     Next,
@@ -78,6 +79,12 @@ impl App {
 
     /// A pointer press (UI native px) on a round screen.
     pub(crate) fn round_tap(&mut self, screen: RoundScreen, x: f32, y: f32) {
+        if screen == RoundScreen::Stamps {
+            if golf_view::stamps::back_button(self.display.ui.w, self.display.ui.h).contains(x, y) {
+                self.round_press(screen, MenuPress::Action);
+            }
+            return;
+        }
         let layout = self.round_layout(screen);
         self.score_page = layout.page;
         let hit = |r: golf_view::hud::Rect| r.contains(x, y);
@@ -85,6 +92,8 @@ impl App {
             MenuPress::Sound
         } else if layout.play_run.is_some_and(hit) {
             MenuPress::PlayRun
+        } else if layout.stamps.is_some_and(hit) {
+            MenuPress::Stamps
         } else if hit(layout.action) {
             MenuPress::Action
         } else if layout.previous.is_some_and(hit) {
@@ -102,6 +111,8 @@ impl App {
         self.score_page = layout.page;
         let press = match key {
             Key::G if screen == RoundScreen::Title => MenuPress::PlayRun,
+            Key::B if screen == RoundScreen::Title => MenuPress::Stamps,
+            Key::B | Key::Escape if screen == RoundScreen::Stamps => MenuPress::Action,
             Key::Enter | Key::Space => MenuPress::Action,
             Key::Left if layout.previous.is_some() => MenuPress::Previous,
             Key::Right if layout.next.is_some() => MenuPress::Next,
@@ -114,6 +125,10 @@ impl App {
         match press {
             MenuPress::Sound => self.toggle_mute(),
             MenuPress::PlayRun => self.start_run(),
+            MenuPress::Stamps => {
+                self.emit(&[], &[UiTransition::RoundAction]);
+                self.show(RoundScreen::Stamps);
+            }
             MenuPress::Action => {
                 self.emit(&[], &[UiTransition::RoundAction]);
                 self.round_action(screen);
@@ -133,6 +148,7 @@ impl App {
     fn round_action(&mut self, screen: RoundScreen) {
         match screen {
             RoundScreen::Title => self.show(RoundScreen::Intro),
+            RoundScreen::Stamps => self.show(RoundScreen::Title),
             RoundScreen::Intro => {
                 self.round_screen = None;
                 self.gesture = Gesture::Idle;
@@ -208,7 +224,7 @@ impl App {
             self.requests.push(Request::Log("no Acorn Trail content loaded".into()));
             return;
         };
-        match Run::new(self.run_seed, &self.content.clubs, rules) {
+        match Run::with_stamp_book(self.run_seed, &self.content.clubs, rules, self.stamp_book.clone()) {
             Ok(run) => {
                 self.play = Play::Run(Box::new(run));
                 self.round_screen = None;
