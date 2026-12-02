@@ -1,0 +1,51 @@
+# Acorn Trail roadmap
+
+Where the roguelike is going and in what order. Each step is one pull
+request that keeps `scripts/verify.sh` green and the whole run replayable
+(`ENGINE.md`, "How this scales to the roguelike").
+
+## Today (December 2026)
+
+- Nine generated holes (par 3 3 4 3 4 4 5 4 5) with rising difficulty.
+- Acorns are the run's health: start with 10, lose one per stroke over par,
+  gain one under par, cap 13. Zero ends the run.
+- After each hole: pick one of three rewards (club variant, relic or pouch
+  item), then pick one of two or three route cards with a modifier.
+- `runsim --seeds 1..30 --skill casual --picks random`: 93% of casual runs
+  finish, about +7 over par. Failure is rare, choices rarely matter.
+
+## Pillars
+
+1. **Gentle but real stakes.** Cozy tone, but acorns should feel scarce
+   enough that rewards, routes and spending matter. Target for casual
+   `random` picks: 75–85% completion; `relic`/`club` picks should beat
+   `random` measurably.
+2. **Acorns are health and money.** Spending acorns on a reward is a real
+   choice against surviving the next hole.
+3. **See the trail ahead.** Plan routes over several holes, not one at a time.
+4. **Every choice goes through `RunInput`.** New nodes, purchases and
+   unlocks are replay inputs; `runsim` gets a policy for each.
+
+## Steps
+
+1. **Trail map.** At run start, seed a branching map: nine rows, two to
+   three nodes per row, edges to neighbours in the next row. Hole nodes
+   carry today's route data (seed, par, modifier). The map screen replaces
+   route cards; the player picks the next node along an edge. Replay v7.
+2. **New relics with synergies.** Six or so relics that interact with lies,
+   spin, shot types and modifiers (e.g. birdies pay an extra acorn, a heavy
+   ball that ignores half the wind but rolls less). A trade-off or two.
+3. **Clubhouse node.** A map node with a small shop: buy items, relics or a
+   club tune-up with acorns, or rest (+2 acorns). Needs the map.
+4. **Signature final hole.** The last row is a single "Grove" hole with a
+   twist (island green, split fairway, forced carry). Finishing it ends the
+   trail with a flourish on the end screen.
+5. **Stamp book.** Persistent meta progress written through `Request`s:
+   stamps for feats (first eagle, no-penalty trail, finish with 13 acorns)
+   unlock new rewards into the pool. Pure data in, pure data out.
+6. **Daily trail.** The host passes the date; the seed derives from it.
+   Same trail for everyone that day.
+7. **Balance pass.** Use `runsim` batches to hit the pillar 1 targets.
+
+Physical courses (holes laid out on one map, walked between) are parked:
+the trail map gives the sense of place without changing the renderer.
