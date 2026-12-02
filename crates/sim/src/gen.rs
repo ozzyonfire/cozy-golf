@@ -66,9 +66,17 @@ impl GroveTwist {
 
 /// A seeded par five with wide landing areas and one defining feature.
 pub fn generate_grove(seed: u64) -> Result<(Hole, GroveTwist), Vec<Diagnostic>> {
+    generate_grove_with_creek(seed, None)
+}
+
+pub(crate) fn generate_grove_with_creek(
+    seed: u64, creek: Option<(f32, f32)>,
+) -> Result<(Hole, GroveTwist), Vec<Diagnostic>> {
     let mut rng = Rng::new(seed);
     let twists = [GroveTwist::SplitFairway, GroveTwist::CreekCarry, GroveTwist::Amphitheatre];
-    let twist = twists[(rng.next_u64() % 3) as usize];
+    let seeded_twist = twists[(rng.next_u64() % 3) as usize];
+    let twist = if creek.is_some() { GroveTwist::CreekCarry } else { seeded_twist };
+    let creek_half_width = creek.map_or(1.35, |(_, width)| width / 2.0);
     let names = ["Alder", "Birch", "Clover", "Fern", "Juniper", "Maple"];
     let name = names[(rng.next_u64() % names.len() as u64) as usize];
     let mirror = if rng.next_f32() < 0.5 { -1.0 } else { 1.0 };
@@ -95,7 +103,7 @@ pub fn generate_grove(seed: u64) -> Result<(Hole, GroveTwist), Vec<Diagnostic>> 
             let fairway = (-4.5 - fork * 4.3..4.5 + fork * 2.1).contains(&side);
             let island = fork > 0.19 && (side + fork * 0.9).abs() < fork * 2.7;
             let creek = twist == GroveTwist::CreekCarry
-                && (y - 17.0 - 1.8 * sin(x * 0.31 + phase)).abs() < 1.35;
+                && (y - 17.0 - 1.8 * sin(x * 0.31 + phase)).abs() < creek_half_width;
             let woods = (side.abs() > 8.8 + sin(y * 0.27 + phase) && green > 4.1)
                 || row == 0 || row == tee_y + 4;
             let tee = (x - tee_x).abs() <= 1.0 && row.abs_diff(tee_y) <= 1;
@@ -138,7 +146,7 @@ pub fn generate_grove(seed: u64) -> Result<(Hole, GroveTwist), Vec<Diagnostic>> 
         surface,
         height,
         wind: Some([rng.range(-0.4, 0.4), rng.range(-0.4, 0.4)]),
-        green_speed: None,
+        green_speed: creek.map(|(speed, _)| speed),
         fairway_friction: None,
         trees: Vec::new(),
     };

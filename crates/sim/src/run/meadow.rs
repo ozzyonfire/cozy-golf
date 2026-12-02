@@ -1,7 +1,7 @@
 use crate::content::{MeadowChoice, MeadowEffect, MeadowEvent};
 
 use super::{
-    Diagnostic, HOLES, MAX_ACORNS, Modifier, Reward, Rng, Run, RunPhase, Trail, TrailNodeKind,
+    Diagnostic, HOLES, Modifier, Reward, Rng, Run, RunPhase, Trail, TrailNodeKind,
     generate_route_hole, insert_stop,
 };
 
@@ -29,7 +29,7 @@ impl Run {
             MeadowEffect::TradeItemForRelic if self.meadow_relic().is_none() => {
                 Some("NO RELICS TO TRADE")
             }
-            MeadowEffect::Picnic | MeadowEffect::SkipNextRest if self.acorns == MAX_ACORNS => {
+            MeadowEffect::Picnic | MeadowEffect::SkipNextRest if self.acorns == self.acorn_cap() => {
                 Some("ACORNS FULL")
             }
             MeadowEffect::SkipNextRest if self.skip_rest || !self.has_future_clubhouse() => {
@@ -71,13 +71,13 @@ impl Run {
                 self.grant(relic);
             }
             MeadowEffect::SkipNextRest | MeadowEffect::Picnic => {
-                self.acorns = (self.acorns + 2).min(MAX_ACORNS);
+                self.acorns = (self.acorns + 2).min(self.acorn_cap());
                 self.skip_rest |= effect == MeadowEffect::SkipNextRest;
             }
             MeadowEffect::SoggyNextHole | MeadowEffect::RerollModifiers => {
                 let row = self.trail_row();
                 let index = self.index() + 1;
-                modify_next_row(self.trail.as_mut().unwrap(), self.seed, row, index, effect)
+                modify_next_row(self.trail.as_mut().unwrap(), self.seed, row, index, effect, self.rules.route_bonus_cap)
                     .map_err(|errors| {
                         errors
                             .iter()
@@ -136,6 +136,7 @@ pub(super) fn modify_next_row(
     row: usize,
     hole_index: usize,
     effect: MeadowEffect,
+    bonus_cap: u32,
 ) -> Result<(), Vec<Diagnostic>> {
     if !matches!(
         effect,
@@ -175,7 +176,7 @@ pub(super) fn modify_next_row(
         route.bonus_acorns = if effect == MeadowEffect::SoggyNextHole {
             2
         } else {
-            modifier.bonus()
+            modifier.bonus().min(bonus_cap)
         };
     }
     trail[row + 1] = next;
@@ -316,9 +317,9 @@ mod tests {
         assert_eq!(run.acorns(), 8);
 
         let mut capped = encounter("meadow_picnic");
-        capped.acorns = MAX_ACORNS - 1;
+        capped.acorns = capped.acorn_cap() - 1;
         accept(&mut capped);
-        assert_eq!(capped.acorns(), MAX_ACORNS);
+        assert_eq!(capped.acorns(), capped.acorn_cap());
 
         let mut walking = encounter("meadow_picnic");
         let before = walking.position();
@@ -368,11 +369,11 @@ mod tests {
                 if id == "meadow_rain" {
                     assert_eq!(changed.modifier, Modifier::Soggy);
                     assert_eq!(
-                        score_acorns(5, changed.par, changed.par, changed.bonus_acorns, false),
+                        score_acorns(5, changed.par, changed.par, changed.bonus_acorns, false, run.acorn_cap()),
                         7
                     );
                     assert_eq!(
-                        score_acorns(5, changed.par + 1, changed.par, changed.bonus_acorns, false),
+                        score_acorns(5, changed.par + 1, changed.par, changed.bonus_acorns, false, run.acorn_cap()),
                         4
                     );
                 } else {

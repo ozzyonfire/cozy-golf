@@ -110,6 +110,8 @@ impl App {
             return match name {
                 "action" => lay.action.and_then(|r| ui(rect_centre(r))),
                 "rest" => lay.rest.and_then(|r| ui(rect_centre(r))),
+                "rung_left" => lay.rung_buttons.and_then(|buttons| ui(rect_centre(buttons[0]))),
+                "rung_right" => lay.rung_buttons.and_then(|buttons| ui(rect_centre(buttons[1]))),
                 "card1" => lay.cards().first().and_then(|&r| ui(rect_centre(r))),
                 "card2" => lay.cards().get(1).and_then(|&r| ui(rect_centre(r))),
                 "card3" => lay.cards().get(2).and_then(|&r| ui(rect_centre(r))),

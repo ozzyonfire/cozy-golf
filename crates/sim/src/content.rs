@@ -688,6 +688,7 @@ pub enum MeadowEffect {
 
 #[derive(Clone, Debug)]
 pub struct RunContent {
+    pub(crate) rungs: Vec<crate::run::Rung>,
     pub(crate) goals: Vec<crate::run::Goal>,
     pub(crate) upgrades: Vec<Upgrade>,
     pub(crate) caddies: Vec<Caddie>,
@@ -698,6 +699,8 @@ pub struct RunContent {
 #[serde(deny_unknown_fields)]
 struct RunFile {
     #[serde(default)]
+    rungs: Vec<crate::run::Rung>,
+    #[serde(default)]
     goals: Vec<crate::run::Goal>,
     upgrades: Vec<Upgrade>,
     caddies: Vec<Caddie>,
@@ -706,6 +709,10 @@ struct RunFile {
 }
 
 impl RunContent {
+    pub fn max_rung(&self) -> usize {
+        self.rungs.len()
+    }
+
     pub fn goals(&self) -> &[crate::run::Goal] {
         &self.goals
     }
@@ -861,7 +868,18 @@ pub fn parse_run_content(
             d.push(&at, "invalid tee carry distances", Some("use 1 to 155 yards, with the short mark no farther than the long mark"));
         }
     }
-    d.finish(|| RunContent { upgrades: data.upgrades, caddies: data.caddies, events: data.events, goals: data.goals })
+    for (i, &rung) in data.rungs.iter().enumerate() {
+        let at = format!("rungs[{i}]");
+        if !rung.valid() {
+            d.push(&at, "rung effect is out of range", None);
+        }
+        if data.rungs[..i].iter().any(|other| {
+            std::mem::discriminant(other) == std::mem::discriminant(&rung)
+        }) {
+            d.push(&at, "duplicate rung effect", Some("use each effect once"));
+        }
+    }
+    d.finish(|| RunContent { rungs: data.rungs, upgrades: data.upgrades, caddies: data.caddies, events: data.events, goals: data.goals })
 }
 
 fn meadow_copy(text: &str, max: usize) -> bool {

@@ -366,7 +366,7 @@ impl App {
 
     /// Bring stored stamps into the current session, including concurrent saves.
     pub fn merge_stamp_book(&mut self, book: StampBook) {
-        self.stamp_book.earned.extend(book.earned);
+        self.stamp_book.merge(&book);
     }
 
     pub fn play(&self) -> &Play {
@@ -587,7 +587,10 @@ impl App {
                     earned = true;
                 }
             }
-            if earned {
+            let advanced = run.finished_rung().is_some_and(|rung| {
+                self.stamp_book.record_rung_finish(rung)
+            });
+            if earned || advanced {
                 self.requests.push(Request::SaveStampBook(self.stamp_book.clone()));
             }
         }

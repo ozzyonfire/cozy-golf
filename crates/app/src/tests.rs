@@ -199,7 +199,7 @@ fn stamp_book_opens_from_title_and_saves_earned_stamps() {
     let content = trail_content();
     let mut app = App::new(content);
     assert!(matches!(app.drain_requests().as_slice(), [Request::LoadStampBook]));
-    let book = StampBook { earned: [Stamp::ChipIn].into_iter().collect() };
+    let book = StampBook { earned: [Stamp::ChipIn].into_iter().collect(), ..StampBook::default() };
     app.merge_stamp_book(book.clone());
 
     script(&mut app, r#"[{"tap":"stamps"}]"#);
@@ -214,7 +214,7 @@ fn stamp_book_opens_from_title_and_saves_earned_stamps() {
     app.set_run_seed(5);
     script(&mut app, r#"[{"key":"g"},{"key":"2"},{"key":"enter"}]"#);
     finish_seed_five_opening(&mut app);
-    let updated = StampBook { earned: [Stamp::ChipIn, Stamp::GoldenHour].into_iter().collect() };
+    let updated = StampBook { earned: [Stamp::ChipIn, Stamp::GoldenHour].into_iter().collect(), ..StampBook::default() };
     assert!(matches!(app.drain_requests().as_slice(), [Request::SaveStampBook(saved)] if saved == &updated));
     assert_eq!(app.stamp_book(), &updated);
     assert_eq!(app.run().unwrap().replay().starting_stamps, book);
@@ -228,7 +228,7 @@ fn daily_run_uses_its_start_date_and_saves_the_result_with_the_replay() {
     let mut app = App::new(trail_content());
     let date: DailyDate = "2026-12-02".parse().unwrap();
     let next: DailyDate = "2026-12-03".parse().unwrap();
-    let book = StampBook { earned: [Stamp::ChipIn].into_iter().collect() };
+    let book = StampBook { earned: [Stamp::ChipIn].into_iter().collect(), ..StampBook::default() };
     app.merge_stamp_book(book.clone());
     app.set_daily_date(date);
     app.set_daily_date(date);
