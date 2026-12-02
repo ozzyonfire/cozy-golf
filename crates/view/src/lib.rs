@@ -16,6 +16,7 @@ pub mod hud;
 pub mod palette;
 pub mod raster;
 pub mod round;
+pub mod stamps;
 pub mod run;
 pub mod sfx;
 mod terrain;
@@ -168,6 +169,7 @@ enum Overlay<'a> {
     Hud(hud::State<'a>),
     RunHud { hud: hud::State<'a>, status: run::Status<'a> },
     RunMenu(run::Menu),
+    Stamps(golf_sim::stamps::StampBook),
     Round {
         ui: round::Ui<'a>,
         intro: round::Intro<'a>,
@@ -185,6 +187,7 @@ impl Overlay<'_> {
                 status: status.into_owned(),
             },
             Self::RunMenu(menu) => Overlay::RunMenu(menu),
+            Self::Stamps(book) => Overlay::Stamps(book),
             Self::Round { ui, intro, holed } => Overlay::Round {
                 ui: ui.into_owned(),
                 intro: intro.into_owned(),
@@ -202,6 +205,7 @@ impl Overlay<'_> {
                 run::status(out, status, hud.showing_relief());
             }
             Self::RunMenu(menu) => run::draw(out, menu),
+            Self::Stamps(book) => stamps::draw(out, book),
             Self::Round { ui, intro, holed } => {
                 if let Some(state) = holed {
                     hud::draw(out, state, false);
@@ -458,6 +462,17 @@ impl Scene {
             None
         };
         self.update_overlay(layer, Overlay::Round { ui, intro: round::Intro::new(world), holed })
+    }
+
+    pub fn render_stamps(
+        &mut self,
+        world: &World,
+        book: &golf_sim::stamps::StampBook,
+        out: &mut Canvas,
+        layer: display::Layer,
+    ) -> bool {
+        self.render_world(world, &Ui::idle(world), out);
+        self.update_overlay(layer, Overlay::Stamps(book.clone()))
     }
 
     pub fn render_run(

@@ -163,11 +163,11 @@ fn clubhouse_purchases_and_rests_replay_with_the_same_stock_and_scores() {
     };
     let path = path.to_str().unwrap();
     let original = drive(&[
-        "runsim", "--seed", "3", "--skill", "casual", "--picks", "relic", "--out", path,
+        "runsim", "--seed", "4", "--skill", "casual", "--picks", "relic", "--out", path,
     ]);
     use golf_sim::run::{Run, RunInput, RunPhase, RunReplay};
     let replay: RunReplay = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    assert_eq!(replay.version, RunReplay::CLUBHOUSE_VERSION);
+    assert_eq!(replay.version, RunReplay::VERSION);
     assert!(
         replay
             .inputs
@@ -270,7 +270,11 @@ fn batch_matches_single_runs_and_is_byte_deterministic() {
             assert_eq!(rate["picked"], picked);
             assert_eq!(rate["offered"], offered);
             let expected = (offered > 0).then(|| picked as f64 / offered as f64);
-            assert_eq!(rate["rate"].as_f64(), expected);
+            // serde_json parses floats without exact round trips, so allow an ulp or two.
+            match (rate["rate"].as_f64(), expected) {
+                (Some(actual), Some(expected)) => assert!((actual - expected).abs() < 1e-12),
+                (actual, expected) => assert_eq!(actual, expected),
+            }
         }
     }
 }

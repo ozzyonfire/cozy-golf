@@ -12,6 +12,7 @@ use crate::{Canvas, Rgba, font, yards};
 #[serde(rename_all = "snake_case")]
 pub enum Screen {
     Title,
+    Stamps,
     Intro,
     Holed,
     Scorecard,
@@ -70,6 +71,7 @@ impl<'a> Intro<'a> {
 pub struct Layout {
     pub action: Rect,
     pub play_run: Option<Rect>,
+    pub stamps: Option<Rect>,
     pub previous: Option<Rect>,
     pub next: Option<Rect>,
     pub sound: Rect,
@@ -96,16 +98,16 @@ pub fn layout(w: usize, h: usize, ui: &Ui<'_>) -> Layout {
         Screen::Title if compact_title => 76,
         Screen::Title => 98,
         Screen::Intro => 89,
-        Screen::Holed => 0,
+        Screen::Stamps | Screen::Holed => 0,
         Screen::Scorecard | Screen::Summary => {
             45 + (end - first) as i32 * row_h + footer + if paged { 23 } else { 0 }
         }
     };
-    let buttons_side_by_side = compact_title || (ui.screen == Screen::Title && h < 225 && w >= 330);
+    let buttons_side_by_side = ui.screen == Screen::Title && w >= 285;
     let card = Rect {
         x: (w - card_w) / 2,
         y: if ui.screen == Screen::Title {
-            let bottom = if buttons_side_by_side { 45 } else { 80 };
+            let bottom = if buttons_side_by_side { 45 } else { 122 };
             (h * 2 / 5 - card_h / 2).min(h - bottom - card_h).max(2)
         } else {
             (h - card_h - 49) / 2
@@ -114,19 +116,19 @@ pub fn layout(w: usize, h: usize, ui: &Ui<'_>) -> Layout {
         h: card_h,
     };
     let action_w = if buttons_side_by_side {
-        ((w - 24) / 2).min(154)
+        ((w - 32) / 3).min(128)
     } else {
         (card.w - 12).min(154)
     };
     let action = Rect {
         x: if buttons_side_by_side {
-            w / 2 - action_w - 4
+            (w - 3 * action_w - 12) / 2
         } else {
             (w - action_w) / 2
         },
         y: match ui.screen {
             Screen::Title if buttons_side_by_side => card.y + card.h + 7,
-            Screen::Title => (h * 3 / 4 - 34).max(card.y + card.h + 6).min(h - 74),
+            Screen::Title => (h * 3 / 4 - 45).max(card.y + card.h + 6).min(h - 116),
             Screen::Holed => h - 52,
             _ => card.y + card.h + 10,
         },
@@ -150,7 +152,7 @@ pub fn layout(w: usize, h: usize, ui: &Ui<'_>) -> Layout {
         action,
         play_run: (ui.screen == Screen::Title).then_some(if buttons_side_by_side {
             Rect {
-                x: w / 2 + 4,
+                x: action.x + action.w + 6,
                 ..action
             }
         } else {
@@ -158,6 +160,11 @@ pub fn layout(w: usize, h: usize, ui: &Ui<'_>) -> Layout {
                 y: action.y + 39,
                 ..action
             }
+        }),
+        stamps: (ui.screen == Screen::Title).then_some(if buttons_side_by_side {
+            Rect { x: action.x + 2 * (action.w + 6), ..action }
+        } else {
+            Rect { y: action.y + 78, ..action }
         }),
         previous,
         next,
@@ -453,11 +460,12 @@ pub(crate) fn draw(c: &mut Canvas, intro_hole: &Intro<'_>, ui: &Ui<'_>) {
             Screen::Title => title(c, r, ui),
             Screen::Intro => intro(c, r, intro_hole, ui),
             Screen::Scorecard | Screen::Summary => scores(c, &lay, ui),
-            Screen::Holed => {}
+            Screen::Stamps | Screen::Holed => {}
         }
     }
     let label = match ui.screen {
         Screen::Title => "PLAY COURSE",
+        Screen::Stamps => "BACK TO TITLE",
         Screen::Intro => "TEE OFF",
         Screen::Holed => "CONTINUE",
         Screen::Scorecard => "NEXT HOLE",
@@ -466,6 +474,9 @@ pub(crate) fn draw(c: &mut Canvas, intro_hole: &Intro<'_>, ui: &Ui<'_>) {
     action(c, lay.action, label);
     if let Some(button) = lay.play_run {
         action(c, button, "PLAY RUN");
+    }
+    if let Some(button) = lay.stamps {
+        action(c, button, "STAMP BOOK");
     }
     crate::hud::sound_button(c, lay.sound, ui.muted);
 }

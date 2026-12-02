@@ -299,6 +299,7 @@ fn phone_touch_targets() {
             ];
             for (name, rect) in [
                 ("play_run", lay.play_run),
+                ("stamps", lay.stamps),
                 ("previous", lay.previous),
                 ("next", lay.next),
             ] {
@@ -318,6 +319,17 @@ fn phone_touch_targets() {
         }
     }
 
+    for (w, h) in [(195, 422), (146, 316), (480, 270)] {
+        audit(
+            w,
+            h,
+            "stamp book",
+            &[("back", Shape::Rect(golf_view::stamps::back_button(w, h)))],
+            &[],
+            &mut failures,
+        );
+    }
+
     for (screen, count) in [
         (run::Screen::Start, 0),
         (run::Screen::Offer, 2),
@@ -327,6 +339,7 @@ fn phone_touch_targets() {
         (run::Screen::Clubhouse, 3),
         (run::Screen::Intro, 0),
         (run::Screen::End, 0),
+        (run::Screen::End, 8),
     ] {
         let lay = run::layout(W, H, screen, count);
         let mut targets: Vec<_> = lay
@@ -340,7 +353,8 @@ fn phone_touch_targets() {
                 .into_iter()
                 .zip(lay.cards().iter().copied().map(Shape::Rect)),
         );
-        assert_eq!(lay.cards().len(), count);
+        let selectable = if screen == run::Screen::End { 0 } else { count };
+        assert_eq!(lay.cards().len(), selectable);
         audit(
             W,
             H,

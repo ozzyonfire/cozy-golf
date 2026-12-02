@@ -6,6 +6,7 @@ use golf_sim::content::{Reward, Upgrade};
 use golf_sim::round::RoundPosition;
 use golf_sim::run::{Run, RunPosition};
 use golf_sim::world::RestState;
+use golf_sim::stamps::StampBook;
 use golf_sim::{RoundInput, ShotType, Spin, V3, World};
 use golf_view::{camera::Rig, fx::Fx};
 use serde::{Deserialize, Serialize};
@@ -33,6 +34,8 @@ pub struct State {
     tick_remainder: f32,
     pending: Option<RoundInput>,
     bests: Bests,
+    #[serde(default, skip_serializing_if = "StampBook::is_empty")]
+    stamp_book: StampBook,
     run_seed: u64,
     viewport: Viewport,
     touch: bool,
@@ -116,6 +119,7 @@ impl App {
             tick_remainder: self.acc,
             pending: self.pending.clone(),
             bests: self.bests.clone(),
+            stamp_book: self.stamp_book.clone(),
             run_seed: self.run_seed,
             viewport: self.viewport,
             touch: self.touch_mode,
@@ -219,6 +223,7 @@ impl App {
         app.acc = state.tick_remainder;
         app.pending = state.pending;
         app.bests = state.bests;
+        app.stamp_book = state.stamp_book;
         app.bests.holes.resize(app.content.holes.len(), None);
         app.run_seed = state.run_seed;
         app.viewport = state.viewport;

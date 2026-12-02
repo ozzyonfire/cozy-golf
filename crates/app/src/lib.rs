@@ -14,6 +14,7 @@ use golf_sim::content::{ItemEffect, Reward, RunContent, Upgrade};
 use golf_sim::lie::Stance;
 use golf_sim::meter::{Meter, Outcome};
 use golf_sim::run::{Run, RunInput, RunReplay};
+use golf_sim::stamps::StampBook;
 use golf_sim::{
     Club, DT, Event, Hole, PathPoint, Phase, ReliefChoice, Round, RoundInput,
     RoundReplay, ShotType, Spin, Surface, Swing, V3, World, parse_clubs,
@@ -107,6 +108,8 @@ pub enum Request {
     SaveBests(Bests),
     SaveRoundReplay(RoundReplay),
     SaveRunReplay(RunReplay),
+    LoadStampBook,
+    SaveStampBook(StampBook),
     SaveState { path: String, state: Box<State> },
     /// A message for the developer console.
     Log(String),
@@ -213,6 +216,7 @@ pub struct App {
     toast: Option<(String, f32)>,
     muted: bool,
     run_seed: u64,
+    stamp_book: StampBook,
     course: Canvas,
     /// Re-solved only when the preview key changes.
     preview: Option<Preview>,
@@ -228,6 +232,7 @@ impl App {
         let round = content.round();
         let mut app = App::with_play(content, Play::Round(round));
         app.round_screen = Some(RoundScreen::Title);
+        app.requests.push(Request::LoadStampBook);
         app
     }
 
@@ -275,6 +280,7 @@ impl App {
             toast: None,
             muted: false,
             run_seed: SEED,
+            stamp_book: StampBook::default(),
             course: Canvas::new(view::W, view::H, view::palette::SKY[0]),
             preview: None,
             sounds: Vec::new(),
@@ -314,6 +320,15 @@ impl App {
         self.bests = Bests { holes: vec![None; content.holes.len()], round: None };
         self.content = content;
         self.reset_round(RoundScreen::Title);
+    }
+
+    pub fn stamp_book(&self) -> &StampBook {
+        &self.stamp_book
+    }
+
+    /// Bring stored stamps into the current session, including concurrent saves.
+    pub fn merge_stamp_book(&mut self, book: StampBook) {
+        self.stamp_book.earned.extend(book.earned);
     }
 
     pub fn play(&self) -> &Play {
@@ -515,6 +530,15 @@ impl App {
                 }
             },
         };
+        if let Play::Run(run) = &self.play
+            && events.iter().any(|event| matches!(event, Event::Swing { .. } | Event::Holed { .. }))
+        {
+            let before = self.stamp_book.earned.len();
+            self.stamp_book.earned.extend(run.new_stamps());
+            if before != self.stamp_book.earned.len() {
+                self.requests.push(Request::SaveStampBook(self.stamp_book.clone()));
+            }
+        }
         let world = world_of(&self.play);
         self.scene.on_step(world, &events);
         events
@@ -956,6 +980,10 @@ impl App {
         let layer = self.display.ui;
         if let (Play::Run(run), Some(screen)) = (&self.play, self.run_screen) {
             return self.scene.render_run(run, screen, self.touch_mode, &mut self.course, layer);
+        }
+        if self.round_screen == Some(RoundScreen::Stamps) {
+            let world = world_of(&self.play);
+            return self.scene.render_stamps(world, &self.stamp_book, &mut self.course, layer);
         }
         if let Some(screen) = self.round_screen {
             let ui = self.round_ui(screen);

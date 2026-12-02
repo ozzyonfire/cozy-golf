@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 
 use golf_sim::World;
+use golf_sim::stamps::Stamp;
 use golf_sim::content::{ItemEffect, Reward, Upgrade};
 use golf_sim::run::{HOLES, MAX_ACORNS, Modifier, RoutePreview, Run, RunPhase, START_ACORNS};
 
@@ -66,6 +67,7 @@ pub(crate) struct Menu {
     delta: i64,
     offers: Vec<Card>,
     complete: bool,
+    new_stamps: Vec<Stamp>,
     finished: usize,
     relics: Vec<String>,
     routes: Vec<RoutePreview>,
@@ -114,6 +116,7 @@ impl Menu {
                 .map(Card::from)
                 .collect(),
             complete: run.phase() == RunPhase::Complete,
+            new_stamps: if screen == Screen::End { run.new_stamps().collect() } else { Vec::new() },
             finished: run.scores().iter().filter(|s| s.strokes.is_some()).count(),
             relics: run.relics().map(|(u, _)| u.id.clone()).collect(),
             routes: if screen == Screen::Route && run.trail().is_none() {
@@ -201,6 +204,7 @@ pub fn layout_for_run(w: usize, h: usize, screen: Screen, run: &Run) -> Layout {
         Screen::Offer => run.offers().len(),
         Screen::Route => run.routes().len(),
         Screen::Clubhouse => 3,
+        Screen::End => run.new_stamps().count(),
         _ => 0,
     };
     layout(w, h, screen, count)
@@ -269,6 +273,7 @@ pub fn layout(w: usize, h: usize, screen: Screen, card_count: usize) -> Layout {
         Screen::Start | Screen::Intro | Screen::End => 134,
         Screen::Route | Screen::Clubhouse => unreachable!(),
     };
+    let body_h = body_h + if screen == Screen::End && card_count > 0 { 27 } else { 0 };
     let x = (w - card_w) / 2;
     let action_space = if short { 30 } else { 46 };
     let beneath = if screen == Screen::Offer {
@@ -377,11 +382,12 @@ pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
     let card_count = match menu.screen {
         Screen::Offer => menu.offers.len(),
         Screen::Route => menu.routes.len(),
+        Screen::End => menu.new_stamps.len(),
         _ => 0,
     };
     let lay = layout(c.w, c.h, menu.screen, card_count);
     let r = lay.card;
-    let short = r.h < 100;
+    let short = if menu.screen == Screen::End { c.h < 180 } else { r.h < 100 };
     let row = |offset| r.y + if short { offset * 2 / 3 } else { offset };
     let badge = if short { icon } else { large_icon };
     panel(c, r.x, r.y, r.w, r.h);
@@ -557,6 +563,14 @@ pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
             let left = r.x + r.w / 2 - (relics.len() as i32 - 1) * 8;
             for (i, id) in relics.iter().enumerate() {
                 icon(c, id, left + i as i32 * 16, row(114));
+            }
+            if !menu.new_stamps.is_empty() {
+                crate::stamps::receipt(c, Rect {
+                    x: r.x + 7,
+                    y: r.y + r.h - 28,
+                    w: r.w - 14,
+                    h: 23,
+                }, &menu.new_stamps);
             }
             round::action(c, lay.action.unwrap(), "BACK TO TITLE");
         }

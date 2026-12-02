@@ -100,6 +100,7 @@ pub fn replay(args: &Args) -> Result<(), String> {
 pub fn stage(args: &Args, name: &str) -> Result<(), String> {
     let screen = match name {
         "title" => Screen::Title,
+        "stamps" => Screen::Stamps,
         "intro" => Screen::Intro,
         "holed" => Screen::Holed,
         "scorecard" => Screen::Scorecard,
@@ -175,6 +176,9 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
         best_holes,
         best_round: (screen == Screen::Summary).then(|| total.strokes.saturating_sub(1)),
     });
+    if screen == Screen::Stamps {
+        app.merge_stamp_book(super::run::stamp_book(args)?);
+    }
     app.show(screen);
     app.stage_page(args.num("page", 0)?);
     write_frame(args, &mut app)?;

@@ -6,6 +6,7 @@ use crate::content::{ClubTuning, Relic, Reward, RunContent, STARTER_CLUBS, Upgra
 use crate::r#gen::{self, Params};
 use crate::rng::Rng;
 use crate::round::RoundPosition;
+use crate::stamps::{Stamp, StampBook, TrailFeats};
 use crate::world::RestState;
 use crate::{
     Club, Diagnostic, Event, Hole, HoleScore, Phase, ReliefChoice, Round, RoundInput, RoundTotal,
@@ -41,6 +42,8 @@ pub struct RunReplay {
     pub version: u32,
     pub seed: u64,
     pub inputs: Vec<RunInput>,
+    #[serde(default, skip_serializing_if = "StampBook::is_empty")]
+    pub starting_stamps: StampBook,
 }
 
 impl RunReplay {
@@ -56,13 +59,22 @@ impl RunReplay {
     pub const SYNERGY_VERSION: u32 = 8;
     /// The trail map and the synergy relics together.
     pub const TRAIL_SYNERGY_VERSION: u32 = 9;
-    /// Adds clubhouse stops and their shopping inputs.
+    /// Records the starting stamp book, which gates selected rewards.
+    pub const STAMP_VERSION: u32 = 10;
+    /// Adds clubhouse stops and their shopping inputs (without stamps).
     pub const CLUBHOUSE_VERSION: u32 = 11;
-    pub const VERSION: u32 = Self::CLUBHOUSE_VERSION;
+    /// Clubhouse stops and the stamp book together.
+    pub const CLUBHOUSE_STAMP_VERSION: u32 = 12;
+    pub const VERSION: u32 = Self::CLUBHOUSE_STAMP_VERSION;
 
     /// Whether recordings of this version play on the trail map.
     pub fn has_trail(version: u32) -> bool {
         version == Self::TRAIL_VERSION || version >= Self::TRAIL_SYNERGY_VERSION
+    }
+
+    /// Whether recordings of this version carry a starting stamp book.
+    pub fn has_stamps(version: u32) -> bool {
+        version == Self::STAMP_VERSION || version >= Self::CLUBHOUSE_STAMP_VERSION
     }
 
     pub fn supports(version: u32) -> bool {
@@ -76,7 +88,9 @@ impl RunReplay {
                 | Self::TRAIL_VERSION
                 | Self::SYNERGY_VERSION
                 | Self::TRAIL_SYNERGY_VERSION
+                | Self::STAMP_VERSION
                 | Self::CLUBHOUSE_VERSION
+                | Self::CLUBHOUSE_STAMP_VERSION
         )
     }
 }
@@ -205,6 +219,8 @@ struct Clubhouse {
 }
 
 pub struct Run {
+    starting_stamps: StampBook,
+    feats: TrailFeats,
     seed: u64,
     version: u32,
     hole_seeds: Vec<u64>,
@@ -231,6 +247,10 @@ pub struct Run {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RunPosition {
+    #[serde(default)]
+    starting_stamps: StampBook,
+    #[serde(default)]
+    feats: TrailFeats,
     seed: u64,
     rules_version: u32,
     round: RoundPosition,
@@ -255,6 +275,8 @@ pub struct RunPosition {
 impl Run {
     pub fn position(&self) -> RunPosition {
         RunPosition {
+            starting_stamps: self.starting_stamps.clone(),
+            feats: self.feats.clone(),
             seed: self.seed,
             rules_version: self.version,
             round: self.round.position(),
@@ -288,6 +310,8 @@ impl Run {
         };
         let mut run = Self::with_version(position.seed, clubs, content, position.rules_version)
             .map_err(diagnostics)?;
+        run.starting_stamps = position.starting_stamps;
+        run.feats = position.feats;
         let index = position.round.index;
         if index >= HOLES
             || (matches!(position.phase, RunPhase::Offer | RunPhase::Route | RunPhase::Clubhouse | RunPhase::Ready)
@@ -409,6 +433,29 @@ impl Run {
         Self::with_version(seed, clubs, content, RunReplay::VERSION)
     }
 
+    pub fn with_stamp_book(
+        seed: u64,
+        clubs: &[Club],
+        content: RunContent,
+        book: StampBook,
+    ) -> Result<Self, Vec<Diagnostic>> {
+        let mut run = Self::new(seed, clubs, content)?;
+        run.starting_stamps = book;
+        Ok(run)
+    }
+
+    pub fn from_replay_start(
+        replay: &RunReplay,
+        clubs: &[Club],
+        content: RunContent,
+    ) -> Result<Self, Vec<Diagnostic>> {
+        let mut run = Self::with_version(replay.seed, clubs, content, replay.version)?;
+        if RunReplay::has_stamps(replay.version) {
+            run.starting_stamps = replay.starting_stamps.clone();
+        }
+        Ok(run)
+    }
+
     pub fn with_version(
         seed: u64,
         clubs: &[Club],
@@ -458,6 +505,8 @@ impl Run {
         .expect("run generates nine holes")
         .with_legacy_penalties(version == RunReplay::LEGACY_VERSION);
         Ok(Self {
+            starting_stamps: StampBook::default(),
+            feats: TrailFeats::default(),
             seed,
             version,
             hole_seeds,
@@ -630,11 +679,16 @@ impl Run {
         &self.relief_taken
     }
 
+    pub fn new_stamps(&self) -> impl Iterator<Item = Stamp> + '_ {
+        self.feats.earned.difference(&self.starting_stamps.earned).copied()
+    }
+
     pub fn replay(&self) -> RunReplay {
         RunReplay {
             version: self.version,
             seed: self.seed,
             inputs: self.input.clone(),
+            starting_stamps: self.starting_stamps.clone(),
         }
     }
 
@@ -798,12 +852,33 @@ impl Run {
             None if self.phase != RunPhase::Playing => return Vec::new(),
             None => None,
         };
+        let shot = match &round_input {
+            Some(RoundInput::Swing(swing)) => {
+                let world = self.world();
+                world.club(&swing.club).map(|club| {
+                    (swing.shot_type.for_loft(club.launch_deg), world.surface())
+                })
+            }
+            _ => None,
+        };
         let accepted = self.round.inputs().len();
         let events = self.round.step(round_input);
         if let Some(input) = input
             && self.round.inputs().len() > accepted
         {
             self.input.push(input);
+        }
+        if let Some((kind, lie)) = shot
+            && events.iter().any(|event| matches!(event, Event::Swing { .. }))
+        {
+            self.feats.shot(kind, lie);
+        }
+        if events.iter().any(|event| match event {
+            Event::Penalty { .. } => true,
+            Event::Relief(taken) => taken.reason == crate::ReliefReason::Unplayable,
+            _ => false,
+        }) {
+            self.feats.penalty();
         }
         let hole = self.index() + 1;
         self.relief_taken
@@ -817,7 +892,13 @@ impl Run {
                 self.acorns, world.strokes, world.hole.par, self.modifier(),
                 world.relic_available(Relic::BirdieBonus),
             );
+            self.feats.hole(
+                self.round.world().strokes,
+                self.round.world().hole.par,
+                self.modifier() == Some(Modifier::GoldenHour),
+            );
             self.phase = if self.round.is_complete() {
+                self.feats.complete(self.acorns);
                 RunPhase::Complete
             } else if self.acorns == 0 {
                 RunPhase::AcornsSpent
@@ -882,6 +963,7 @@ impl Run {
             .round
             .advance_with(|hole: Hole| World::new(hole, clubs, seed).with_upgrades(tuning, relics));
         self.phase = RunPhase::Playing;
+        self.feats.next_hole();
         self.input.push(input);
         events
     }
@@ -929,6 +1011,11 @@ impl Run {
         (clubs, tuning, relics)
     }
 
+    fn unlocked(&self, upgrade: &Upgrade) -> bool {
+        !RunReplay::has_stamps(self.version)
+            || upgrade.requires_stamp.is_none_or(|stamp| self.starting_stamps.earned.contains(&stamp))
+    }
+
     fn upgrade_pool(&self) -> impl Iterator<Item = usize> + '_ {
         (0..self.content.upgrades.len()).filter(|&i| {
             let reward = &self.content.upgrades[i].reward;
@@ -940,7 +1027,7 @@ impl Run {
                     matches!(self.version, RunReplay::SYNERGY_VERSION | RunReplay::TRAIL_SYNERGY_VERSION..),
                 _ => true,
             };
-            eligible && !self.acquired.contains(&i)
+            eligible && self.unlocked(&self.content.upgrades[i]) && !self.acquired.contains(&i)
         })
     }
 
@@ -956,7 +1043,7 @@ impl Run {
                 .upgrades
                 .iter()
                 .enumerate()
-                .filter(|(_, card)| matches!(card.reward, Reward::Item { .. }))
+                .filter(|(_, card)| matches!(card.reward, Reward::Item { .. }) && self.unlocked(card))
                 .map(|(i, _)| i)
                 .collect();
             if !items.is_empty() {
@@ -1149,6 +1236,64 @@ mod tests {
             spin: crate::Spin::NONE,
             shot_type: crate::ShotType::Normal,
         })
+    }
+
+    #[test]
+    fn stamp_replays_preserve_the_starting_pool_and_legacy_deals() {
+        let (clubs, data) = content();
+        // The opening three strokes of seed 5 earn Golden Hour on map runs.
+        let inputs: Vec<RunInput> = serde_json::from_str(r#"[
+            {"type":"swing","club":"driver","aim_deg":-84.2894,"power":0.9496523},
+            {"type":"swing","club":"putter","aim_deg":-99.176216,"power":0.7613049},
+            {"type":"swing","club":"putter","aim_deg":-49.720097,"power":0.19255295}
+        ]"#).unwrap();
+        let full = StampBook { earned: Stamp::ALL.into_iter().collect() };
+        let empty = StampBook::default();
+
+        for (version, book, has_trail, expected) in [
+            (7, &full, true, ["moss_marble", "steady_iron", "mulligan_acorn"]),
+            (8, &full, false, ["swallow_feather", "four_leaf", "mulligan_acorn"]),
+            (9, &full, true, ["swallow_feather", "four_leaf", "mulligan_acorn"]),
+            (10, &empty, true, ["raincap", "bank_putter", "mulligan_acorn"]),
+            (10, &full, true, ["swallow_feather", "four_leaf", "mulligan_acorn"]),
+        ] {
+            let start = RunReplay { version, seed: 5, inputs: inputs.clone(), starting_stamps: book.clone() };
+            let mut run = Run::from_replay_start(&start, &clubs, data.clone()).unwrap();
+            assert_eq!(run.trail().is_some(), has_trail);
+            for input in &start.inputs {
+                run.apply(input.clone()).unwrap();
+            }
+            assert_eq!(run.phase(), RunPhase::Offer);
+            assert!(run.offers().map(|u| u.id.as_str()).eq(expected), "v{version}, {book:?}");
+            let earned: Vec<_> = run.new_stamps().collect();
+            if version == 10 && book.is_empty() {
+                assert_eq!(earned, [Stamp::GoldenHour]);
+                assert!(!run.upgrade_pool().any(|i| run.content.upgrades[i].id == "maple_seed"));
+            }
+            if version == 10 && !book.is_empty() {
+                assert!(earned.is_empty());
+                assert!(run.upgrade_pool().any(|i| run.content.upgrades[i].id == "maple_seed"));
+            }
+            run.apply(RunInput::Choose { index: 0 }).unwrap();
+            run.apply(if has_trail {
+                RunInput::ChooseNode { node: 0 }
+            } else {
+                RunInput::ChooseRoute { index: 0 }
+            }).unwrap();
+
+            let saved = run.replay();
+            let replay: RunReplay = serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+            assert_eq!(&replay.starting_stamps, if version == 10 { book } else { &empty });
+            let mut restored = Run::from_replay_start(&replay, &clubs, data.clone()).unwrap();
+            for input in replay.inputs {
+                restored.apply(input).unwrap();
+            }
+            assert_eq!(restored.replay(), saved);
+            assert_eq!(restored.scores(), run.scores());
+            assert_eq!(restored.world().seed, run.world().seed);
+            assert_eq!(restored.new_stamps().collect::<Vec<_>>(), earned);
+            assert!(restored.acquired().map(|u| u.id.as_str()).eq([expected[0]]));
+        }
     }
 
     #[test]
@@ -1375,7 +1520,7 @@ mod tests {
             "long_driver", "steady_iron", "spin_wedge", "bank_putter", "skipping_stone",
             "sand_dollar", "wind_ribbon", "four_leaf", "dewdrop", "swallow_feather", "moss_marble",
         ]);
-        assert_eq!(current.upgrade_pool().count(), pool.len() + 6);
+        assert_eq!(current.upgrade_pool().count(), pool.len() + 3);
         old.deal();
         assert!(old.offers().map(|u| u.id.as_str()).eq(["spin_wedge", "four_leaf", "still_air"]));
     }
@@ -1579,8 +1724,8 @@ mod tests {
         }
         assert!(saw_three);
 
-        let mut a = Run::new(1, &clubs, data.clone()).unwrap();
-        let b = Run::new(1, &clubs, data.clone()).unwrap();
+        let mut a = Run::with_version(1, &clubs, data.clone(), RunReplay::TRAIL_SYNERGY_VERSION).unwrap();
+        let b = Run::with_version(1, &clubs, data.clone(), RunReplay::TRAIL_SYNERGY_VERSION).unwrap();
         let mut legacy = Run::with_version(1, &clubs, data, RunReplay::SYNERGY_VERSION).unwrap();
         assert_eq!(a.trail(), b.trail());
         a.deal();

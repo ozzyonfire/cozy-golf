@@ -266,6 +266,12 @@ impl Host {
         self.audio.play(&self.app.drain_sounds());
         for request in self.app.drain_requests() {
             match request {
+                Request::LoadStampBook => self.app.merge_stamp_book(records::load_stamps()),
+                Request::SaveStampBook(book) => {
+                    if let Some(stored) = records::save_stamps(&book) {
+                        self.app.merge_stamp_book(stored);
+                    }
+                }
                 Request::SaveBests(bests) => {
                     if let Some(stored) = self.records.save(&bests) {
                         self.app.set_bests(stored);
@@ -361,6 +367,7 @@ async fn main() {
         ui_texture: None,
         frame_material: frame_material(),
     };
+    host.serve();
     loop {
         host.input();
         host.app.tick(get_frame_time().min(0.1));

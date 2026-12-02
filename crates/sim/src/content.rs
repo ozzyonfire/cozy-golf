@@ -578,6 +578,8 @@ pub struct Upgrade {
     pub name: String,
     pub description: String,
     pub reward: Reward,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requires_stamp: Option<crate::stamps::Stamp>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -662,8 +664,8 @@ pub fn parse_run_content(
             d.push("upgrades", format!("starter club '{id}' is missing"), Some("define it in clubs.json"));
         }
     }
-    if data.upgrades.iter().filter(|u| !matches!(u.reward, Reward::Item { .. })).count() < crate::run::HOLES + 1 {
-        d.push("upgrades", "too few upgrades to deal three new offers between every hole", Some("define at least ten clubs or relics"));
+    if data.upgrades.iter().filter(|u| u.requires_stamp.is_none() && !matches!(u.reward, Reward::Item { .. })).count() < crate::run::HOLES + 1 {
+        d.push("upgrades", "too few upgrades to deal three new offers between every hole", Some("define at least ten clubs or relics available without stamps"));
     }
     for (i, upgrade) in data.upgrades.iter().enumerate() {
         let at = format!("upgrades[{i}]");
