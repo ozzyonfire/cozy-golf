@@ -60,7 +60,7 @@ commands:
   run --screen title|intro|holed|scorecard|summary [--png FILE] [--size WxH | --screen-size WxH] [--zoom min|max|OFFSET] [--muted true]
       Stage a round screen with sample scores. --hole-no N sets the backdrop.
 
-  run --screen runstart|offer|route|runintro|runstatus|runend [--seed N] [--replay FILE] [--png FILE]
+  run --screen runstart|offer|route|map|runintro|runstatus|runend [--seed N] [--replay FILE] [--png FILE]
       [--size WxH | --screen-size WxH] [--zoom min|max|OFFSET]
       Stage a run screen, optionally using a saved replay. For runstatus, --items ID[,ID]
       stages the pouch and --pouch-focus SLOT opens its tooltip (zero-based).
@@ -730,7 +730,7 @@ fn cmd_run(args: &Args) -> Result<(), String> {
     let loaded = state::load(args)?;
     if let Some(screen) = args.get("screen").filter(|s| *s != "relief" && loaded.is_none()) {
         return match screen {
-            "runstart" | "offer" | "route" | "runintro" | "runstatus" | "runend" => run::stage(args, screen),
+            "runstart" | "offer" | "route" | "map" | "runintro" | "runstatus" | "runend" => run::stage(args, screen),
             _ => round::stage(args, screen),
         };
     }

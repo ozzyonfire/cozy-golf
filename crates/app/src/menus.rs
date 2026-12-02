@@ -19,7 +19,7 @@ pub(crate) enum MenuPress {
     Action,
     Previous,
     Next,
-    /// An offer or route card (zero-based).
+    /// A numbered offer or route choice (zero-based).
     Card(usize),
 }
 
@@ -69,12 +69,11 @@ impl App {
     }
 
     pub(crate) fn run_layout(&self, screen: RunScreen) -> run::Layout {
-        let card_count = self.run().map_or(0, |run| match screen {
-            RunScreen::Offer => run.offers().len(),
-            RunScreen::Route => run.routes().len(),
-            _ => 0,
-        });
-        run::layout(self.display.ui.w, self.display.ui.h, screen, card_count)
+        let (w, h) = (self.display.ui.w, self.display.ui.h);
+        match self.run() {
+            Some(run) => run::layout_for_run(w, h, screen, run),
+            None => run::layout(w, h, screen, 0),
+        }
     }
 
     /// A pointer press (UI native px) on a round screen.
@@ -271,19 +270,15 @@ impl App {
             (RunScreen::Start | RunScreen::Intro, MenuPress::Action) => self.run_screen = None,
             (RunScreen::End, MenuPress::Action) => self.reset_round(RoundScreen::Title),
             (RunScreen::Offer | RunScreen::Route, MenuPress::Card(index)) => {
-                let count = if screen == RunScreen::Route {
-                    self.run().map_or(0, |run| run.routes().len())
-                } else {
-                    3
-                };
-                if index >= count {
-                    return;
-                }
                 let Play::Run(run) = &mut self.play else { return };
-                let input = if screen == RunScreen::Offer {
-                    RunInput::Choose { index }
+                let input = if screen == RunScreen::Route {
+                    let Some(input) = run.route_input(index) else { return };
+                    input
                 } else {
-                    RunInput::ChooseRoute { index }
+                    if index >= run.offers().len() {
+                        return;
+                    }
+                    RunInput::Choose { index }
                 };
                 if let Err(e) = run.apply(input) {
                     self.requests.push(Request::Log(format!("run choice rejected: {e}")));

@@ -11,6 +11,8 @@ use crate::hud::{Rect, panel};
 use crate::palette::{CREAM_DARK, GRASS, INK, SAND, SHADOW};
 use crate::{Canvas, font, round, yards};
 
+mod trail;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PouchItem {
     pub id: String,
@@ -65,6 +67,7 @@ pub(crate) struct Menu {
     finished: usize,
     relics: Vec<String>,
     routes: Vec<RoutePreview>,
+    trail: Option<trail::Menu>,
     modifier: Option<Modifier>,
     hole_name: String,
     par: u32,
@@ -104,7 +107,12 @@ impl Menu {
             complete: run.phase() == RunPhase::Complete,
             finished: run.scores().iter().filter(|s| s.strokes.is_some()).count(),
             relics: run.relics().map(|(u, _)| u.id.clone()).collect(),
-            routes: run.routes().cloned().collect(),
+            routes: if screen == Screen::Route && run.trail().is_none() {
+                run.routes().cloned().collect()
+            } else {
+                Vec::new()
+            },
+            trail: if screen == Screen::Route { trail::Menu::new(run) } else { None },
             modifier: run.modifier(),
             hole_name: hole.name.to_uppercase(),
             par: hole.par,
@@ -165,6 +173,25 @@ impl Layout {
     pub fn cards(&self) -> &[Rect] {
         &self.offers[..self.card_count]
     }
+}
+
+pub fn layout_for_run(w: usize, h: usize, screen: Screen, run: &Run) -> Layout {
+    if screen == Screen::Route && let Some(rows) = run.trail() {
+        let map = trail::Layout::new(w, h);
+        let next = run.index() + 1;
+        let choices = run.reachable_nodes();
+        let mut offers = [Rect { x: 0, y: 0, w: 0, h: 0 }; 3];
+        for (&node, target) in choices.iter().zip(&mut offers) {
+            *target = map.target(next, node, rows[next].len());
+        }
+        return Layout { action: None, offers, card_count: choices.len(), card: map.board };
+    }
+    let count = match screen {
+        Screen::Offer => run.offers().len(),
+        Screen::Route => run.routes().len(),
+        _ => 0,
+    };
+    layout(w, h, screen, count)
 }
 
 pub fn layout(w: usize, h: usize, screen: Screen, card_count: usize) -> Layout {
@@ -321,6 +348,11 @@ fn bonus_label(bonus: u32) -> String {
 }
 
 pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
+    c.rect_blend(0, 0, c.w as i32, c.h as i32, SHADOW, 0.42);
+    if let Some(trail) = &menu.trail {
+        trail::draw(c, trail, menu.acorns, menu.touch);
+        return;
+    }
     let card_count = match menu.screen {
         Screen::Offer => menu.offers.len(),
         Screen::Route => menu.routes.len(),
@@ -331,7 +363,6 @@ pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
     let short = r.h < 100;
     let row = |offset| r.y + if short { offset * 2 / 3 } else { offset };
     let badge = if short { icon } else { large_icon };
-    c.rect_blend(0, 0, c.w as i32, c.h as i32, SHADOW, 0.42);
     panel(c, r.x, r.y, r.w, r.h);
     match menu.screen {
         Screen::Start => {

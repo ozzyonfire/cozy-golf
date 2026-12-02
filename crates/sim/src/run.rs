@@ -26,6 +26,7 @@ pub enum RunInput {
     Choose { index: usize },
     UseItem { slot: usize },
     ChooseRoute { index: usize },
+    ChooseNode { node: usize },
     Advance,
 }
 
@@ -44,9 +45,18 @@ impl RunReplay {
     pub const ITEM_VERSION: u32 = 5;
     /// Adds Swallow Feather to the upgrade pool.
     pub const SHAPING_VERSION: u32 = 6;
-    /// Adds the synergy relics. Version 7 is reserved for the trail map.
+    /// Replaces route cards with the branching trail map.
+    pub const TRAIL_VERSION: u32 = 7;
+    /// Adds the synergy relics, still with route cards.
     pub const SYNERGY_VERSION: u32 = 8;
-    pub const VERSION: u32 = Self::SYNERGY_VERSION;
+    /// The trail map and the synergy relics together.
+    pub const TRAIL_SYNERGY_VERSION: u32 = 9;
+    pub const VERSION: u32 = Self::TRAIL_SYNERGY_VERSION;
+
+    /// Whether recordings of this version play on the trail map.
+    pub fn has_trail(version: u32) -> bool {
+        version == Self::TRAIL_VERSION || version >= Self::TRAIL_SYNERGY_VERSION
+    }
 
     pub fn supports(version: u32) -> bool {
         matches!(
@@ -56,7 +66,9 @@ impl RunReplay {
                 | Self::ROUTE_VERSION
                 | Self::ITEM_VERSION
                 | Self::SHAPING_VERSION
+                | Self::TRAIL_VERSION
                 | Self::SYNERGY_VERSION
+                | Self::TRAIL_SYNERGY_VERSION
         )
     }
 }
@@ -120,6 +132,7 @@ pub struct RoutePreview {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoutePick {
     pub hole: usize,
+    /// Column in a trail row, or card index in a v4–v6 replay.
     pub index: usize,
     pub route: RoutePreview,
 }
@@ -127,6 +140,27 @@ pub struct RoutePick {
 struct Route {
     preview: RoutePreview,
     hole: Hole,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum TrailNodeKind {
+    Hole(RoutePreview),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TrailNode {
+    pub kind: TrailNodeKind,
+    /// Left-to-right node indices in the following row.
+    pub next: Vec<usize>,
+}
+
+impl TrailNode {
+    pub fn hole(&self) -> &RoutePreview {
+        match &self.kind {
+            TrailNodeKind::Hole(route) => route,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -164,6 +198,7 @@ pub struct Run {
     items_used: Vec<ItemChange>,
     offers: Vec<usize>,
     routes: Vec<Route>,
+    trail: Option<Trail>,
     route_picks: Vec<RoutePick>,
     acorns: u32,
     phase: RunPhase,
@@ -247,22 +282,41 @@ impl Run {
             return Err("too few upgrades remain to deal the next offer".into());
         }
 
+        if let Some(trail) = &run.trail {
+            if position.route_picks.len() != index {
+                return Err("invalid trail path length in state".into());
+            }
+            let mut node = 0;
+            for (row, pick) in position.route_picks.iter().enumerate() {
+                if pick.hole != row + 2 || !trail[row][node].next.contains(&pick.index)
+                    || *trail[row + 1][pick.index].hole() != pick.route
+                {
+                    return Err("invalid trail path in state".into());
+                }
+                node = pick.index;
+            }
+        }
         for pick in &position.route_picks {
             let played = pick.hole.checked_sub(1).filter(|&played| played <= index)
                 .ok_or("invalid route history in state")?;
             run.hole_seeds[played] = pick.route.seed;
         }
         let hole = if let Some(pick) = position.route_picks.last().filter(|pick| pick.hole == index + 1) {
-            r#gen::generate_route(pick.route.seed, hole_params(index), Some(pick.route.modifier))
-                .and_then(|hole| hole.validate("generated route")).map_err(diagnostics)?
+            generate_route_hole(pick.route.seed, index, pick.route.modifier).map_err(diagnostics)?
         } else {
             run.round.hole_at(index).clone()
         };
         let (clubs, tuning, relics) = run.loadout();
         let mut world = World::new(hole, clubs, rest.seed).with_upgrades(tuning, relics);
         world.restore_rest(rest)?;
+        if run.trail.is_some()
+            && matches!(position.phase, RunPhase::Offer | RunPhase::Route)
+            && world.phase != Phase::Holed
+        {
+            return Err("finish the current hole before choosing a trail node".into());
+        }
         run.round.restore_position(position.round, world)?;
-        if position.phase == RunPhase::Route {
+        if position.phase == RunPhase::Route && run.trail.is_none() {
             run.routes = route_options(run.hole_seeds[index + 1], index + 1).map_err(diagnostics)?;
         }
         run.offer_rng = position.offer_rng;
@@ -291,17 +345,23 @@ impl Run {
                 file: "run replay".into(),
                 at: "version".into(),
                 message: format!("unsupported run replay version {version}"),
-                hint: Some("use run replay version 2 to 6 or 8".into()),
+                hint: Some(format!("use run replay version 2 to {}", RunReplay::VERSION)),
             }]);
         }
         let mut rng = Rng::new(seed);
         let mut hole_seeds = Vec::with_capacity(HOLES);
-        let mut holes = Vec::with_capacity(HOLES);
-        for index in 0..HOLES {
-            let hole_seed = rng.next_u64();
-            hole_seeds.push(hole_seed);
-            holes.push(r#gen::generate(hole_seed, hole_params(index))?);
+        for _ in 0..HOLES {
+            hole_seeds.push(rng.next_u64());
         }
+        let (trail, holes) = if RunReplay::has_trail(version) {
+            let (trail, holes) = generate_trail(seed, &hole_seeds)?;
+            (Some(trail), holes)
+        } else {
+            let holes = hole_seeds.iter().enumerate()
+                .map(|(index, &seed)| r#gen::generate(seed, hole_params(index)))
+                .collect::<Result<_, _>>()?;
+            (None, holes)
+        };
         if !STARTER_CLUBS
             .iter()
             .all(|id| clubs.iter().any(|club| club.id == *id))
@@ -336,6 +396,7 @@ impl Run {
             items_used: Vec::new(),
             offers: Vec::new(),
             routes: Vec::new(),
+            trail,
             route_picks: Vec::new(),
             acorns: START_ACORNS,
             phase: RunPhase::Playing,
@@ -368,7 +429,38 @@ impl Run {
     }
 
     pub fn routes(&self) -> impl ExactSizeIterator<Item = &RoutePreview> {
-        self.routes.iter().map(|route| &route.preview)
+        let reachable = self.reachable_nodes();
+        let count = if self.trail.is_some() { reachable.len() } else { self.routes.len() };
+        (0..count).map(move |index| match &self.trail {
+            Some(trail) => trail[self.index() + 1][reachable[index]].hole(),
+            None => &self.routes[index].preview,
+        })
+    }
+
+    pub fn trail(&self) -> Option<&[Vec<TrailNode>]> {
+        self.trail.as_deref()
+    }
+
+    pub fn current_node(&self) -> usize {
+        self.route_picks.last().map_or(0, |pick| pick.index)
+    }
+
+    pub fn reachable_nodes(&self) -> &[usize] {
+        match &self.trail {
+            Some(trail) if self.phase == RunPhase::Route => {
+                &trail[self.index()][self.current_node()].next
+            }
+            _ => &[],
+        }
+    }
+
+    /// Numbered choices are ordered left to right, skipping unreachable nodes.
+    pub fn route_input(&self, index: usize) -> Option<RunInput> {
+        if self.trail.is_some() {
+            self.reachable_nodes().get(index).map(|&node| RunInput::ChooseNode { node })
+        } else {
+            (index < self.routes.len()).then_some(RunInput::ChooseRoute { index })
+        }
     }
 
     pub fn route_picks(&self) -> &[RoutePick] {
@@ -376,7 +468,10 @@ impl Run {
     }
 
     pub fn modifier(&self) -> Option<Modifier> {
-        self.route_picks.last().map(|pick| pick.route.modifier)
+        match &self.trail {
+            Some(trail) => Some(trail[self.index()][self.current_node()].hole().modifier),
+            None => self.route_picks.last().map(|pick| pick.route.modifier),
+        }
     }
 
     /// Show the running cost on the current hole before the score is posted.
@@ -453,7 +548,9 @@ impl Run {
                 if self.phase != RunPhase::Offer || *index >= self.offers.len() {
                     return rejected("choose one of the three current offers");
                 }
-                self.phase = if self.version >= RunReplay::ROUTE_VERSION {
+                self.phase = if self.trail.is_some() {
+                    RunPhase::Route
+                } else if self.version >= RunReplay::ROUTE_VERSION {
                     let next = self.index() + 1;
                     self.routes = match route_options(self.hole_seeds[next], next) {
                         Ok(routes) => routes,
@@ -507,6 +604,24 @@ impl Run {
                     route: played_route,
                 });
                 return self.advance(RunInput::ChooseRoute { index: *index });
+            }
+            Some(RunInput::ChooseNode { node }) => {
+                if !self.reachable_nodes().contains(node) {
+                    return rejected("choose a connected node in the next row");
+                }
+                let next = self.index() + 1;
+                let route = self.trail.as_ref().unwrap()[next][*node].hole().clone();
+                let hole = match generate_route_hole(route.seed, next, route.modifier) {
+                    Ok(hole) => hole,
+                    Err(errors) => {
+                        return rejected(&errors.iter().map(ToString::to_string)
+                            .collect::<Vec<_>>().join("\n"));
+                    }
+                };
+                self.hole_seeds[next] = route.seed;
+                self.round.replace_next_hole(hole);
+                self.route_picks.push(RoutePick { hole: next + 1, index: *node, route });
+                return self.advance(RunInput::ChooseNode { node: *node });
             }
             Some(RunInput::Advance) => {
                 if self.phase != RunPhase::Ready {
@@ -638,7 +753,7 @@ impl Run {
                 Reward::Relic { rule: Relic::ShotShaping } => self.version >= RunReplay::SHAPING_VERSION,
                 Reward::Relic { rule: Relic::BirdieBonus | Relic::HeavyBall | Relic::PunchRoll
                     | Relic::FlopStop | Relic::WetBackspin | Relic::CarryFastGreens } =>
-                    self.version >= RunReplay::SYNERGY_VERSION,
+                    matches!(self.version, RunReplay::SYNERGY_VERSION | RunReplay::TRAIL_SYNERGY_VERSION..),
                 _ => true,
             };
             eligible && !self.acquired.contains(&i)
@@ -677,6 +792,72 @@ fn hole_params(index: usize) -> Params {
     }
 }
 
+type Trail = Vec<Vec<TrailNode>>;
+
+fn generate_trail(seed: u64, hole_seeds: &[u64]) -> Result<(Trail, Vec<Hole>), Vec<Diagnostic>> {
+    let mut trail = Vec::with_capacity(HOLES);
+    let mut holes = Vec::with_capacity(HOLES);
+    for (row, &seed) in hole_seeds.iter().enumerate() {
+        let mut routes = route_options(seed, row)?;
+        // With a single start and at most two outgoing paths, row 1 needs two nodes.
+        match row {
+            0 => routes.truncate(1),
+            1 => routes.truncate(2),
+            _ => {}
+        }
+        let nodes: Vec<_> = routes.iter_mut().map(|route| {
+            route.preview.name.clone_from(&route.hole.name);
+            TrailNode { kind: TrailNodeKind::Hole(route.preview.clone()), next: Vec::new() }
+        }).collect();
+        trail.push(nodes);
+        holes.push(routes.swap_remove(0).hole);
+    }
+
+    let mut rng = Rng::new(seed ^ 0x5452_4149_4C);
+    for row in 0..HOLES - 1 {
+        let from = trail[row].len();
+        let to = trail[row + 1].len();
+        let roll = rng.next_u64();
+        // These fan-out and merge patterns cover both rows in left-to-right
+        // order. Equal-width rows keep their lanes and add one adjacent path.
+        let edges: &[&[usize]] = match (from, to) {
+            (1, 2) => &[&[0, 1]],
+            (2, 3) => match roll % 3 {
+                0 => &[&[0], &[1, 2]],
+                1 => &[&[0, 1], &[2]],
+                _ => &[&[0, 1], &[1, 2]],
+            },
+            (3, 2) => match roll % 3 {
+                0 => &[&[0], &[0], &[1]],
+                1 => &[&[0], &[1], &[1]],
+                _ => &[&[0], &[0, 1], &[1]],
+            },
+            (2, 2) | (3, 3) => {
+                for (index, node) in trail[row].iter_mut().enumerate() {
+                    node.next.push(index);
+                }
+                let pairs = (from - 1) as u64;
+                let left = (roll % pairs) as usize;
+                if (roll / pairs) % 2 == 0 {
+                    trail[row][left].next.push(left + 1);
+                } else {
+                    trail[row][left + 1].next.insert(0, left);
+                }
+                continue;
+            }
+            _ => unreachable!("trail generation limits row widths"),
+        };
+        for (node, next) in trail[row].iter_mut().zip(edges) {
+            node.next.extend_from_slice(next);
+        }
+    }
+    Ok((trail, holes))
+}
+
+fn generate_route_hole(seed: u64, index: usize, modifier: Modifier) -> Result<Hole, Vec<Diagnostic>> {
+    r#gen::generate_route(seed, hole_params(index), Some(modifier))?.validate("generated route")
+}
+
 fn route_options(hole_seed: u64, index: usize) -> Result<Vec<Route>, Vec<Diagnostic>> {
     // The original per-position hole seed comes from the run seed. Use a
     // separate stream so drawing routes cannot change the upgrade offers.
@@ -695,8 +876,7 @@ fn route_options(hole_seed: u64, index: usize) -> Result<Vec<Route>, Vec<Diagnos
     }
     let mut routes: Vec<Route> = Vec::with_capacity(choices.len());
     for (seed, modifier) in choices {
-        let hole = r#gen::generate_route(seed, hole_params(index), Some(modifier))?
-            .validate("generated route")?;
+        let hole = generate_route_hole(seed, index, modifier)?;
         // Keep the generated hole intact. Its name seeds tree placement and terrain.
         let duplicates = routes
             .iter()
@@ -1088,7 +1268,7 @@ mod tests {
         let (clubs, mut data) = content();
         data.upgrades.retain(|card| !matches!(card.reward, Reward::Item { effect } if effect != ItemEffect::StillAir));
         let route = linear_replay();
-        let mut run = Run::new(route.seed, &clubs, data.clone()).unwrap();
+        let mut run = Run::with_version(route.seed, &clubs, data.clone(), RunReplay::ITEM_VERSION).unwrap();
         let use_item = RunInput::UseItem { slot: 0 };
         assert!(run.apply(use_item.clone()).is_err());
         for input in route.inputs.into_iter().take(3) {
@@ -1122,8 +1302,9 @@ mod tests {
     fn routes_are_deterministic_and_independent_of_upgrade_choice() {
         let (clubs, data) = content();
         let saved = linear_replay();
-        let mut a = Run::new(saved.seed, &clubs, data.clone()).unwrap();
-        let mut b = Run::new(saved.seed, &clubs, data.clone()).unwrap();
+        let make = || Run::with_version(saved.seed, &clubs, data.clone(), RunReplay::SHAPING_VERSION).unwrap();
+        let mut a = make();
+        let mut b = make();
         for command in saved
             .inputs
             .iter()
@@ -1163,6 +1344,53 @@ mod tests {
         );
         assert_eq!(replayed.scores(), a.scores());
         assert_eq!(replayed.acorns(), a.acorns());
+    }
+
+    #[test]
+    fn seeded_trails_cover_every_row_without_crossing() {
+        let (clubs, data) = content();
+        let mut saw_three = false;
+        for seed in 1..=12 {
+            let run = Run::new(seed, &clubs, data.clone()).unwrap();
+            let trail = run.trail().unwrap();
+            assert_eq!(trail.len(), HOLES);
+            assert_eq!(trail[0].len(), 1);
+            assert_eq!(trail[0][0].hole().seed, run.world().seed);
+            assert_eq!(run.modifier(), Some(trail[0][0].hole().modifier));
+            assert!(trail[HOLES - 1].iter().all(|node| node.next.is_empty()));
+            for (row, pair) in trail.windows(2).enumerate() {
+                let [from, to] = pair else { unreachable!() };
+                assert!((2..=3).contains(&to.len()));
+                saw_three |= to.len() == 3;
+                let mut previous = 0;
+                let mut reached = vec![false; to.len()];
+                for node in from {
+                    assert!((1..=2).contains(&node.next.len()));
+                    assert!(node.next.windows(2).all(|edge| edge[0] + 1 == edge[1]));
+                    for &next in &node.next {
+                        assert!(next >= previous);
+                        reached[next] = true;
+                        previous = next;
+                    }
+                }
+                assert!(reached.into_iter().all(|node| node));
+                assert!(to.iter().all(|node| node.hole().par == hole_params(row + 1).par));
+            }
+        }
+        assert!(saw_three);
+
+        let mut a = Run::new(1, &clubs, data.clone()).unwrap();
+        let b = Run::new(1, &clubs, data.clone()).unwrap();
+        let mut legacy = Run::with_version(1, &clubs, data, RunReplay::SYNERGY_VERSION).unwrap();
+        assert_eq!(a.trail(), b.trail());
+        a.deal();
+        legacy.deal();
+        assert!(a.offers().map(|card| &card.id).eq(legacy.offers().map(|card| &card.id)));
+        assert!(a.apply(RunInput::ChooseNode { node: 0 }).is_err());
+        a.phase = RunPhase::Route;
+        assert!(a.apply(RunInput::ChooseNode { node: 2 }).is_err());
+        assert!(a.apply(RunInput::ChooseRoute { index: 0 }).is_err());
+        assert!(a.replay().inputs.is_empty());
     }
 
     #[test]
