@@ -196,7 +196,7 @@ fn stamp_book_opens_from_title_and_saves_earned_stamps() {
     assert_eq!(app.round_screen(), Some(RoundScreen::Title));
 
     app.set_run_seed(5);
-    script(&mut app, r#"[{"key":"g"},{"key":"enter"}]"#);
+    script(&mut app, r#"[{"key":"g"},{"key":"2"},{"key":"enter"}]"#);
     for (club, aim_deg, power) in [
         ("driver", -84.2894, 0.9496523),
         ("putter", -99.176216, 0.7613049),
