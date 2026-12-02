@@ -163,7 +163,7 @@ fn clubhouse_purchases_and_rests_replay_with_the_same_stock_and_scores() {
     };
     let path = path.to_str().unwrap();
     let original = drive(&[
-        "runsim", "--seed", "4", "--skill", "casual", "--picks", "relic", "--out", path,
+        "runsim", "--seed", "2", "--skill", "casual", "--picks", "relic", "--out", path,
     ]);
     use golf_sim::run::{Run, RunInput, RunPhase, RunReplay};
     let replay: RunReplay = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
