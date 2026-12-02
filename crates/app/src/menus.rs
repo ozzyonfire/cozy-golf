@@ -29,6 +29,7 @@ pub(crate) enum MenuPress {
 impl App {
     pub(crate) fn reset_round(&mut self, screen: RoundScreen) {
         self.daily_run = None;
+        self.run_fx = Default::default();
         self.play = Play::Round(self.content.round());
         self.run_screen = None;
         self.reset_hole();
@@ -256,6 +257,7 @@ impl App {
         match run {
             Ok(run) => {
                 self.daily_run = daily.map(|date| DailyRun { date, starting_stamps: self.stamp_book.clone() });
+                self.run_fx = Default::default();
                 self.play = Play::Run(Box::new(run));
                 self.round_screen = None;
                 self.run_screen = Some(RunScreen::Caddie);
@@ -277,6 +279,9 @@ impl App {
             RunPhase::Caddie => RunScreen::Caddie,
             RunPhase::Offer => RunScreen::Offer,
             RunPhase::AcornsSpent | RunPhase::Complete => {
+                if run.phase() == RunPhase::Complete && run.grove_twist().is_some() {
+                    self.run_fx.celebrate(run.world().seed);
+                }
                 let replay = run.replay();
                 if let Some(date) = self.daily_run.as_ref().map(|daily| daily.date) {
                     let result = DailyResult::from_run(run);
@@ -295,6 +300,9 @@ impl App {
     }
 
     pub(crate) fn run_tap(&mut self, screen: RunScreen, x: f32, y: f32) {
+        if self.run_fx.skip_walk() {
+            return;
+        }
         let layout = self.run_layout(screen);
         let press = if layout.action.is_some_and(|r| r.contains(x, y)) {
             MenuPress::Action
@@ -319,7 +327,9 @@ impl App {
             Key::Digit3 => MenuPress::Card(2),
             _ => return,
         };
-        self.run_press(screen, press);
+        if !self.run_fx.skip_walk() {
+            self.run_press(screen, press);
+        }
     }
 
     fn run_press(&mut self, screen: RunScreen, press: MenuPress) {
@@ -357,6 +367,8 @@ impl App {
                     (RunScreen::Clubhouse, MenuPress::Action) => RunInput::Leave,
                     _ => return,
                 };
+                let walk = matches!(input, RunInput::ChooseNode { .. });
+                let acorns_before = run.acorns();
                 if let Err(e) = run.apply(input) {
                     self.requests.push(Request::Log(format!("run choice rejected: {e}")));
                     return;
@@ -367,10 +379,14 @@ impl App {
                     RunPhase::Route => Some(RunScreen::Route),
                     RunPhase::Playing => {
                         self.reset_hole();
+                        if walk {
+                            self.run_fx.walk();
+                        }
                         Some(RunScreen::Intro)
                     }
                     _ => self.run_screen,
                 };
+                self.animate_acorns(acorns_before);
             }
             _ => return,
         }
@@ -381,11 +397,13 @@ impl App {
     pub fn close_menus(&mut self) {
         self.round_screen = None;
         self.run_screen = None;
+        self.run_fx.skip_walk();
         self.gesture = Gesture::Idle;
     }
 
     /// Open a run menu (driver staging).
     pub fn show_run(&mut self, screen: RunScreen) {
+        self.run_fx.skip_walk();
         self.run_screen = Some(screen);
         self.gesture = Gesture::Idle;
     }

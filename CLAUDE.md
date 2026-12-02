@@ -37,7 +37,8 @@ in `docs/ENGINE.md`; read it before changing architecture.
 3. **One renderer.** Everything on screen, HUD included, is drawn by
    `golf_view::Scene` into canvases. Never draw with macroquad, or driver
    screenshots stop matching what players see. Effects (`fx.rs`) are driven only
-   by sim events + ticks with a seeded RNG, so they're deterministic too.
+   by sim events, accepted trail choices and app ticks with a seeded RNG,
+   so they're deterministic too.
 4. **Content errors are diagnostics, not panics.** Extend `content.rs` checks
    with a location and a hint.
 5. **Palette discipline.** Colours come from `view/src/palette.rs` ramps. Flat
@@ -591,6 +592,22 @@ cargo drive run --hole content/holes/03_lily_pond.json \
   speed 25% faster. The green speed bonus stacks with Fast Greens.
 - Run replay v8 adds the six synergy relics to route cards, and v9
   combines them with the trail map. Versions 2–7 deal their original pools.
+
+### Trail animation
+
+- A half-second map transition hops the golfer to the chosen hole and opens
+  an iris onto the intro. A tap skips to the intro, and the route choice is
+  recorded as soon as the node is selected.
+- The visible acorn balance counts up or down after a change. Earned stamps
+  slide in alongside the hole-goal toast, and the Grove finish has drifting
+  petals and a bouncing banner. App ticks advance the effects, and the Grove
+  seed determines the petals. Replay v17 keeps its existing inputs.
+- Use `cargo drive play --screen map --seed 5 --script content/scripts/trail_walk.json
+  --contact out/walk.png --every 5 --size 195x422 --scale 1` to inspect the
+  hop. A `play` script can submit an exact shot as `{"swing": {"club":
+  "putter", "aim_deg": 0, "power": 0.2}}` and waits for the shot to settle
+  through app ticks. The other `trail_*.json` scripts and the golden scene
+  arguments stage the acorn, stamp and Grove effects.
 
 ### Stamp book
 

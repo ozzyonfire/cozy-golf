@@ -25,6 +25,7 @@ pub enum Cue {
     ButtonTap,
     PageTurn,
     RoundChime,
+    AcornsChanged { gain: bool },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -35,6 +36,7 @@ pub enum UiTransition {
     RoundAction,
     ScorecardPage,
     SummaryShown,
+    AcornsChanged { gain: bool },
 }
 
 /// UI transitions precede physics events when both occur together.
@@ -46,6 +48,7 @@ pub fn cues<'a>(events: &'a [Event], ui: &'a [UiTransition]) -> impl Iterator<It
         UiTransition::RoundAction => Cue::ButtonTap,
         UiTransition::ScorecardPage => Cue::PageTurn,
         UiTransition::SummaryShown => Cue::RoundChime,
+        UiTransition::AcornsChanged { gain } => Cue::AcornsChanged { gain: *gain },
     });
     let shot = events.iter().flat_map(|event| match *event {
         Event::Swing { speed, .. } => [

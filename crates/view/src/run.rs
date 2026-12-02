@@ -9,6 +9,7 @@ use golf_sim::r#gen::GroveTwist;
 use golf_sim::run::{GoalReward, GoalRule, HOLES, MAX_ACORNS, Modifier, RoutePreview, Run, RunPhase, START_ACORNS};
 
 use crate::art::Art;
+use crate::fx::{self, AcornFrame, RunFrame, WALK_MAP_TICKS};
 use crate::hud::{Rect, panel};
 use crate::palette::{CREAM_DARK, DIRT, GRASS, INK, SAND, SHADOW, YELLOW};
 use crate::{Canvas, font, round, yards};
@@ -89,6 +90,7 @@ pub(crate) struct Menu {
     grove_twist: Option<GroveTwist>,
     goal: Option<(GoalRule, GoalReward)>,
     goal_toast: bool,
+    fx: RunFrame,
     hole_name: String,
     par: u32,
     yards: i32,
@@ -126,11 +128,15 @@ impl From<&Upgrade> for Card {
 }
 
 impl Menu {
-    pub(crate) fn new(run: &Run, screen: Screen, touch: bool, daily_end: Option<DailyEnd>, goal_toast: bool) -> Self {
+    pub(crate) fn new(
+        run: &Run, screen: Screen, touch: bool, daily_end: Option<DailyEnd>, goal_toast: bool,
+        fx: RunFrame,
+    ) -> Self {
         let hole = &run.world().hole;
+        let walking_map = fx.walk.is_some_and(|age| age < WALK_MAP_TICKS);
         Self {
             screen,
-            index: run.index(),
+            index: run.index() - usize::from(walking_map),
             acorns: run.acorns(),
             delta: i64::from(run.world().strokes) - i64::from(run.world().hole.par),
             offers: run
@@ -153,7 +159,7 @@ impl Menu {
             } else {
                 Vec::new()
             },
-            trail: if screen == Screen::Route { trail::Menu::new(run) } else { None },
+            trail: if screen == Screen::Route || walking_map { trail::Menu::new(run, walking_map) } else { None },
             clubhouse: (screen == Screen::Clubhouse).then(|| clubhouse::Menu::new(run)),
             modifier: run.modifier(),
             route_bonus: run.route_bonus(),
@@ -161,6 +167,7 @@ impl Menu {
             grove_twist: run.grove_twist(),
             goal: run.goal().map(|goal| (goal.rule, goal.reward)),
             goal_toast: goal_toast && matches!(screen, Screen::Offer | Screen::End),
+            fx,
             hole_name: hole.name.to_uppercase(),
             par: hole.par,
             yards: yards(hole.tee.dist_xy(hole.cup)),
@@ -178,17 +185,19 @@ pub(crate) struct Status<'a> {
     caddie: Option<Cow<'a, str>>,
     goal: Option<(GoalRule, GoalReward, u32, bool)>,
     goal_toast: bool,
+    fx: RunFrame,
 }
 
 impl<'a> Status<'a> {
-    pub(crate) fn new(run: &'a Run, goal_toast: bool) -> Self {
+    pub(crate) fn new(run: &'a Run, goal_toast: bool, fx: RunFrame) -> Self {
         Self {
             index: run.index(),
-            acorns: run.acorns(),
+            acorns: fx.acorns.map_or(run.acorns(), |frame| frame.count),
             modifier: run.modifier(),
             caddie: run.caddie().map(|caddie| Cow::Borrowed(caddie.id.as_str())),
             goal: run.goal().map(|goal| (goal.rule, goal.reward, run.world().hole.par, run.goal_met())),
             goal_toast,
+            fx,
             relics: run
                 .relics()
                 .map(|(u, rule)| {
@@ -208,6 +217,7 @@ impl<'a> Status<'a> {
             modifier: self.modifier,
             goal: self.goal,
             goal_toast: self.goal_toast,
+            fx: self.fx,
             caddie: self.caddie.map(|id| Cow::Owned(id.into_owned())),
             relics: self
                 .relics
@@ -435,17 +445,21 @@ pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
         caddie::draw(c, &menu.caddies, menu.touch);
         return;
     }
+    let acorns = menu.fx.acorns.map_or(menu.acorns, |frame| frame.count);
     if let Some(trail) = &menu.trail {
-        trail::draw(c, trail, menu.index, menu.acorns, menu.touch);
+        trail::draw(c, trail, menu.index, acorns, menu.touch, menu.fx);
+        if let Some(age) = menu.fx.walk {
+            fx::trail_iris(c, age);
+        }
         return;
     }
     if let Some(clubhouse) = &menu.clubhouse {
-        clubhouse::draw(c, clubhouse, menu.acorns, menu.touch);
+        clubhouse::draw(c, clubhouse, menu.acorns, menu.touch, menu.fx.acorns);
         return;
     }
     if menu.screen == Screen::Meadow {
         if let Some(meadow) = &menu.meadow {
-            meadow::draw(c, meadow, menu.acorns, menu.touch);
+            meadow::draw(c, meadow, acorns, menu.touch, menu.fx.acorns);
         }
         return;
     }
@@ -509,18 +523,20 @@ pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
             let compact = lay.offers[0].h < 30;
             let header = if compact { 5 } else { 11 };
             copy(c, r, r.y + header, "PICK A REWARD", 2);
+            let balance_y = r.y + if compact { 18 } else { 29 };
             copy(
                 c,
                 r,
-                r.y + if compact { 18 } else { 29 },
+                balance_y,
                 &format!(
                     "HOLE {}   {}   /   {} ACORNS",
                     menu.index + 1,
                     round::par_label(menu.delta),
-                    menu.acorns
+                    acorns
                 ),
                 1,
             );
+            acorn_pop(c, r.x + r.w - 10, balance_y + 2, menu.fx.acorns);
             for (i, (&b, upgrade)) in lay.cards().iter().zip(&menu.offers).enumerate() {
                 let wide = b.h > 45;
                 panel(c, b.x, b.y, b.w, b.h);
@@ -609,18 +625,22 @@ pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
                 caddie::mini(c, id, r.x + 15, row(15));
             }
             let complete = menu.complete;
+            let bounce = menu.fx.grove.map_or(0, |(_, age)| fx::grove_bounce(age));
+            if let Some((seed, age)) = menu.fx.grove {
+                fx::grove_petals(c, seed, age, r);
+            }
             if complete && menu.grove_twist.is_some() {
                 let center = r.x + r.w / 2;
-                badge(c, "grove", center, row(15) - if short { 0 } else { 2 });
-                c.rect(r.x + 9, row(26), r.w - 18, 13, DIRT[3]);
-                c.rect(r.x + 10, row(26), r.w - 20, 12, YELLOW);
+                badge(c, "grove", center, row(15) + bounce - if short { 0 } else { 2 });
+                c.rect(r.x + 9, row(26) + bounce, r.w - 18, 13, DIRT[3]);
+                c.rect(r.x + 10, row(26) + bounce, r.w - 20, 12, YELLOW);
             } else {
                 badge(c, "acorn", r.x + r.w / 2, row(15));
             }
             copy(
                 c,
                 r,
-                row(27),
+                row(27) + bounce,
                 if complete {
                     "TRAIL COMPLETE"
                 } else {
@@ -646,9 +666,10 @@ pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
                 c,
                 r,
                 row(71),
-                &format!("ACORNS LEFT     {}", menu.acorns),
+                &format!("ACORNS LEFT     {acorns}"),
                 1,
             );
+            acorn_pop(c, r.x + r.w - 12, row(71), menu.fx.acorns);
             line(c, r, row(85));
             let relics = &menu.relics;
             copy(
@@ -681,6 +702,14 @@ pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
     }
     if menu.goal_toast {
         goal_toast(c, 5);
+    }
+    if let Some(stamp) = menu.fx.stamp
+        && matches!(menu.screen, Screen::Offer | Screen::End)
+    {
+        stamp_toast(c, if menu.goal_toast { 24 } else { 5 }, stamp);
+    }
+    if let Some(age) = menu.fx.walk {
+        fx::trail_iris(c, age);
     }
 }
 
@@ -844,8 +873,15 @@ pub(crate) fn status(c: &mut Canvas, status: &Status<'_>, relief: bool) {
         c.rect(x + 5, y + 15, width - 10, 1, SAND[2]);
         mark(c, x + 8, y + 19, met);
         font::draw(c, x + 20, y + 19, &text, if met { GRASS[1] } else { INK }, 1);
-        if status.goal_toast && !relief {
-            goal_toast(c, if c.h < 150 { 48 } else { y + 32 });
+    }
+    acorn_pop(c, x + 9, y + 8, status.fx.acorns);
+    if !relief {
+        let toast_y = if c.h < 150 { 48 } else { y + if status.goal.is_some() { 32 } else { 21 } };
+        if status.goal_toast && status.goal.is_some() {
+            goal_toast(c, toast_y);
+        }
+        if let Some(stamp) = status.fx.stamp {
+            stamp_toast(c, toast_y + if status.goal_toast { 19 } else { 0 }, stamp);
         }
     }
 }
@@ -885,4 +921,30 @@ fn goal_toast(c: &mut Canvas, y: i32) {
     panel(c, x, y, w, 17);
     mark(c, x + 7, y + 5, true);
     font::draw(c, x + 20, y + 5, &label, GRASS[1], 1);
+}
+
+
+fn stamp_toast(c: &mut Canvas, y: i32, (stamp, age): (Stamp, u16)) {
+    let label = stamp.title();
+    let heading = "STAMP EARNED";
+    let w = font::width(label, 1).max(font::width(heading, 1)) + 29;
+    let center = (c.w as i32 - w) / 2;
+    let x = center + fx::stamp_slide(age, c.w as i32 - center);
+    panel(c, x, y, w, 23);
+    icon(c, stamp.icon(), x + 10, y + 11);
+    font::draw(c, x + 20, y + 5, heading, GRASS[1], 1);
+    font::draw(c, x + 20, y + 12, label, INK, 1);
+}
+
+fn acorn_pop(c: &mut Canvas, x: i32, y: i32, acorn: Option<AcornFrame>) {
+    let Some(acorn) = acorn else { return };
+    let offset = fx::acorn_offset(acorn);
+    let x = x + i32::from(acorn.age / 8);
+    let y = y + offset;
+    icon(c, "acorn", x, y);
+    if acorn.gain && (5..28).contains(&acorn.age) {
+        c.set(x - 5, y + 1, YELLOW);
+        c.set(x + 5, y - 2, YELLOW);
+        c.set(x + 2, y - 5, YELLOW);
+    }
 }

@@ -73,7 +73,7 @@ pub(super) fn layout(w: i32, h: i32, count: usize) -> Layout {
     }
 }
 
-pub(super) fn draw(c: &mut Canvas, menu: &Menu, acorns: u32, touch: bool) {
+pub(super) fn draw(c: &mut Canvas, menu: &Menu, acorns: u32, touch: bool, acorn: Option<crate::fx::AcornFrame>) {
     let lay = layout(c.w as i32, c.h as i32, menu.event.choices.len());
     let r = lay.card;
     let wide = c.w >= 350;
@@ -133,6 +133,7 @@ pub(super) fn draw(c: &mut Canvas, menu: &Menu, acorns: u32, touch: bool) {
         &format!("{acorns}/{MAX_ACORNS} ACORNS"),
         1,
     );
+    super::acorn_pop(c, vignette.x + vignette.w - 10, balance_y, acorn);
 
     for (index, (&b, choice)) in lay.cards().iter().zip(&menu.event.choices).enumerate() {
         panel(c, b.x, b.y, b.w, b.h);

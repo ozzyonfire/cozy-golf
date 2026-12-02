@@ -81,8 +81,9 @@ balance. Phase 2 adds variety between runs and inside a run.
 11. **Trail rungs.** After a first finish, harder trail tiers unlock one by
     one (fewer starting acorns, pricier shop, harsher modifiers). The
     stamp book shows the highest rung finished.
-12. **Juice.** Map-to-hole transition, acorn gain/loss animations, stamp
-    earned toast, a short trail-complete celebration.
+12. **Juice (done).** A skippable map-to-hole transition, animated acorn
+    gains and losses with sound cues, a toast for newly earned stamps, and
+    drifting petals at the Grove finish. Replay v17 stays in place.
 
 Physical courses (holes laid out on one map, walked between) are parked:
 the trail map gives the sense of place without changing the renderer.

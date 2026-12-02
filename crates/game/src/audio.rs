@@ -71,6 +71,8 @@ impl Audio {
                 Cue::ButtonTap => (Clip::Button, 0.34),
                 Cue::PageTurn => (Clip::Page, 0.43),
                 Cue::RoundChime => (Clip::Round, 0.52),
+                Cue::AcornsChanged { gain: true } => (Clip::Lock, 0.40),
+                Cue::AcornsChanged { gain: false } => (Clip::Bounce, 0.34),
             };
             if let Some((_, sound)) = self.sounds.iter().find(|(sample, _)| *sample == clip) {
                 play_sound(
