@@ -398,7 +398,7 @@ three holes give the player different choices around hazards.
   lie. Declaring unplayable leaves both relics available.
 - Round replay v1, run replay v2 and unversioned hole replays keep immediate
   stroke and distance, even if the recording ends on a water shot. New
-  round v2, run v3 through v6, and hole v2 replays store the relief inputs. Relief has
+  round v2, run v3 and later, and hole v2 replays store the relief inputs. Relief has
   no timer. For a bare legacy shot script, a swing after an unresolved
   water shot uses replay before taking the swing.
 - A `cargo drive run --shots` JSON array can mix shots with
@@ -462,6 +462,21 @@ cargo drive run --hole content/holes/03_lily_pond.json \
   Batch mode summarizes that score across all seeds with mean and linearly
   interpolated p10, p50, and p90. Upgrade pick rates divide picks by offers
   and are null for cards never offered.
+
+### Synergy relics
+
+- Robin Badge adds one acorn for finishing under par. It stacks with the
+  route bonus up to the usual 13-acorn cap.
+- River Pebble halves wind and increases full-shot rolling friction by 35%.
+  Its wind reduction stacks with Wind Ribbon, and Still Air clears both.
+- Pine Runner cuts PUNCH rolling friction by 45%. Moss Cushion makes FLOP
+  shots stop when they land on playable ground.
+- Raincap makes backspin 35% stronger on Soggy routes and on authored holes
+  with above-normal fairway friction. Strong backspin caps at 1.15.
+- Maple Seed gives lofted clubs 15% more nominal carry and makes the green
+  speed 25% faster. The green speed bonus stacks with Fast Greens.
+- Run replay v8 adds the six synergy relics. Versions 2–6 deal their
+  original pools, and v7 is reserved for the trail map.
 
 ### Consumable pouch
 

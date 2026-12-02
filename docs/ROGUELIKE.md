@@ -32,9 +32,9 @@ request that keeps `scripts/verify.sh` green and the whole run replayable
    three nodes per row, edges to neighbours in the next row. Hole nodes
    carry today's route data (seed, par, modifier). The map screen replaces
    route cards; the player picks the next node along an edge. Replay v7.
-2. **New relics with synergies.** Six or so relics that interact with lies,
-   spin, shot types and modifiers (e.g. birdies pay an extra acorn, a heavy
-   ball that ignores half the wind but rolls less). A trade-off or two.
+2. **New relics with synergies (done).** Six relics reward under-par holes,
+   trade wind resistance for shorter rollout, extend punches, stop flops,
+   strengthen backspin on Soggy routes, or trade faster greens for extra carry.
 3. **Clubhouse node.** A map node with a small shop: buy items, relics or a
    club tune-up with acorns, or rest (+2 acorns). Needs the map.
 4. **Signature final hole.** The last row is a single "Grove" hole with a

@@ -413,6 +413,10 @@ impl Hole {
         self.green_speed
     }
 
+    pub(crate) fn speed_up_green(&mut self, scale: f32) {
+        self.green_speed *= scale;
+    }
+
     pub(crate) fn friction_scale(&self, surface: Surface) -> f32 {
         match surface {
             Surface::Green | Surface::Fringe => DEFAULT_GREEN_SPEED / self.green_speed,
@@ -603,6 +607,12 @@ pub enum Relic {
     SoftBounce,
     GreenGrip,
     ShotShaping,
+    BirdieBonus,
+    HeavyBall,
+    PunchRoll,
+    FlopStop,
+    WetBackspin,
+    CarryFastGreens,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
