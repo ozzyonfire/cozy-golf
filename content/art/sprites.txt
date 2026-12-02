@@ -382,3 +382,15 @@ sprite lucky_tee 3 3 outline
 ...o...
 ...o...
 ..OOO..
+
+# Clubhouse on the Acorn Trail map.
+sprite clubhouse 5 4 outline
+....rr.TT..
+...rrrrTT..
+..rrrrrrr..
+.rrrrrrrrr.
+RRRRRRRRRRR
+.boccTToob.
+.boccTToob.
+.boooTToob.
+.bbbbbbbbb.

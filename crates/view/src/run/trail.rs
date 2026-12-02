@@ -12,15 +12,15 @@ pub(super) struct Menu {
     rows: Vec<Vec<TrailNode>>,
     path: Vec<usize>,
     choices: Vec<usize>,
+    has_clubhouse: bool,
 }
 
 impl Menu {
     pub(super) fn new(run: &Run) -> Option<Self> {
         Some(Self {
             rows: run.trail()?.to_vec(),
-            path: std::iter::once(0)
-                .chain(run.route_picks().iter().map(|pick| pick.index))
-                .collect(),
+            path: run.trail_path().to_vec(),
+            has_clubhouse: run.trail()?.len() > HOLES,
             choices: run.reachable_nodes().to_vec(),
         })
     }
@@ -32,10 +32,11 @@ pub(super) struct Layout {
     bottom: i32,
     node_w: i32,
     node_h: i32,
+    rows: usize,
 }
 
 impl Layout {
-    pub(super) fn new(w: usize, h: usize) -> Self {
+    pub(super) fn new(w: usize, h: usize, rows: usize) -> Self {
         let (w, h) = (w as i32, h as i32);
         let width = (w - 8).min(if w > h { 330 } else { 220 });
         let board = Rect {
@@ -46,6 +47,7 @@ impl Layout {
         };
         Self {
             board,
+            rows,
             top: board.y + if h < 220 { 30 } else { 38 },
             bottom: board.y + board.h - 31,
             node_w: ((width - 8) / 3 - 2).min(73),
@@ -67,7 +69,7 @@ impl Layout {
         } else {
             r.x + r.w / 2 - lane + 2 * lane * node as i32 / (count as i32 - 1)
         };
-        let y = self.bottom - (self.bottom - self.top) * row as i32 / (HOLES as i32 - 1);
+        let y = self.bottom - (self.bottom - self.top) * row as i32 / (self.rows as i32 - 1);
         Rect {
             x: x - self.node_w / 2,
             y: y - self.node_h / 2,
@@ -87,8 +89,8 @@ impl Layout {
     }
 }
 
-pub(super) fn draw(c: &mut Canvas, menu: &Menu, acorns: u32, touch: bool) {
-    let layout = Layout::new(c.w, c.h);
+pub(super) fn draw(c: &mut Canvas, menu: &Menu, index: usize, acorns: u32, touch: bool) {
+    let layout = Layout::new(c.w, c.h, menu.rows.len());
     let b = layout.board;
     let row = menu.path.len() - 1;
     let choices = &menu.choices;
@@ -103,7 +105,7 @@ pub(super) fn draw(c: &mut Canvas, menu: &Menu, acorns: u32, touch: bool) {
         c,
         b.x + b.w / 2 - 34,
         b.y + 20,
-        &format!("HOLE {}/{HOLES}", row + 1),
+        &format!("HOLE {}/{HOLES}", index + 1),
         CREAM,
         1,
     );
@@ -163,26 +165,38 @@ pub(super) fn draw(c: &mut Canvas, menu: &Menu, acorns: u32, touch: bool) {
             c.rect(r.x, r.y, r.w, r.h, border);
             c.rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, fill);
             let ink = if fill == FOREST[1] { CREAM_DARK } else { INK };
-            let route = node.hole();
-            let y = r.y + (r.h - 11) / 2;
-            let units = if r.w < 45 { "Y" } else { "YD" };
-            let stats = format!(
-                "P{} {}{units} +{}",
-                route.par, route.yards, route.bonus_acorns
-            );
-            round::centered(c, r, y, &stats, ink, 1);
-            let name = route.modifier.name();
-            let label = if font::width(name, 1) <= r.w - 2 {
-                name
+            if let Some(route) = node.hole() {
+                let y = r.y + (r.h - 11) / 2;
+                let units = if r.w < 45 { "Y" } else { "YD" };
+                let stats = format!(
+                    "P{} {}{units} +{}",
+                    route.par, route.yards, route.bonus_acorns
+                );
+                round::centered(c, r, y, &stats, ink, 1);
+                let name = route.modifier.name();
+                let label = if font::width(name, 1) <= r.w - 2 {
+                    name
+                } else {
+                    match route.modifier {
+                        Modifier::NarrowFairway => "Narrow",
+                        Modifier::FastGreens => "Fast Green",
+                        Modifier::GoldenHour => "Golden Hr",
+                        _ => name,
+                    }
+                };
+                round::centered(c, r, y + 6, label, ink, 1);
             } else {
-                match route.modifier {
-                    Modifier::NarrowFairway => "Narrow",
-                    Modifier::FastGreens => "Fast Green",
-                    Modifier::GoldenHour => "Golden Hr",
-                    _ => name,
+                let center = r.x + r.w / 2;
+                if r.h >= 20 {
+                    icon(c, "clubhouse", center, r.y + 7);
+                    round::centered(c, r, r.y + r.h - 7, "CLUBHOUSE", ink, 1);
+                } else if r.w >= 60 {
+                    icon(c, "clubhouse", center - 20, r.y + r.h / 2);
+                    font::draw(c, center - 11, r.y + (r.h - 5) / 2, "CLUBHOUSE", ink, 1);
+                } else {
+                    icon(c, "clubhouse", center, r.y + r.h / 2);
                 }
-            };
-            round::centered(c, r, y + 6, label, ink, 1);
+            }
             if let Some(choice) = choice {
                 c.rect(r.x - 1, r.y - 3, 7, 8, GRASS[1]);
                 font::draw(c, r.x + 1, r.y - 2, &(choice + 1).to_string(), CREAM, 1);
@@ -198,7 +212,11 @@ pub(super) fn draw(c: &mut Canvas, menu: &Menu, acorns: u32, touch: bool) {
         CREAM_DARK,
         1,
     );
-    let hint = if touch {
+    let hint = if menu.has_clubhouse && touch {
+        "TAP A GREEN NODE"
+    } else if menu.has_clubhouse {
+        "PICK A NUMBERED NODE"
+    } else if touch {
         "TAP A GREEN HOLE"
     } else {
         "PICK A NUMBERED HOLE"

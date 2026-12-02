@@ -16,6 +16,8 @@ pub const HOLES: usize = 9;
 pub const START_ACORNS: u32 = 10;
 pub const MAX_ACORNS: u32 = 13;
 pub const POUCH_CAPACITY: usize = 2;
+pub const CLUBHOUSE_PRICES: [u32; 3] = [4, 3, 2];
+pub const CLUBHOUSE_REST: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -27,6 +29,9 @@ pub enum RunInput {
     UseItem { slot: usize },
     ChooseRoute { index: usize },
     ChooseNode { node: usize },
+    Buy { slot: usize },
+    Rest,
+    Leave,
     Advance,
 }
 
@@ -51,7 +56,9 @@ impl RunReplay {
     pub const SYNERGY_VERSION: u32 = 8;
     /// The trail map and the synergy relics together.
     pub const TRAIL_SYNERGY_VERSION: u32 = 9;
-    pub const VERSION: u32 = Self::TRAIL_SYNERGY_VERSION;
+    /// Adds clubhouse stops and their shopping inputs.
+    pub const CLUBHOUSE_VERSION: u32 = 11;
+    pub const VERSION: u32 = Self::CLUBHOUSE_VERSION;
 
     /// Whether recordings of this version play on the trail map.
     pub fn has_trail(version: u32) -> bool {
@@ -69,6 +76,7 @@ impl RunReplay {
                 | Self::TRAIL_VERSION
                 | Self::SYNERGY_VERSION
                 | Self::TRAIL_SYNERGY_VERSION
+                | Self::CLUBHOUSE_VERSION
         )
     }
 }
@@ -146,6 +154,7 @@ struct Route {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TrailNodeKind {
     Hole(RoutePreview),
+    Clubhouse,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -156,9 +165,10 @@ pub struct TrailNode {
 }
 
 impl TrailNode {
-    pub fn hole(&self) -> &RoutePreview {
+    pub fn hole(&self) -> Option<&RoutePreview> {
         match &self.kind {
-            TrailNodeKind::Hole(route) => route,
+            TrailNodeKind::Hole(route) => Some(route),
+            TrailNodeKind::Clubhouse => None,
         }
     }
 }
@@ -169,6 +179,7 @@ pub enum RunPhase {
     Playing,
     Offer,
     Route,
+    Clubhouse,
     Ready,
     Complete,
     AcornsSpent,
@@ -179,6 +190,18 @@ pub struct ItemChange {
     pub hole: usize,
     pub id: String,
     pub slot: usize,
+}
+
+pub struct ShopCard<'a> {
+    pub upgrade: &'a Upgrade,
+    pub price: u32,
+    pub unavailable: Option<&'static str>,
+}
+
+#[derive(Default)]
+struct Clubhouse {
+    stock: [Option<usize>; 3],
+    rested: bool,
 }
 
 pub struct Run {
@@ -199,6 +222,8 @@ pub struct Run {
     offers: Vec<usize>,
     routes: Vec<Route>,
     trail: Option<Trail>,
+    trail_path: Vec<usize>,
+    clubhouse: Clubhouse,
     route_picks: Vec<RoutePick>,
     acorns: u32,
     phase: RunPhase,
@@ -219,6 +244,10 @@ pub struct RunPosition {
     items_gained: Vec<ItemChange>,
     items_used: Vec<ItemChange>,
     route_picks: Vec<RoutePick>,
+    #[serde(default)]
+    clubhouse_stock: [Option<String>; 3],
+    #[serde(default)]
+    clubhouse_rested: bool,
     acorns: u32,
     phase: RunPhase,
 }
@@ -239,6 +268,10 @@ impl Run {
             items_gained: self.items_gained.clone(),
             items_used: self.items_used.clone(),
             route_picks: self.route_picks.clone(),
+            clubhouse_stock: self.clubhouse.stock.map(|slot| {
+                slot.map(|card| self.content.upgrades[card].id.clone())
+            }),
+            clubhouse_rested: self.clubhouse.rested,
             acorns: self.acorns,
             phase: self.phase,
         }
@@ -257,10 +290,9 @@ impl Run {
             .map_err(diagnostics)?;
         let index = position.round.index;
         if index >= HOLES
-            || (matches!(position.phase, RunPhase::Offer | RunPhase::Route | RunPhase::Ready)
+            || (matches!(position.phase, RunPhase::Offer | RunPhase::Route | RunPhase::Clubhouse | RunPhase::Ready)
                 && index + 1 >= HOLES)
             || position.acorns > MAX_ACORNS || position.pouch.len() > POUCH_CAPACITY
-            || position.acquired.len() > index + 1
             || position.applied_upgrades > position.acquired.len()
         {
             return Err("invalid Acorn Trail position".into());
@@ -286,15 +318,58 @@ impl Run {
             if position.route_picks.len() != index {
                 return Err("invalid trail path length in state".into());
             }
-            let mut node = 0;
-            for (row, pick) in position.route_picks.iter().enumerate() {
-                if pick.hole != row + 2 || !trail[row][node].next.contains(&pick.index)
-                    || *trail[row + 1][pick.index].hole() != pick.route
-                {
-                    return Err("invalid trail path in state".into());
+            // The hole history omits clubhouse rows. Every earlier stop on
+            // the way to a played hole was visited, as was any active stop.
+            let mut picks = position.route_picks.iter().enumerate();
+            let pending_stop = position.phase == RunPhase::Clubhouse
+                || (position.phase == RunPhase::Route && position.inputs.last() == Some(&RunInput::Leave));
+            let mut visits = 0;
+            for row in 1..trail.len() {
+                let from = *run.trail_path.last().unwrap();
+                let is_stop = trail[row][0].kind == TrailNodeKind::Clubhouse;
+                let node = if is_stop {
+                    if picks.len() == 0 && !pending_stop {
+                        break;
+                    }
+                    visits += 1;
+                    0
+                } else if let Some((hole, pick)) = picks.next() {
+                    if pick.hole != hole + 2
+                        || trail[row].get(pick.index).and_then(TrailNode::hole) != Some(&pick.route)
+                    {
+                        return Err("invalid trail path in state".into());
+                    }
+                    pick.index
+                } else {
+                    break;
+                };
+                if !trail[row - 1][from].next.contains(&node) {
+                    return Err("invalid trail edge in state".into());
                 }
-                node = pick.index;
+                run.trail_path.push(node);
             }
+            let current = &trail[run.trail_path.len() - 1][*run.trail_path.last().unwrap()];
+            if picks.len() != 0 || pending_stop != (current.kind == TrailNodeKind::Clubhouse)
+                || run.acquired.len() > index + 1 + visits * 2
+            {
+                return Err("invalid clubhouse or trail history in state".into());
+            }
+        } else if position.phase == RunPhase::Clubhouse || run.acquired.len() > index + 1 {
+            return Err("invalid Acorn Trail position".into());
+        }
+        if position.phase == RunPhase::Clubhouse {
+            for (slot, id) in position.clubhouse_stock.into_iter().enumerate() {
+                if let Some(id) = id {
+                    let card = run.content.upgrades.iter().position(|card| {
+                        card.id == id && Self::shop_slot(&card.reward) == slot
+                    }).ok_or_else(|| format!("invalid clubhouse upgrade '{id}'"))?;
+                    if run.acquired.contains(&card) {
+                        return Err("clubhouse upgrade already acquired".into());
+                    }
+                    run.clubhouse.stock[slot] = Some(card);
+                }
+            }
+            run.clubhouse.rested = position.clubhouse_rested;
         }
         for pick in &position.route_picks {
             let played = pick.hole.checked_sub(1).filter(|&played| played <= index)
@@ -310,7 +385,7 @@ impl Run {
         let mut world = World::new(hole, clubs, rest.seed).with_upgrades(tuning, relics);
         world.restore_rest(rest)?;
         if run.trail.is_some()
-            && matches!(position.phase, RunPhase::Offer | RunPhase::Route)
+            && matches!(position.phase, RunPhase::Offer | RunPhase::Route | RunPhase::Clubhouse)
             && world.phase != Phase::Holed
         {
             return Err("finish the current hole before choosing a trail node".into());
@@ -354,7 +429,10 @@ impl Run {
             hole_seeds.push(rng.next_u64());
         }
         let (trail, holes) = if RunReplay::has_trail(version) {
-            let (trail, holes) = generate_trail(seed, &hole_seeds)?;
+            let (mut trail, holes) = generate_trail(seed, &hole_seeds)?;
+            if version >= RunReplay::CLUBHOUSE_VERSION {
+                insert_clubhouses(seed, &mut trail);
+            }
             (Some(trail), holes)
         } else {
             let holes = hole_seeds.iter().enumerate()
@@ -397,6 +475,8 @@ impl Run {
             offers: Vec::new(),
             routes: Vec::new(),
             trail,
+            trail_path: vec![0],
+            clubhouse: Clubhouse::default(),
             route_picks: Vec::new(),
             acorns: START_ACORNS,
             phase: RunPhase::Playing,
@@ -429,10 +509,13 @@ impl Run {
     }
 
     pub fn routes(&self) -> impl ExactSizeIterator<Item = &RoutePreview> {
+        let next = self.trail.as_ref()
+            .and_then(|trail| trail.get(self.trail_row() + 1))
+            .filter(|row| row[0].hole().is_some());
         let reachable = self.reachable_nodes();
-        let count = if self.trail.is_some() { reachable.len() } else { self.routes.len() };
-        (0..count).map(move |index| match &self.trail {
-            Some(trail) => trail[self.index() + 1][reachable[index]].hole(),
+        let count = if next.is_some() { reachable.len() } else { self.routes.len() };
+        (0..count).map(move |index| match next {
+            Some(row) => row[reachable[index]].hole().unwrap(),
             None => &self.routes[index].preview,
         })
     }
@@ -441,14 +524,26 @@ impl Run {
         self.trail.as_deref()
     }
 
+    pub fn trail_path(&self) -> &[usize] {
+        &self.trail_path
+    }
+
+    pub fn trail_row(&self) -> usize {
+        self.trail_path.len() - 1
+    }
+
     pub fn current_node(&self) -> usize {
-        self.route_picks.last().map_or(0, |pick| pick.index)
+        if self.trail.is_some() {
+            self.trail_path[self.trail_row()]
+        } else {
+            self.route_picks.last().map_or(0, |pick| pick.index)
+        }
     }
 
     pub fn reachable_nodes(&self) -> &[usize] {
         match &self.trail {
             Some(trail) if self.phase == RunPhase::Route => {
-                &trail[self.index()][self.current_node()].next
+                &trail[self.trail_row()][self.current_node()].next
             }
             _ => &[],
         }
@@ -468,10 +563,9 @@ impl Run {
     }
 
     pub fn modifier(&self) -> Option<Modifier> {
-        match &self.trail {
-            Some(trail) => Some(trail[self.index()][self.current_node()].hole().modifier),
-            None => self.route_picks.last().map(|pick| pick.route.modifier),
-        }
+        self.route_picks.last().map(|pick| pick.route.modifier).or_else(|| {
+            self.trail.as_ref().and_then(|trail| trail[0][0].hole()).map(|hole| hole.modifier)
+        })
     }
 
     /// Show the running cost on the current hole before the score is posted.
@@ -486,6 +580,27 @@ impl Run {
 
     pub fn offers(&self) -> impl ExactSizeIterator<Item = &Upgrade> {
         self.offers.iter().map(|&i| &self.content.upgrades[i])
+    }
+
+    pub fn shop_card(&self, slot: usize) -> Option<ShopCard<'_>> {
+        let card = self.clubhouse.stock.get(slot).copied().flatten()?;
+        let upgrade = &self.content.upgrades[card];
+        let price = CLUBHOUSE_PRICES[slot];
+        let unavailable = if self.acorns <= price {
+            Some("KEEP 1 ACORN")
+        } else if matches!(upgrade.reward, Reward::Item { .. }) {
+            (self.pouch.len() >= POUCH_CAPACITY).then_some("POUCH FULL")
+        } else if self.upgrade_pool().count() <= HOLES - self.index() {
+            // Reserve enough stock for the remaining free reward deals.
+            Some("UNAVAILABLE")
+        } else {
+            None
+        };
+        Some(ShopCard { upgrade, price, unavailable })
+    }
+
+    pub fn clubhouse_rested(&self) -> bool {
+        self.clubhouse.rested
     }
 
     pub fn pouch(&self) -> impl ExactSizeIterator<Item = &Upgrade> {
@@ -569,17 +684,7 @@ impl Run {
                     RunPhase::Ready
                 };
                 let card = self.offers[*index];
-                let upgrade = &self.content.upgrades[card];
-                if matches!(upgrade.reward, Reward::Item { .. }) {
-                    self.items_gained.push(ItemChange {
-                        hole: self.round.index() + 1,
-                        id: upgrade.id.clone(),
-                        slot: self.pouch.len(),
-                    });
-                    self.pouch.push(card);
-                } else {
-                    self.acquired.push(card);
-                }
+                self.grant(card);
                 self.offers.clear();
                 self.input.push(RunInput::Choose { index: *index });
                 return Vec::new();
@@ -610,7 +715,14 @@ impl Run {
                     return rejected("choose a connected node in the next row");
                 }
                 let next = self.index() + 1;
-                let route = self.trail.as_ref().unwrap()[next][*node].hole().clone();
+                let chosen = &self.trail.as_ref().unwrap()[self.trail_row() + 1][*node];
+                let Some(route) = chosen.hole().cloned() else {
+                    self.trail_path.push(*node);
+                    self.open_clubhouse();
+                    self.phase = RunPhase::Clubhouse;
+                    self.input.push(RunInput::ChooseNode { node: *node });
+                    return Vec::new();
+                };
                 let hole = match generate_route_hole(route.seed, next, route.modifier) {
                     Ok(hole) => hole,
                     Err(errors) => {
@@ -621,7 +733,37 @@ impl Run {
                 self.hole_seeds[next] = route.seed;
                 self.round.replace_next_hole(hole);
                 self.route_picks.push(RoutePick { hole: next + 1, index: *node, route });
+                self.trail_path.push(*node);
                 return self.advance(RunInput::ChooseNode { node: *node });
+            }
+            Some(RunInput::Buy { slot }) if self.phase == RunPhase::Clubhouse => {
+                let Some(card) = self.shop_card(*slot) else { return rejected("no card for sale in that slot") };
+                if let Some(reason) = card.unavailable {
+                    return rejected(reason);
+                }
+                self.acorns -= card.price;
+                let card = self.clubhouse.stock[*slot].take().unwrap();
+                self.grant(card);
+                self.input.push(RunInput::Buy { slot: *slot });
+                return Vec::new();
+            }
+            Some(RunInput::Rest) if self.phase == RunPhase::Clubhouse => {
+                if self.clubhouse.rested || self.acorns == MAX_ACORNS {
+                    return rejected("rest only once, with room for acorns");
+                }
+                self.acorns = (self.acorns + CLUBHOUSE_REST).min(MAX_ACORNS);
+                self.clubhouse.rested = true;
+                self.input.push(RunInput::Rest);
+                return Vec::new();
+            }
+            Some(RunInput::Leave) if self.phase == RunPhase::Clubhouse => {
+                self.clubhouse = Clubhouse::default();
+                self.phase = RunPhase::Route;
+                self.input.push(RunInput::Leave);
+                return Vec::new();
+            }
+            Some(RunInput::Buy { .. } | RunInput::Rest | RunInput::Leave) => {
+                return rejected("visit a clubhouse first");
             }
             Some(RunInput::Advance) => {
                 if self.phase != RunPhase::Ready {
@@ -688,6 +830,48 @@ impl Run {
             self.phase = RunPhase::AcornsSpent;
         }
         events
+    }
+
+    fn grant(&mut self, card: usize) {
+        let upgrade = &self.content.upgrades[card];
+        if matches!(upgrade.reward, Reward::Item { .. }) {
+            self.items_gained.push(ItemChange {
+                hole: self.index() + 1,
+                id: upgrade.id.clone(),
+                slot: self.pouch.len(),
+            });
+            self.pouch.push(card);
+        } else {
+            self.acquired.push(card);
+        }
+    }
+
+    fn shop_slot(reward: &Reward) -> usize {
+        match reward {
+            Reward::Relic { .. } => 0,
+            Reward::Club { .. } => 1,
+            Reward::Item { .. } => 2,
+        }
+    }
+
+    fn open_clubhouse(&mut self) {
+        let mut rng = Rng::new(self.seed ^ 0x5348_4F50 ^ self.index() as u64);
+        let mut pools = [Vec::new(), Vec::new(), Vec::new()];
+        for card in self.upgrade_pool() {
+            pools[Self::shop_slot(&self.content.upgrades[card].reward)].push(card);
+        }
+        for (card, upgrade) in self.content.upgrades.iter().enumerate() {
+            if matches!(upgrade.reward, Reward::Item { .. }) {
+                pools[2].push(card);
+            }
+        }
+        self.clubhouse = Clubhouse {
+            stock: pools.map(|pool| {
+                let roll = rng.next_u64();
+                (!pool.is_empty()).then(|| pool[(roll % pool.len() as u64) as usize])
+            }),
+            rested: false,
+        };
     }
 
     fn advance(&mut self, input: RunInput) -> Vec<Event> {
@@ -852,6 +1036,22 @@ fn generate_trail(seed: u64, hole_seeds: &[u64]) -> Result<(Trail, Vec<Hole>), V
         }
     }
     Ok((trail, holes))
+}
+
+/// Add separate stops between middle holes, keeping all nine playable rows.
+fn insert_clubhouses(seed: u64, trail: &mut Trail) {
+    let mut rng = Rng::new(seed ^ 0x434C_5542_484F_5553);
+    let early = 2 + (rng.next_u64() % 3) as usize;
+    let late = 5 + (rng.next_u64() % 3) as usize;
+    let count = 1 + (rng.next_u64() % 2) as usize;
+    // Insert from back to front so each gap refers to the original hole rows.
+    for before in [late, early].into_iter().skip(2 - count) {
+        let next = (0..trail[before].len()).collect();
+        for node in &mut trail[before - 1] {
+            node.next = vec![0];
+        }
+        trail.insert(before, vec![TrailNode { kind: TrailNodeKind::Clubhouse, next }]);
+    }
 }
 
 fn generate_route_hole(seed: u64, index: usize, modifier: Modifier) -> Result<Hole, Vec<Diagnostic>> {
@@ -1351,12 +1551,12 @@ mod tests {
         let (clubs, data) = content();
         let mut saw_three = false;
         for seed in 1..=12 {
-            let run = Run::new(seed, &clubs, data.clone()).unwrap();
+            let run = Run::with_version(seed, &clubs, data.clone(), RunReplay::TRAIL_SYNERGY_VERSION).unwrap();
             let trail = run.trail().unwrap();
             assert_eq!(trail.len(), HOLES);
             assert_eq!(trail[0].len(), 1);
-            assert_eq!(trail[0][0].hole().seed, run.world().seed);
-            assert_eq!(run.modifier(), Some(trail[0][0].hole().modifier));
+            assert_eq!(trail[0][0].hole().unwrap().seed, run.world().seed);
+            assert_eq!(run.modifier(), Some(trail[0][0].hole().unwrap().modifier));
             assert!(trail[HOLES - 1].iter().all(|node| node.next.is_empty()));
             for (row, pair) in trail.windows(2).enumerate() {
                 let [from, to] = pair else { unreachable!() };
@@ -1374,7 +1574,7 @@ mod tests {
                     }
                 }
                 assert!(reached.into_iter().all(|node| node));
-                assert!(to.iter().all(|node| node.hole().par == hole_params(row + 1).par));
+                assert!(to.iter().all(|node| node.hole().unwrap().par == hole_params(row + 1).par));
             }
         }
         assert!(saw_three);
@@ -1391,6 +1591,71 @@ mod tests {
         assert!(a.apply(RunInput::ChooseNode { node: 2 }).is_err());
         assert!(a.apply(RunInput::ChooseRoute { index: 0 }).is_err());
         assert!(a.replay().inputs.is_empty());
+    }
+
+    #[test]
+    fn clubhouses_occupy_seeded_middle_rows_between_nine_original_holes() {
+        let (clubs, data) = content();
+        let mut counts = [false; 3];
+        for seed in 1..=16 {
+            let old = Run::with_version(seed, &clubs, data.clone(), RunReplay::TRAIL_SYNERGY_VERSION).unwrap();
+            let run = Run::new(seed, &clubs, data.clone()).unwrap();
+            let trail = run.trail().unwrap();
+            let count = trail.len() - HOLES;
+            assert!((1..=2).contains(&count));
+            counts[count] = true;
+            assert!(trail.iter().filter(|row| row[0].hole().is_some())
+                .flatten().map(TrailNode::hole)
+                .eq(old.trail().unwrap().iter().flatten().map(TrailNode::hole)));
+            for (row, nodes) in trail.iter().enumerate() {
+                if nodes[0].kind == TrailNodeKind::Clubhouse {
+                    assert!((2..trail.len() - 1).contains(&row));
+                    assert_eq!(nodes.len(), 1);
+                    assert!(trail[row - 1].iter().all(|node| node.next == [0]));
+                    assert!(nodes[0].next.iter().copied().eq(0..trail[row + 1].len()));
+                }
+            }
+            assert_eq!(Run::new(seed, &clubs, data.clone()).unwrap().trail(), Some(trail));
+        }
+        assert!(counts[1] && counts[2]);
+    }
+
+    #[test]
+    fn clubhouse_enforces_health_stock_capacity_and_rest_limits() {
+        let (clubs, data) = content();
+        let mut run = Run::new(1, &clubs, data).unwrap();
+        assert!(run.apply(RunInput::Buy { slot: 0 }).is_err());
+        assert!(run.apply(RunInput::Rest).is_err());
+        assert!(run.apply(RunInput::Leave).is_err());
+        run.open_clubhouse();
+        run.phase = RunPhase::Clubhouse;
+        assert!(run.apply(RunInput::Buy { slot: 3 }).is_err());
+        assert!(matches!(run.shop_card(0).unwrap().upgrade.reward, Reward::Relic { .. }));
+        assert!(matches!(run.shop_card(1).unwrap().upgrade.reward, Reward::Club { .. }));
+        let item = run.clubhouse.stock[2].unwrap();
+        run.pouch = vec![item; POUCH_CAPACITY];
+        assert!(run.apply(RunInput::Buy { slot: 2 }).is_err());
+        run.acorns = 4;
+        assert!(run.apply(RunInput::Buy { slot: 0 }).is_err());
+        assert!(run.replay().inputs.is_empty());
+        run.apply(RunInput::Buy { slot: 1 }).unwrap();
+        assert_eq!(run.acorns(), 1);
+        assert_eq!(run.acquired().count(), 1);
+        assert!(run.shop_card(1).is_none());
+        assert!(run.apply(RunInput::Buy { slot: 1 }).is_err());
+        run.acorns = MAX_ACORNS - 1;
+        run.apply(RunInput::Rest).unwrap();
+        assert_eq!(run.acorns(), MAX_ACORNS);
+        assert!(run.apply(RunInput::Rest).is_err());
+        run.pouch.pop();
+        run.apply(RunInput::Buy { slot: 2 }).unwrap();
+        assert_eq!(run.acorns(), MAX_ACORNS - 2);
+        assert_eq!(run.pouch.len(), POUCH_CAPACITY);
+        assert_eq!(run.items_gained().len(), 1);
+        assert!(run.apply(RunInput::Rest).is_err());
+        assert_eq!(run.replay().inputs, [
+            RunInput::Buy { slot: 1 }, RunInput::Rest, RunInput::Buy { slot: 2 },
+        ]);
     }
 
     #[test]
