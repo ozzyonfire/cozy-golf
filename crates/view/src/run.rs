@@ -13,6 +13,7 @@ use crate::hud::{Rect, panel};
 use crate::palette::{CREAM_DARK, DIRT, GRASS, INK, SAND, SHADOW, YELLOW};
 use crate::{Canvas, font, round, yards};
 
+mod caddie;
 mod clubhouse;
 mod trail;
 
@@ -53,6 +54,7 @@ pub(crate) fn active_item_label(effect: ItemEffect) -> &'static str {
 #[serde(rename_all = "snake_case")]
 pub enum Screen {
     Start,
+    Caddie,
     Offer,
     Route,
     Clubhouse,
@@ -67,6 +69,8 @@ pub(crate) struct Menu {
     acorns: u32,
     delta: i64,
     offers: Vec<Card>,
+    caddies: Vec<caddie::Card>,
+    caddie: Option<String>,
     complete: bool,
     new_stamps: Vec<Stamp>,
     daily_end: Option<DailyEnd>,
@@ -125,6 +129,12 @@ impl Menu {
                 .offers()
                 .map(Card::from)
                 .collect(),
+            caddies: if screen == Screen::Caddie {
+                run.caddies().map(caddie::Card::from).collect()
+            } else {
+                Vec::new()
+            },
+            caddie: run.caddie().map(|caddie| caddie.id.clone()),
             complete: run.phase() == RunPhase::Complete,
             new_stamps: if screen == Screen::End && daily_end.is_none() { run.new_stamps().collect() } else { Vec::new() },
             daily_end,
@@ -153,6 +163,7 @@ pub(crate) struct Status<'a> {
     acorns: u32,
     relics: Vec<(Cow<'a, str>, bool)>,
     modifier: Option<Modifier>,
+    caddie: Option<Cow<'a, str>>,
 }
 
 impl<'a> Status<'a> {
@@ -161,6 +172,7 @@ impl<'a> Status<'a> {
             index: run.index(),
             acorns: run.acorns(),
             modifier: run.modifier(),
+            caddie: run.caddie().map(|caddie| Cow::Borrowed(caddie.id.as_str())),
             relics: run
                 .relics()
                 .map(|(u, rule)| {
@@ -178,6 +190,7 @@ impl<'a> Status<'a> {
             index: self.index,
             acorns: self.acorns,
             modifier: self.modifier,
+            caddie: self.caddie.map(|id| Cow::Owned(id.into_owned())),
             relics: self
                 .relics
                 .into_iter()
@@ -213,6 +226,7 @@ pub fn layout_for_run(w: usize, h: usize, screen: Screen, run: &Run, daily_end: 
         return Layout { action: None, rest: None, offers, card_count: choices.len(), card: map.board };
     }
     let count = match screen {
+        Screen::Caddie => run.caddies().len(),
         Screen::Offer => run.offers().len(),
         Screen::Route => run.routes().len(),
         Screen::Clubhouse => 3,
@@ -229,6 +243,9 @@ pub fn layout(w: usize, h: usize, screen: Screen, card_count: usize) -> Layout {
 const DAILY_BEST_HEIGHT: i32 = 24;
 
 fn layout_menu(w: usize, h: usize, screen: Screen, card_count: usize, daily_best: bool) -> Layout {
+    if screen == Screen::Caddie {
+        return caddie::layout(w as i32, h as i32, card_count);
+    }
     if screen == Screen::Clubhouse {
         return clubhouse::layout(w as i32, h as i32);
     }
@@ -289,7 +306,7 @@ fn layout_menu(w: usize, h: usize, screen: Screen, card_count: usize, daily_best
         Screen::Offer => 205,
         Screen::Start | Screen::Intro | Screen::End if short => 88,
         Screen::Start | Screen::Intro | Screen::End => 134,
-        Screen::Route | Screen::Clubhouse => unreachable!(),
+        Screen::Caddie | Screen::Route | Screen::Clubhouse => unreachable!(),
     };
     let body_h = body_h + if screen == Screen::End && card_count > 0 { 27 } else { 0 };
     let body_h = body_h + if daily_best { DAILY_BEST_HEIGHT } else { 0 };
@@ -390,6 +407,10 @@ fn bonus_label(bonus: u32) -> String {
 
 pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
     c.rect_blend(0, 0, c.w as i32, c.h as i32, SHADOW, 0.42);
+    if menu.screen == Screen::Caddie {
+        caddie::draw(c, &menu.caddies, menu.touch);
+        return;
+    }
     if let Some(trail) = &menu.trail {
         trail::draw(c, trail, menu.index, menu.acorns, menu.touch);
         return;
@@ -512,8 +533,11 @@ pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
             }
         }
         Screen::Route => draw_routes(c, &lay, menu),
-        Screen::Clubhouse => unreachable!(),
+        Screen::Caddie | Screen::Clubhouse => unreachable!(),
         Screen::Intro => {
+            if let Some(id) = &menu.caddie {
+                caddie::mini(c, id, r.x + 15, row(13) + 4);
+            }
             copy(
                 c,
                 r,
@@ -541,6 +565,9 @@ pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
             round::action(c, lay.action.unwrap(), "TEE OFF");
         }
         Screen::End => {
+            if let Some(id) = &menu.caddie {
+                caddie::mini(c, id, r.x + 15, row(15));
+            }
             let complete = menu.complete;
             if complete && menu.grove_twist.is_some() {
                 let center = r.x + r.w / 2;
@@ -737,7 +764,8 @@ fn description(c: &mut Canvas, r: Rect, y: i32, text: &str) {
 pub(crate) fn status(c: &mut Canvas, status: &Status<'_>, relief: bool) {
     let relics = &status.relics;
     let mut label = format!("{}   HOLE {}/{HOLES}", status.acorns, status.index + 1);
-    let relic_width = 13 * relics.len() as i32;
+    let caddie_width = if status.caddie.is_some() { 13 } else { 0 };
+    let relic_width = 13 * relics.len() as i32 + caddie_width;
     if 24 + font::width(&label, 1) + relic_width > c.w as i32 - 4 {
         label = status.acorns.to_string();
     }
@@ -753,8 +781,11 @@ pub(crate) fn status(c: &mut Canvas, status: &Status<'_>, relief: bool) {
     panel(c, x, y, width, 17);
     icon(c, "acorn", x + 9, y + 8);
     font::draw(c, x + 17, y + 5, &label, INK, 1);
+    if let Some(id) = &status.caddie {
+        caddie::mini(c, id, x + 24 + label_width, y + 8);
+    }
     for (i, (id, available)) in relics.iter().enumerate() {
-        let ix = x + 24 + label_width + i as i32 * 13;
+        let ix = x + 24 + label_width + caddie_width + i as i32 * 13;
         icon(c, id, ix, y + 8);
         if !available {
             c.rect_blend(ix - 5, y + 3, 11, 10, SAND[4], 0.7);

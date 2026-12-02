@@ -11,6 +11,7 @@ request that keeps `scripts/verify.sh` green and the whole run replayable
 - Acorns are health and money. Start with 10, lose one per stroke over par,
   gain one under par, and carry up to 13. Zero ends the run. One or two
   clubhouses sell upgrades and offer a rest between holes.
+- Start by choosing a caddie, each with a perk and a quirk.
 - After each hole, pick one of three rewards (club variant, relic or pouch
   item), then follow a connection on the trail map. Hole rows show upcoming
   pars, distances and modifiers.
@@ -65,9 +66,9 @@ request that keeps `scripts/verify.sh` green and the whole run replayable
 Phase 1 built the skeleton: map, shop, finale, meta progress, daily seed,
 balance. Phase 2 adds variety between runs and inside a run.
 
-8. **Caddies.** Pick one of three caddies at run start, each with a small
-   perk and a quirk (e.g. a heron who halves wind but starts with 8 acorns).
-   One unlocks from a stamp. The choice is a `RunInput`.
+8. **Caddies (done).** Pick Heron, Badger or Rabbit at the start of a run.
+   Each has a perk and a quirk. The Birdie stamp unlocks Rabbit, and Daily
+   Trail offers all three. Replay v15 records the pick as a `RunInput`.
 9. **Meadow events.** A third map node type: a short cozy encounter with a
    choice (a fox offers a trade, a picnic restores acorns, a rainstorm makes
    the next hole Soggy for a bonus). Seeded, recorded, with a runsim policy.

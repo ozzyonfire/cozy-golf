@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::content::{ClubTuning, Relic, Reward, RunContent, STARTER_CLUBS, Upgrade};
+use crate::content::{Caddie, CaddieQuirk, ClubTuning, Relic, Reward, RunContent, STARTER_CLUBS, Upgrade};
 use crate::r#gen::{self, GroveTwist, Params};
 use crate::rng::Rng;
 use crate::round::RoundPosition;
@@ -26,6 +26,7 @@ pub enum RunInput {
     Swing(Swing),
     DeclareUnplayable,
     Relief(ReliefChoice),
+    ChooseCaddie { index: usize },
     Choose { index: usize },
     UseItem { slot: usize },
     ChooseRoute { index: usize },
@@ -44,6 +45,8 @@ pub struct RunReplay {
     pub inputs: Vec<RunInput>,
     #[serde(default, skip_serializing_if = "StampBook::is_empty")]
     pub starting_stamps: StampBook,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub daily: bool,
 }
 
 impl RunReplay {
@@ -69,7 +72,9 @@ impl RunReplay {
     pub const GROVE_VERSION: u32 = 13;
     /// Extends Raincap's backspin bonus to dry turf.
     pub const BALANCE_VERSION: u32 = 14;
-    pub const VERSION: u32 = Self::BALANCE_VERSION;
+    /// Records the opening caddie choice.
+    pub const CADDIE_VERSION: u32 = 15;
+    pub const VERSION: u32 = Self::CADDIE_VERSION;
 
     /// Whether recordings of this version play on the trail map.
     pub fn has_trail(version: u32) -> bool {
@@ -101,6 +106,7 @@ impl RunReplay {
                 | Self::CLUBHOUSE_STAMP_VERSION
                 | Self::GROVE_VERSION
                 | Self::BALANCE_VERSION
+                | Self::CADDIE_VERSION
         )
     }
 }
@@ -201,6 +207,7 @@ impl TrailNode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RunPhase {
+    Caddie,
     Playing,
     Offer,
     Route,
@@ -230,6 +237,8 @@ struct Clubhouse {
 }
 
 pub struct Run {
+    daily: bool,
+    caddie: Option<usize>,
     starting_stamps: StampBook,
     feats: TrailFeats,
     seed: u64,
@@ -258,6 +267,8 @@ pub struct Run {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RunPosition {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    daily: bool,
     #[serde(default)]
     starting_stamps: StampBook,
     #[serde(default)]
@@ -286,6 +297,7 @@ pub struct RunPosition {
 impl Run {
     pub fn position(&self) -> RunPosition {
         RunPosition {
+            daily: self.daily,
             starting_stamps: self.starting_stamps.clone(),
             feats: self.feats.clone(),
             seed: self.seed,
@@ -322,6 +334,15 @@ impl Run {
         let mut run = Self::with_version(position.seed, clubs, content, position.rules_version)
             .map_err(diagnostics)?;
         run.starting_stamps = position.starting_stamps;
+        run.daily = position.daily && position.rules_version >= RunReplay::CADDIE_VERSION;
+        if let Some(RunInput::ChooseCaddie { index }) = position.inputs.first() {
+            run.apply(RunInput::ChooseCaddie { index: *index })?;
+        }
+        if position.rules_version >= RunReplay::CADDIE_VERSION
+            && (position.phase == RunPhase::Caddie) != run.caddie.is_none()
+        {
+            return Err("invalid caddie choice in state".into());
+        }
         run.feats = position.feats;
         let index = position.round.index;
         if index >= HOLES
@@ -421,6 +442,7 @@ impl Run {
         let mut world = World::new(hole, clubs, rest.seed)
             .with_upgrades(tuning, relics)
             .with_dry_raincap(run.version >= RunReplay::BALANCE_VERSION);
+        world.set_caddie_perk(run.caddie().map(|caddie| caddie.perk));
         world.restore_rest(rest)?;
         if run.trail.is_some()
             && matches!(position.phase, RunPhase::Offer | RunPhase::Route | RunPhase::Clubhouse)
@@ -458,13 +480,20 @@ impl Run {
         Ok(run)
     }
 
+    pub fn daily(seed: u64, clubs: &[Club], content: RunContent) -> Result<Self, Vec<Diagnostic>> {
+        let mut run = Self::new(seed, clubs, content)?;
+        run.daily = true;
+        Ok(run)
+    }
+
     pub fn from_replay_start(
         replay: &RunReplay,
         clubs: &[Club],
         content: RunContent,
     ) -> Result<Self, Vec<Diagnostic>> {
         let mut run = Self::with_version(replay.seed, clubs, content, replay.version)?;
-        if RunReplay::has_stamps(replay.version) {
+        run.daily = replay.daily && replay.version >= RunReplay::CADDIE_VERSION;
+        if RunReplay::has_stamps(replay.version) && !run.daily {
             run.starting_stamps = replay.starting_stamps.clone();
         }
         Ok(run)
@@ -519,6 +548,8 @@ impl Run {
         .expect("run generates nine holes")
         .with_legacy_penalties(version == RunReplay::LEGACY_VERSION);
         Ok(Self {
+            daily: false,
+            caddie: None,
             starting_stamps: StampBook::default(),
             feats: TrailFeats::default(),
             seed,
@@ -542,7 +573,7 @@ impl Run {
             clubhouse: Clubhouse::default(),
             route_picks: Vec::new(),
             acorns: START_ACORNS,
-            phase: RunPhase::Playing,
+            phase: if version >= RunReplay::CADDIE_VERSION { RunPhase::Caddie } else { RunPhase::Playing },
         })
     }
 
@@ -649,6 +680,25 @@ impl Run {
         }
     }
 
+    pub fn caddie(&self) -> Option<&Caddie> {
+        self.caddie.map(|index| &self.content.caddies[index])
+    }
+
+    /// Card indices are stable across stamp books and both trail modes.
+    pub fn caddies(&self) -> impl ExactSizeIterator<Item = (&Caddie, Option<Stamp>)> {
+        let cards = if self.version >= RunReplay::CADDIE_VERSION {
+            self.content.caddies.as_slice()
+        } else {
+            &[]
+        };
+        cards.iter().map(|caddie| {
+            let lock = caddie.requires_stamp.filter(|stamp| {
+                !self.daily && !self.starting_stamps.earned.contains(stamp)
+            });
+            (caddie, lock)
+        })
+    }
+
     pub fn offers(&self) -> impl ExactSizeIterator<Item = &Upgrade> {
         self.offers.iter().map(|&i| &self.content.upgrades[i])
     }
@@ -656,7 +706,11 @@ impl Run {
     pub fn shop_card(&self, slot: usize) -> Option<ShopCard<'_>> {
         let card = self.clubhouse.stock.get(slot).copied().flatten()?;
         let upgrade = &self.content.upgrades[card];
-        let price = CLUBHOUSE_PRICES[slot];
+        let surcharge = match self.caddie().map(|caddie| caddie.quirk) {
+            Some(CaddieQuirk::ShopSurcharge { acorns }) => acorns,
+            _ => 0,
+        };
+        let price = CLUBHOUSE_PRICES[slot] + surcharge;
         let unavailable = if self.acorns <= price {
             Some("KEEP 1 ACORN")
         } else if matches!(upgrade.reward, Reward::Item { .. }) {
@@ -711,6 +765,7 @@ impl Run {
             seed: self.seed,
             inputs: self.input.clone(),
             starting_stamps: self.starting_stamps.clone(),
+            daily: self.daily,
         }
     }
 
@@ -735,6 +790,29 @@ impl Run {
             }]
         };
         let round_input = match &input {
+            Some(RunInput::ChooseCaddie { index }) => {
+                if self.phase != RunPhase::Caddie {
+                    return rejected("a caddie can only be chosen before teeing off");
+                }
+                let Some((caddie, lock)) = self.caddies().nth(*index) else {
+                    return rejected("no caddie at this index");
+                };
+                if lock.is_some() {
+                    return rejected("earn the required stamp first");
+                }
+                let (perk, quirk) = (caddie.perk, caddie.quirk);
+                self.caddie = Some(*index);
+                if let CaddieQuirk::StartingAcorns { count } = quirk {
+                    self.acorns = count;
+                }
+                let (clubs, _, _) = self.loadout();
+                let world = self.round.world_mut();
+                world.clubs = clubs;
+                world.set_caddie_perk(Some(perk));
+                self.phase = RunPhase::Playing;
+                self.input.push(RunInput::ChooseCaddie { index: *index });
+                return Vec::new();
+            }
             Some(RunInput::Choose { index }) => {
                 if self.phase != RunPhase::Offer || *index >= self.offers.len() {
                     return rejected("choose one of the three current offers");
@@ -985,10 +1063,13 @@ impl Run {
         self.applied_upgrades = self.acquired.len();
         let (clubs, tuning, relics) = self.loadout();
         let dry_raincap = self.version >= RunReplay::BALANCE_VERSION;
+        let perk = self.caddie().map(|caddie| caddie.perk);
         let events = self.round.advance_with(|hole: Hole| {
-            World::new(hole, clubs, seed)
+            let mut world = World::new(hole, clubs, seed)
                 .with_upgrades(tuning, relics)
-                .with_dry_raincap(dry_raincap)
+                .with_dry_raincap(dry_raincap);
+            world.set_caddie_perk(perk);
+            world
         });
         self.phase = RunPhase::Playing;
         self.feats.next_hole();
@@ -1004,6 +1085,14 @@ impl Run {
         Vec<crate::content::Relic>,
     ) {
         let mut clubs = self.starters.clone();
+        let driver_speed = match self.caddie().map(|caddie| caddie.quirk) {
+            // Ballistic carry scales with the square of launch speed.
+            Some(CaddieQuirk::DriverCarry { scale }) => Some(crate::math::sqrt(scale)),
+            _ => None,
+        };
+        if let Some(scale) = driver_speed && let Some(driver) = clubs.iter_mut().find(|club| club.id == "driver") {
+            driver.speed *= scale;
+        }
         let mut tuning = Vec::new();
         let mut relics = Vec::new();
         for upgrade in self.acquired().take(self.applied_upgrades) {
@@ -1023,6 +1112,9 @@ impl Run {
                     variant.id.clone_from(&upgrade.id);
                     variant.name.clone_from(&upgrade.name);
                     variant.speed *= speed_scale;
+                    if base == "driver" && let Some(scale) = driver_speed {
+                        variant.speed *= scale;
+                    }
                     clubs.push(variant);
                     tuning.push((
                         upgrade.id.clone(),
@@ -1284,6 +1376,65 @@ mod tests {
     }
 
     #[test]
+    fn caddies_gate_the_opening_input_and_apply_their_quirks() {
+        let (clubs, data) = content();
+        let choose = |index| RunInput::ChooseCaddie { index };
+        let mut heron = Run::new(1, &clubs, data.clone()).unwrap();
+        let wind = heron.world().shot_wind();
+        assert_eq!(heron.phase(), RunPhase::Caddie);
+        assert!(heron.apply(putt(0.5)).is_err());
+        assert!(heron.apply(choose(3)).is_err());
+        assert!(heron.apply(choose(2)).is_err());
+        assert!(heron.replay().inputs.is_empty());
+        heron.apply(choose(0)).unwrap();
+        assert_eq!(heron.caddie().unwrap().id, "heron");
+        assert_eq!(heron.world().shot_wind(), wind * 0.5);
+        assert_eq!(heron.acorns(), 8);
+        assert_eq!(heron.phase(), RunPhase::Playing);
+        assert!(heron.apply(choose(1)).is_err());
+
+        let mut badger = Run::new(1, &clubs, data.clone()).unwrap();
+        badger.apply(choose(1)).unwrap();
+        badger.open_clubhouse();
+        badger.phase = RunPhase::Clubhouse;
+        for (slot, price) in CLUBHOUSE_PRICES.into_iter().enumerate() {
+            assert_eq!(badger.shop_card(slot).unwrap().price, price + 1);
+        }
+        badger.apply(RunInput::Buy { slot: 2 }).unwrap();
+        assert_eq!(badger.acorns(), START_ACORNS - (CLUBHOUSE_PRICES[2] + 1));
+
+        let mut daily = Run::daily(1, &clubs, data.clone()).unwrap();
+        assert!(daily.caddies().all(|(_, stamp)| stamp.is_none()));
+        daily.apply(choose(2)).unwrap();
+        let driver = clubs.iter().find(|club| club.id == "driver").unwrap();
+        assert_eq!(daily.world().club("driver").unwrap().speed, driver.speed * crate::math::sqrt(0.95));
+        let book = StampBook { earned: [Stamp::Birdie].into_iter().collect() };
+        let mut unlocked = Run::with_stamp_book(1, &clubs, data.clone(), book).unwrap();
+        unlocked.apply(choose(2)).unwrap();
+        assert_eq!(unlocked.caddie().unwrap().id, "rabbit");
+
+        for run in [heron, daily, unlocked] {
+            let replay: RunReplay = serde_json::from_slice(&serde_json::to_vec(&run.replay()).unwrap()).unwrap();
+            let mut rebuilt = Run::from_replay_start(&replay, &clubs, data.clone()).unwrap();
+            for input in replay.inputs.clone() {
+                rebuilt.apply(input).unwrap();
+            }
+            assert_eq!(rebuilt.replay(), replay);
+            assert_eq!(rebuilt.acorns(), run.acorns());
+            assert_eq!(rebuilt.world().shot_wind(), run.world().shot_wind());
+            assert_eq!(rebuilt.world().club("driver").unwrap().speed, run.world().club("driver").unwrap().speed);
+        }
+
+        for version in RunReplay::LEGACY_VERSION..=RunReplay::BALANCE_VERSION {
+            let mut old = Run::with_version(1, &clubs, data.clone(), version).unwrap();
+            assert_eq!(old.phase(), RunPhase::Playing);
+            assert!(old.caddie().is_none());
+            assert_eq!(old.acorns(), START_ACORNS);
+            assert!(old.apply(choose(0)).is_err());
+        }
+    }
+
+    #[test]
     fn stamp_replays_preserve_the_starting_pool_and_legacy_deals() {
         let (clubs, data) = content();
         // The opening three strokes of seed 5 earn Golden Hour on map runs.
@@ -1302,7 +1453,7 @@ mod tests {
             (10, &empty, true, ["raincap", "bank_putter", "mulligan_acorn"]),
             (10, &full, true, ["swallow_feather", "four_leaf", "mulligan_acorn"]),
         ] {
-            let start = RunReplay { version, seed: 5, inputs: inputs.clone(), starting_stamps: book.clone() };
+            let start = RunReplay { version, seed: 5, inputs: inputs.clone(), starting_stamps: book.clone(), daily: false };
             let mut run = Run::from_replay_start(&start, &clubs, data.clone()).unwrap();
             assert_eq!(run.trail().is_some(), has_trail);
             for input in &start.inputs {
@@ -1456,6 +1607,7 @@ mod tests {
     fn generated_seed_replays_a_gentle_stop_without_scoring_unfinished_hole() {
         let (clubs, data) = content();
         let mut original = Run::new(123, &clubs, data.clone()).unwrap();
+        original.apply(RunInput::ChooseCaddie { index: 1 }).unwrap();
         assert!(
             original
                 .world()

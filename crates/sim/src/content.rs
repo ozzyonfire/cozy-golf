@@ -627,18 +627,54 @@ pub enum ItemEffect {
     LuckyTee,
 }
 
+/// The id also names the portrait and its small HUD sprite.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Caddie {
+    pub id: String,
+    pub name: String,
+    pub perk_text: String,
+    pub quirk_text: String,
+    pub perk: CaddiePerk,
+    pub quirk: CaddieQuirk,
+    #[serde(default)]
+    pub requires_stamp: Option<crate::stamps::Stamp>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CaddiePerk {
+    Wind { scale: f32 },
+    RoughLie,
+    FirstPuttGrip,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CaddieQuirk {
+    StartingAcorns { count: u32 },
+    ShopSurcharge { acorns: u32 },
+    DriverCarry { scale: f32 },
+}
+
 #[derive(Clone, Debug)]
 pub struct RunContent {
     pub(crate) upgrades: Vec<Upgrade>,
+    pub(crate) caddies: Vec<Caddie>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RunFile {
     upgrades: Vec<Upgrade>,
+    caddies: Vec<Caddie>,
 }
 
 impl RunContent {
+    pub fn caddies(&self) -> &[Caddie] {
+        &self.caddies
+    }
+
     pub fn upgrades(&self) -> &[Upgrade] {
         &self.upgrades
     }
@@ -708,5 +744,34 @@ pub fn parse_run_content(
             }
         }
     }
-    d.finish(|| RunContent { upgrades: data.upgrades })
+    if data.caddies.len() != 3 || data.caddies[0].requires_stamp.is_some() {
+        d.push("caddies", "expected three caddies with the first available to everyone", None);
+    }
+    for (i, caddie) in data.caddies.iter().enumerate() {
+        let at = format!("caddies[{i}]");
+        if caddie.id.is_empty()
+            || !caddie.id.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+            || data.caddies[..i].iter().any(|other| other.id == caddie.id)
+            || data.upgrades.iter().any(|other| other.id == caddie.id)
+        {
+            d.push(&at, "invalid or duplicate caddie id", Some("use a unique lowercase sprite id"));
+        }
+        if caddie.name.trim().is_empty() || caddie.name.chars().count() > 12
+            || [&caddie.perk_text, &caddie.quirk_text].iter().any(|label| {
+                label.trim().is_empty() || label.chars().count() > 34
+            })
+        {
+            d.push(&at, "invalid caddie card copy", Some("use a name of 1–12 characters and effects of 1–34 characters"));
+        }
+        if matches!(caddie.perk, CaddiePerk::Wind { scale } if !(0.0..=1.0).contains(&scale))
+            || match caddie.quirk {
+                CaddieQuirk::StartingAcorns { count } => !(1..=crate::run::MAX_ACORNS).contains(&count),
+                CaddieQuirk::ShopSurcharge { acorns } => acorns > crate::run::MAX_ACORNS,
+                CaddieQuirk::DriverCarry { scale } => !(0.5..=1.0).contains(&scale),
+            }
+        {
+            d.push(&at, "caddie effect is out of range", None);
+        }
+    }
+    d.finish(|| RunContent { upgrades: data.upgrades, caddies: data.caddies })
 }
