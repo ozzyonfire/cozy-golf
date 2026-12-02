@@ -60,5 +60,25 @@ request that keeps `scripts/verify.sh` green and the whole run replayable
    three. The policies keep an early shopping reserve, and replay v14
    gives Raincap a backspin bonus on dry turf.
 
+## Phase 2
+
+Phase 1 built the skeleton: map, shop, finale, meta progress, daily seed,
+balance. Phase 2 adds variety between runs and inside a run.
+
+8. **Caddies.** Pick one of three caddies at run start, each with a small
+   perk and a quirk (e.g. a heron who halves wind but starts with 8 acorns).
+   One unlocks from a stamp. The choice is a `RunInput`.
+9. **Meadow events.** A third map node type: a short cozy encounter with a
+   choice (a fox offers a trade, a picnic restores acorns, a rainstorm makes
+   the next hole Soggy for a bonus). Seeded, recorded, with a runsim policy.
+10. **Hole goals.** Optional side goals on some holes (hit every fairway,
+    no putts over two, land in the Golden Hour zone) that pay an acorn or a
+    clubhouse discount. Shown on the hole card.
+11. **Trail rungs.** After a first finish, harder trail tiers unlock one by
+    one (fewer starting acorns, pricier shop, harsher modifiers). The
+    stamp book shows the highest rung finished.
+12. **Juice.** Map-to-hole transition, acorn gain/loss animations, stamp
+    earned toast, a short trail-complete celebration.
+
 Physical courses (holes laid out on one map, walked between) are parked:
 the trail map gives the sense of place without changing the renderer.
