@@ -29,6 +29,7 @@ pub struct Ui<'a> {
     pub best_holes: Cow<'a, [Option<u32>]>,
     pub page: usize,
     pub muted: bool,
+    pub daily_date: Option<String>,
 }
 
 impl Ui<'_> {
@@ -42,6 +43,7 @@ impl Ui<'_> {
             best_holes: Cow::Owned(self.best_holes.into_owned()),
             page: self.page,
             muted: self.muted,
+            daily_date: self.daily_date,
         }
     }
 }
@@ -71,6 +73,7 @@ impl<'a> Intro<'a> {
 pub struct Layout {
     pub action: Rect,
     pub play_run: Option<Rect>,
+    pub daily: Option<Rect>,
     pub stamps: Option<Rect>,
     pub previous: Option<Rect>,
     pub next: Option<Rect>,
@@ -104,10 +107,23 @@ pub fn layout(w: usize, h: usize, ui: &Ui<'_>) -> Layout {
         }
     };
     let buttons_side_by_side = ui.screen == Screen::Title && w >= 285;
+    let daily = ui.screen == Screen::Title && ui.daily_date.is_some();
+    let columns = if buttons_side_by_side {
+        if daily { 4 } else { 3 }
+    } else if daily && h < 275 {
+        2
+    } else {
+        1
+    };
     let card = Rect {
         x: (w - card_w) / 2,
         y: if ui.screen == Screen::Title {
-            let bottom = if buttons_side_by_side { 45 } else { 122 };
+            let bottom = match columns {
+                1 if daily => 161,
+                1 => 122,
+                2 => 84,
+                _ => 45,
+            };
             (h * 2 / 5 - card_h / 2).min(h - bottom - card_h).max(2)
         } else {
             (h - card_h - 49) / 2
@@ -115,19 +131,17 @@ pub fn layout(w: usize, h: usize, ui: &Ui<'_>) -> Layout {
         w: card_w,
         h: card_h,
     };
-    let action_w = if buttons_side_by_side {
-        ((w - 32) / 3).min(128)
+    let action_w = if columns > 1 {
+        ((w - 32) / columns).min(128)
     } else {
         (card.w - 12).min(154)
     };
     let action = Rect {
-        x: if buttons_side_by_side {
-            (w - 3 * action_w - 12) / 2
-        } else {
-            (w - action_w) / 2
-        },
+        x: (w - columns * action_w - (columns - 1) * 6) / 2,
         y: match ui.screen {
-            Screen::Title if buttons_side_by_side => card.y + card.h + 7,
+            Screen::Title if daily && compact_title && columns == 2 => card.y + card.h + 4,
+            Screen::Title if columns > 1 => card.y + card.h + 7,
+            Screen::Title if daily => (h * 3 / 4 - 65).max(card.y + card.h + 6).min(h - 155),
             Screen::Title => (h * 3 / 4 - 45).max(card.y + card.h + 6).min(h - 116),
             Screen::Holed => h - 52,
             _ => card.y + card.h + 10,
@@ -148,24 +162,17 @@ pub fn layout(w: usize, h: usize, ui: &Ui<'_>) -> Layout {
         w: 23,
         h: 22,
     });
+    let row_step = if daily { action.h + 6 } else { 39 };
+    let button = |index| Rect {
+        x: action.x + (index % columns) * (action.w + 6),
+        y: action.y + (index / columns) * row_step,
+        ..action
+    };
     Layout {
         action,
-        play_run: (ui.screen == Screen::Title).then_some(if buttons_side_by_side {
-            Rect {
-                x: action.x + action.w + 6,
-                ..action
-            }
-        } else {
-            Rect {
-                y: action.y + 39,
-                ..action
-            }
-        }),
-        stamps: (ui.screen == Screen::Title).then_some(if buttons_side_by_side {
-            Rect { x: action.x + 2 * (action.w + 6), ..action }
-        } else {
-            Rect { y: action.y + 78, ..action }
-        }),
+        play_run: (ui.screen == Screen::Title).then(|| button(1)),
+        daily: daily.then(|| button(2)),
+        stamps: (ui.screen == Screen::Title).then(|| button(if daily { 3 } else { 2 })),
         previous,
         next,
         sound: Rect {
@@ -195,6 +202,10 @@ fn text_scale(label: &str, w: i32) -> i32 {
 }
 
 pub(crate) fn action(c: &mut Canvas, r: Rect, label: &str) {
+    action_with_subtitle(c, r, label, None);
+}
+
+fn action_with_subtitle(c: &mut Canvas, r: Rect, label: &str, subtitle: Option<&str>) {
     c.rect(r.x + 2, r.y + 3, r.w, r.h, SHADOW);
     c.rect(r.x, r.y, r.w, r.h, INK);
     c.rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, GRASS[1]);
@@ -205,7 +216,13 @@ pub(crate) fn action(c: &mut Canvas, r: Rect, label: &str) {
     } else {
         1
     };
-    centered(c, r, r.y + (r.h - 5 * scale) / 2, label, WHITE, scale);
+    let y = r.y + (r.h - 5 * scale) / 2;
+    if let Some(subtitle) = subtitle {
+        centered(c, r, y - 4, label, WHITE, scale);
+        centered(c, r, y + 5 * scale, subtitle, WHITE, 1);
+    } else {
+        centered(c, r, y, label, WHITE, scale);
+    }
 }
 
 fn score_color(delta: i64) -> Rgba {
@@ -473,7 +490,11 @@ pub(crate) fn draw(c: &mut Canvas, intro_hole: &Intro<'_>, ui: &Ui<'_>) {
     };
     action(c, lay.action, label);
     if let Some(button) = lay.play_run {
-        action(c, button, "PLAY RUN");
+        action(c, button, if lay.daily.is_some() { "ACORN TRAIL" } else { "PLAY RUN" });
+    }
+    if let Some((button, date)) = lay.daily.zip(ui.daily_date.as_ref()) {
+        let subtitle = if c.w >= 380 { format!("{date}  (D)") } else { date.clone() };
+        action_with_subtitle(c, button, "DAILY TRAIL", Some(&subtitle));
     }
     if let Some(button) = lay.stamps {
         action(c, button, "STAMP BOOK");

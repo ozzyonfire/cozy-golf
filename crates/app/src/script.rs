@@ -72,7 +72,7 @@ pub enum Step {
 pub const TARGETS: &[&str] = &[
     "swing", "club", "club_card", "club_up", "club_down", "spin", "sound", "unplayable", "normal", "punch", "flop",
     "pouch1", "pouch2", "drop_beside", "back_on_line", "replay", "relief_line", "action",
-    "play_run", "rest", "stamps", "previous", "next", "card1", "card2", "card3", "ball", "cup", "ring",
+    "play_run", "daily", "rest", "stamps", "previous", "next", "card1", "card2", "card3", "ball", "cup", "ring",
 ];
 
 fn rect_centre(r: Rect) -> (f32, f32) {
@@ -126,6 +126,7 @@ impl App {
                 "action" => ui(rect_centre(lay.action)),
                 "sound" => ui(rect_centre(lay.sound)),
                 "play_run" => lay.play_run.and_then(|r| ui(rect_centre(r))),
+                "daily" => lay.daily.and_then(|r| ui(rect_centre(r))),
                 "stamps" => lay.stamps.and_then(|r| ui(rect_centre(r))),
                 "previous" => lay.previous.and_then(|r| ui(rect_centre(r))),
                 "next" => lay.next.and_then(|r| ui(rect_centre(r))),

@@ -27,12 +27,15 @@ use golf_view::sfx::{self, Cue, UiTransition};
 use golf_view::{self as view, Rig, Scene, Ui, hud};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod daily;
 mod input;
 mod menus;
 pub mod script;
 mod stage;
 mod state;
 
+use daily::DailyRun;
+pub use daily::{DailyDate, DailyResult};
 pub use input::{Input, Key, MOUSE};
 pub use stage::{ScoreStage, StagedShot};
 pub use state::{State, StateSource};
@@ -108,6 +111,8 @@ pub enum Request {
     SaveBests(Bests),
     SaveRoundReplay(RoundReplay),
     SaveRunReplay(RunReplay),
+    LoadDailyBest(DailyDate),
+    SaveDailyBest(DailyDate, DailyResult),
     LoadStampBook,
     SaveStampBook(StampBook),
     SaveState { path: String, state: Box<State> },
@@ -217,6 +222,9 @@ pub struct App {
     muted: bool,
     run_seed: u64,
     stamp_book: StampBook,
+    today: Option<DailyDate>,
+    daily_run: Option<DailyRun>,
+    daily_bests: BTreeMap<DailyDate, DailyResult>,
     course: Canvas,
     /// Re-solved only when the preview key changes.
     preview: Option<Preview>,
@@ -281,6 +289,9 @@ impl App {
             muted: false,
             run_seed: SEED,
             stamp_book: StampBook::default(),
+            today: None,
+            daily_run: None,
+            daily_bests: BTreeMap::new(),
             course: Canvas::new(view::W, view::H, view::palette::SKY[0]),
             preview: None,
             sounds: Vec::new(),
@@ -320,6 +331,31 @@ impl App {
         self.bests = Bests { holes: vec![None; content.holes.len()], round: None };
         self.content = content;
         self.reset_round(RoundScreen::Title);
+    }
+
+    /// Set today's UTC date. Keep the start date of a run in progress.
+    pub fn set_daily_date(&mut self, date: DailyDate) {
+        if self.today != Some(date) {
+            self.today = Some(date);
+            self.requests.push(Request::LoadDailyBest(date));
+        }
+    }
+
+    /// Merge a result and return the best known result for that date.
+    pub fn merge_daily_best(&mut self, date: DailyDate, result: DailyResult) -> DailyResult {
+        let best = self.daily_bests.entry(date).or_insert(result);
+        if result.beats(*best) {
+            *best = result;
+        }
+        *best
+    }
+
+    /// Associate a driver-staged run with its start date.
+    pub fn stage_daily_run(&mut self, date: DailyDate) {
+        self.daily_run = Some(DailyRun { date, starting_stamps: self.stamp_book.clone() });
+        if let Some(run) = self.run().filter(|run| run.is_finished()) {
+            self.merge_daily_best(date, DailyResult::from_run(run));
+        }
     }
 
     pub fn stamp_book(&self) -> &StampBook {
@@ -979,7 +1015,8 @@ impl App {
         self.prepare();
         let layer = self.display.ui;
         if let (Play::Run(run), Some(screen)) = (&self.play, self.run_screen) {
-            return self.scene.render_run(run, screen, self.touch_mode, &mut self.course, layer);
+            let daily_end = self.daily_end(run, screen);
+            return self.scene.render_run(run, screen, self.touch_mode, daily_end, &mut self.course, layer);
         }
         if self.round_screen == Some(RoundScreen::Stamps) {
             let world = world_of(&self.play);

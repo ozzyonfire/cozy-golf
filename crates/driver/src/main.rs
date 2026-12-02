@@ -57,12 +57,13 @@ commands:
       --settle TICKS keeps time running after the last shot so effects play out.
       --items ID[,ID] supplies a pouch for use_item actions in --shots.
 
-  run --screen title|intro|holed|scorecard|summary [--png FILE] [--size WxH | --screen-size WxH] [--zoom min|max|OFFSET] [--muted true]
+  run --screen title|intro|holed|scorecard|summary [--date YYYY-MM-DD] [--png FILE] [--size WxH | --screen-size WxH] [--zoom min|max|OFFSET] [--muted true]
       Stage a round screen with sample scores. --hole-no N sets the backdrop.
+      --date shows the Daily Trail entry on the title screen.
 
   run --screen stamps [--stamps ID,ID | --stamp-book FILE] [--size WxH] [--png FILE]
-  run --screen runstart|offer|route|map|clubhouse|runintro|runstatus|runend [--seed N] [--replay FILE] [--png FILE]
-  run --screen runintro|runstatus|runend --hole-index 0..8 [--seed N] [--png FILE]
+  run --screen runstart|offer|route|map|clubhouse|runintro|runstatus|runend [--seed N | --date YYYY-MM-DD] [--replay FILE] [--png FILE]
+  run --screen runintro|runstatus|runend --hole-index 0..8 [--seed N | --date YYYY-MM-DD] [--png FILE]
       --strokes N plays up to N strokes on a staged runstatus hole.
       [--size WxH | --screen-size WxH] [--zoom min|max|OFFSET]
       Stage a run screen, optionally using a saved replay. For runstatus, --items ID[,ID]
@@ -85,9 +86,9 @@ commands:
       ticks (default 30), one at each png and mark step and the last, C across
       (default 8), labelled \"STEP KIND T<tick>\". --crop zooms each frame ×3.
       Without --hole it starts at the title screen with the whole course; --seed
-      sets the Acorn Trail seed. Prints the state after each step.
+      sets the Acorn Trail seed. --date YYYY-MM-DD enables Daily Trail. Prints the state after each step.
 
-  runsim [--seed N] [--skill novice|casual|good|perfect] [--picks first|random|relic|club|item] [--stamps ID,ID | --stamp-book FILE] [--out FILE]
+  runsim [--seed N | --date YYYY-MM-DD] [--skill novice|casual|good|perfect] [--picks first|random|relic|club|item] [--stamps ID,ID | --stamp-book FILE] [--out FILE]
   runsim --replay FILE
       Autoplay or replay Acorn Trail and report scores, picks and item activity.
 
@@ -469,6 +470,9 @@ fn parse_size(flag: &str, value: &str) -> Result<(usize, usize), String> {
 /// Apply the screen and presentation flags shared by every staged frame:
 /// --size or --screen-size (with --zoom and --dpi), --touch, --muted, --hud.
 fn configure(app: &mut App, args: &Args) -> Result<(), String> {
+    if let Some(date) = run::date(args)? {
+        app.set_daily_date(date);
+    }
     if let Some(wind) = args.get("wind") {
         let (x, y) = parse_pair(wind).ok_or("--wind: expected finite components x,y")?;
         let wind = V3::new(x, y, 0.0);

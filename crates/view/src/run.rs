@@ -69,6 +69,7 @@ pub(crate) struct Menu {
     offers: Vec<Card>,
     complete: bool,
     new_stamps: Vec<Stamp>,
+    daily_end: Option<DailyEnd>,
     finished: usize,
     relics: Vec<String>,
     routes: Vec<RoutePreview>,
@@ -80,6 +81,13 @@ pub(crate) struct Menu {
     par: u32,
     yards: i32,
     touch: bool,
+}
+
+#[derive(PartialEq, Eq)]
+pub struct DailyEnd {
+    pub label: &'static str,
+    pub result: String,
+    pub new_stamps: Vec<Stamp>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -106,7 +114,7 @@ impl From<&Upgrade> for Card {
 }
 
 impl Menu {
-    pub(crate) fn new(run: &Run, screen: Screen, touch: bool) -> Self {
+    pub(crate) fn new(run: &Run, screen: Screen, touch: bool, daily_end: Option<DailyEnd>) -> Self {
         let hole = &run.world().hole;
         Self {
             screen,
@@ -118,7 +126,8 @@ impl Menu {
                 .map(Card::from)
                 .collect(),
             complete: run.phase() == RunPhase::Complete,
-            new_stamps: if screen == Screen::End { run.new_stamps().collect() } else { Vec::new() },
+            new_stamps: if screen == Screen::End && daily_end.is_none() { run.new_stamps().collect() } else { Vec::new() },
+            daily_end,
             finished: run.scores().iter().filter(|s| s.strokes.is_some()).count(),
             relics: run.relics().map(|(u, _)| u.id.clone()).collect(),
             routes: if screen == Screen::Route && run.trail().is_none() {
@@ -192,7 +201,7 @@ impl Layout {
     }
 }
 
-pub fn layout_for_run(w: usize, h: usize, screen: Screen, run: &Run) -> Layout {
+pub fn layout_for_run(w: usize, h: usize, screen: Screen, run: &Run, daily_end: Option<&DailyEnd>) -> Layout {
     if screen == Screen::Route && let Some(rows) = run.trail() {
         let map = trail::Layout::new(w, h, rows.len());
         let next = run.trail_row() + 1;
@@ -207,13 +216,19 @@ pub fn layout_for_run(w: usize, h: usize, screen: Screen, run: &Run) -> Layout {
         Screen::Offer => run.offers().len(),
         Screen::Route => run.routes().len(),
         Screen::Clubhouse => 3,
-        Screen::End => run.new_stamps().count(),
+        Screen::End => daily_end.map_or_else(|| run.new_stamps().count(), |end| end.new_stamps.len()),
         _ => 0,
     };
-    layout(w, h, screen, count)
+    layout_menu(w, h, screen, count, daily_end.is_some())
 }
 
 pub fn layout(w: usize, h: usize, screen: Screen, card_count: usize) -> Layout {
+    layout_menu(w, h, screen, card_count, false)
+}
+
+const DAILY_BEST_HEIGHT: i32 = 24;
+
+fn layout_menu(w: usize, h: usize, screen: Screen, card_count: usize, daily_best: bool) -> Layout {
     if screen == Screen::Clubhouse {
         return clubhouse::layout(w as i32, h as i32);
     }
@@ -277,6 +292,7 @@ pub fn layout(w: usize, h: usize, screen: Screen, card_count: usize) -> Layout {
         Screen::Route | Screen::Clubhouse => unreachable!(),
     };
     let body_h = body_h + if screen == Screen::End && card_count > 0 { 27 } else { 0 };
+    let body_h = body_h + if daily_best { DAILY_BEST_HEIGHT } else { 0 };
     let x = (w - card_w) / 2;
     let action_space = if short { 30 } else { 46 };
     let beneath = if screen == Screen::Offer {
@@ -382,13 +398,14 @@ pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
         clubhouse::draw(c, clubhouse, menu.acorns, menu.touch);
         return;
     }
+    let new_stamps = menu.daily_end.as_ref().map_or(&menu.new_stamps, |end| &end.new_stamps);
     let card_count = match menu.screen {
         Screen::Offer => menu.offers.len(),
         Screen::Route => menu.routes.len(),
-        Screen::End => menu.new_stamps.len(),
+        Screen::End => new_stamps.len(),
         _ => 0,
     };
-    let lay = layout(c.w, c.h, menu.screen, card_count);
+    let lay = layout_menu(c.w, c.h, menu.screen, card_count, menu.daily_end.is_some());
     let r = lay.card;
     let short = if menu.screen == Screen::End { c.h < 180 } else { r.h < 100 };
     let row = |offset| r.y + if short { offset * 2 / 3 } else { offset };
@@ -578,13 +595,19 @@ pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
             for (i, id) in relics.iter().enumerate() {
                 icon(c, id, left + i as i32 * 16, row(114));
             }
-            if !menu.new_stamps.is_empty() {
+            if !new_stamps.is_empty() {
                 crate::stamps::receipt(c, Rect {
                     x: r.x + 7,
-                    y: r.y + r.h - 28,
+                    y: r.y + r.h - 28 - if menu.daily_end.is_some() { DAILY_BEST_HEIGHT } else { 0 },
                     w: r.w - 14,
                     h: 23,
-                }, &menu.new_stamps);
+                }, new_stamps);
+            }
+            if let Some(end) = &menu.daily_end {
+                let y = r.y + r.h - DAILY_BEST_HEIGHT;
+                line(c, r, y);
+                copy(c, r, y + 5, end.label, 1);
+                copy(c, r, y + 13, &end.result, 1);
             }
             round::action(c, lay.action.unwrap(), "BACK TO TITLE");
         }

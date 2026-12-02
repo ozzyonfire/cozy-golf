@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use golf_app::{App, Content, Play};
+use golf_app::{App, Content, DailyDate, DailyResult, Play};
 use golf_driver::evaluation::{Bot, Skill};
 use golf_sim::content::{ItemEffect, Reward, RunContent, Upgrade, parse_run_content};
 use golf_sim::rng::Rng;
@@ -166,7 +166,17 @@ impl RunLog {
     }
 }
 
+pub fn date(args: &Args) -> Result<Option<DailyDate>, String> {
+    args.get("date")
+        .map(|date| date.parse().map_err(|err| format!("--date: {err}")))
+        .transpose()
+}
+
 fn setup(args: &Args) -> Result<(Run, RunLog), String> {
+    let daily = date(args)?;
+    if daily.is_some() && ["seed", "replay", "stamps", "stamp-book"].iter().any(|key| args.get(key).is_some()) {
+        return Err("--date supplies the run seed and a shared starting pool; omit --seed, --replay, --stamps and --stamp-book".into());
+    }
     let replay = args
         .get("replay")
         .map(|path| {
@@ -188,6 +198,8 @@ fn setup(args: &Args) -> Result<(Run, RunLog), String> {
             return Err("the replay already supplies the starting stamp book".into());
         }
         Run::from_replay_start(replay, &clubs, content)
+    } else if let Some(date) = daily {
+        Run::with_stamp_book(date.seed(), &clubs, content, StampBook::default())
     } else {
         Run::with_stamp_book(args.num("seed", 1)?, &clubs, content, stamp_book(args)?)
     }.map_err(report_diags)?;
@@ -330,11 +342,11 @@ pub fn simulate(args: &Args) -> Result<(), String> {
     }
     let skill = args.get("skill").unwrap_or("perfect").parse::<Skill>()?;
     if let Some(seeds) = args.get("seeds") {
-        if ["seed", "replay", "out"]
+        if ["seed", "date", "replay", "out"]
             .iter()
             .any(|key| args.get(key).is_some())
         {
-            return Err("--seeds cannot be combined with --seed, --replay or --out".into());
+            return Err("--seeds cannot be combined with --seed, --date, --replay or --out".into());
         }
         return batch(args, seeds, skill, policy);
     }
@@ -352,12 +364,7 @@ pub fn simulate(args: &Args) -> Result<(), String> {
 }
 
 fn total_vs_par(run: &Run) -> i64 {
-    let partial = if run.scores()[run.index()].strokes.is_none() {
-        i64::from(run.world().strokes) - i64::from(run.world().hole.par)
-    } else {
-        0
-    };
-    run.total().vs_par() + partial
+    DailyResult::from_run(run).vs_par
 }
 
 struct SeedResult {
@@ -711,6 +718,9 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
         };
         let mut app = App::with_play(content, Play::Run(Box::new(run)));
         configure(&mut app, args)?;
+        if let Some(date) = date(args)? {
+            app.stage_daily_run(date);
+        }
         match screen {
             Some(screen) => app.show_run(screen),
             None => {
