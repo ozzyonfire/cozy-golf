@@ -43,7 +43,10 @@ impl RunReplay {
     pub const ROUTE_VERSION: u32 = 4;
     pub const ITEM_VERSION: u32 = 5;
     /// Adds Swallow Feather to the upgrade pool.
-    pub const VERSION: u32 = 6;
+    pub const SHAPING_VERSION: u32 = 6;
+    /// Adds the synergy relics. Version 7 is reserved for the trail map.
+    pub const SYNERGY_VERSION: u32 = 8;
+    pub const VERSION: u32 = Self::SYNERGY_VERSION;
 
     pub fn supports(version: u32) -> bool {
         matches!(
@@ -52,7 +55,8 @@ impl RunReplay {
                 | Self::LINEAR_VERSION
                 | Self::ROUTE_VERSION
                 | Self::ITEM_VERSION
-                | Self::VERSION
+                | Self::SHAPING_VERSION
+                | Self::SYNERGY_VERSION
         )
     }
 }
@@ -287,7 +291,7 @@ impl Run {
                 file: "run replay".into(),
                 at: "version".into(),
                 message: format!("unsupported run replay version {version}"),
-                hint: Some("use run replay version 2 to 6".into()),
+                hint: Some("use run replay version 2 to 6 or 8".into()),
             }]);
         }
         let mut rng = Rng::new(seed);
@@ -552,7 +556,10 @@ impl Run {
             }));
         let world = self.world();
         if world.phase == Phase::Holed {
-            self.acorns = score_acorns(self.acorns, world.strokes, world.hole.par, self.modifier());
+            self.acorns = score_acorns(
+                self.acorns, world.strokes, world.hole.par, self.modifier(),
+                world.relic_available(Relic::BirdieBonus),
+            );
             self.phase = if self.round.is_complete() {
                 RunPhase::Complete
             } else if self.acorns == 0 {
@@ -626,10 +633,15 @@ impl Run {
     fn upgrade_pool(&self) -> impl Iterator<Item = usize> + '_ {
         (0..self.content.upgrades.len()).filter(|&i| {
             let reward = &self.content.upgrades[i].reward;
-            // Older recordings drew their offers before Swallow Feather existed.
-            let newer = matches!(reward, Reward::Relic { rule: Relic::ShotShaping })
-                && self.version < RunReplay::VERSION;
-            !matches!(reward, Reward::Item { .. }) && !newer && !self.acquired.contains(&i)
+            let eligible = match reward {
+                Reward::Item { .. } => false,
+                Reward::Relic { rule: Relic::ShotShaping } => self.version >= RunReplay::SHAPING_VERSION,
+                Reward::Relic { rule: Relic::BirdieBonus | Relic::HeavyBall | Relic::PunchRoll
+                    | Relic::FlopStop | Relic::WetBackspin | Relic::CarryFastGreens } =>
+                    self.version >= RunReplay::SYNERGY_VERSION,
+                _ => true,
+            };
+            eligible && !self.acquired.contains(&i)
         })
     }
 
@@ -708,9 +720,11 @@ fn route_options(hole_seed: u64, index: usize) -> Result<Vec<Route>, Vec<Diagnos
     Ok(routes)
 }
 
-fn score_acorns(acorns: u32, strokes: u32, par: u32, modifier: Option<Modifier>) -> u32 {
+fn score_acorns(acorns: u32, strokes: u32, par: u32, modifier: Option<Modifier>, birdie_bonus: bool) -> u32 {
     if strokes <= par {
-        (acorns + u32::from(strokes < par) + modifier.map_or(0, Modifier::bonus)).min(MAX_ACORNS)
+        let under_par = u32::from(strokes < par);
+        (acorns + under_par * (1 + u32::from(birdie_bonus)) + modifier.map_or(0, Modifier::bonus))
+            .min(MAX_ACORNS)
     } else {
         acorns.saturating_sub(strokes - par)
     }
@@ -934,19 +948,56 @@ mod tests {
 
     #[test]
     fn acorns_pay_overage_and_refill_one_below_par() {
-        assert_eq!(score_acorns(8, 4, 4, None), 8);
-        assert_eq!(score_acorns(8, 6, 4, None), 6);
-        assert_eq!(score_acorns(6, 3, 4, None), 7);
-        assert_eq!(score_acorns(8, 1, 4, None), 9);
-        assert_eq!(score_acorns(MAX_ACORNS, 2, 4, None), MAX_ACORNS);
-        assert_eq!(score_acorns(1, 6, 4, None), 0);
-        assert_eq!(score_acorns(8, 4, 4, Some(Modifier::GoldenHour)), 10);
-        assert_eq!(score_acorns(8, 3, 4, Some(Modifier::Wooded)), 12);
-        assert_eq!(score_acorns(8, 5, 4, Some(Modifier::Wooded)), 7);
+        assert_eq!(score_acorns(8, 4, 4, None, false), 8);
+        assert_eq!(score_acorns(8, 6, 4, None, false), 6);
+        assert_eq!(score_acorns(6, 3, 4, None, false), 7);
+        assert_eq!(score_acorns(8, 1, 4, None, false), 9);
+        assert_eq!(score_acorns(MAX_ACORNS, 2, 4, None, false), MAX_ACORNS);
+        assert_eq!(score_acorns(1, 6, 4, None, false), 0);
+        assert_eq!(score_acorns(8, 4, 4, Some(Modifier::GoldenHour), false), 10);
+        assert_eq!(score_acorns(8, 3, 4, Some(Modifier::Wooded), false), 12);
+        assert_eq!(score_acorns(8, 5, 4, Some(Modifier::Wooded), false), 7);
         assert_eq!(
-            score_acorns(MAX_ACORNS, 4, 4, Some(Modifier::GoldenHour)),
+            score_acorns(MAX_ACORNS, 4, 4, Some(Modifier::GoldenHour), false),
             MAX_ACORNS
         );
+    }
+
+    #[test]
+    fn robin_badge_adds_one_acorn_under_par_and_respects_the_cap() {
+        let mut run = fixture(17);
+        let world = run.world();
+        let holes = vec![world.hole.clone(); HOLES];
+        let clubs = world.clubs.clone();
+        run.round = Round::new_with(holes, |hole| {
+            World::new(hole, clubs, 17).with_upgrades(vec![], vec![Relic::BirdieBonus])
+        }).unwrap();
+        let world = run.world();
+        let distance = world.ball.pos.dist_xy(world.hole.cup);
+        let power = world.power_for("putter", 0.0, distance, crate::Spin::NONE, crate::ShotType::Normal);
+        run.apply(putt(power)).unwrap();
+        assert_eq!(run.scores()[0].strokes, Some(1));
+        assert_eq!(run.acorns(), START_ACORNS + 2);
+        assert_eq!(score_acorns(8, 3, 4, None, true), 10);
+        assert_eq!(score_acorns(8, 2, 4, Some(Modifier::GoldenHour), true), 12);
+        assert_eq!(score_acorns(8, 4, 4, None, true), 8);
+        assert_eq!(score_acorns(8, 5, 4, None, true), 7);
+        assert_eq!(score_acorns(12, 3, 4, Some(Modifier::GoldenHour), true), MAX_ACORNS);
+    }
+
+    #[test]
+    fn v6_deals_its_original_pool_including_swallow_feather() {
+        let (clubs, data) = content();
+        let mut old = Run::with_version(1, &clubs, data.clone(), RunReplay::SHAPING_VERSION).unwrap();
+        let current = Run::new(1, &clubs, data).unwrap();
+        let pool: Vec<_> = old.upgrade_pool().map(|i| old.content.upgrades[i].id.as_str()).collect();
+        assert_eq!(pool, [
+            "long_driver", "steady_iron", "spin_wedge", "bank_putter", "skipping_stone",
+            "sand_dollar", "wind_ribbon", "four_leaf", "dewdrop", "swallow_feather", "moss_marble",
+        ]);
+        assert_eq!(current.upgrade_pool().count(), pool.len() + 6);
+        old.deal();
+        assert!(old.offers().map(|u| u.id.as_str()).eq(["spin_wedge", "four_leaf", "still_air"]));
     }
 
     fn linear_replay() -> RunReplay {

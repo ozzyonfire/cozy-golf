@@ -356,6 +356,9 @@ impl World {
         if relics.contains(&Relic::CalmWind) {
             self.wind = self.wind * 0.5;
         }
+        if relics.contains(&Relic::CarryFastGreens) {
+            self.hole.speed_up_green(1.25);
+        }
         self.tuning = tuning;
         self.relics = relics;
         self
@@ -383,7 +386,13 @@ impl World {
     }
 
     pub fn shot_wind(&self) -> V3 {
-        if self.shot_item == Some(ItemEffect::StillAir) { V3::ZERO } else { self.wind }
+        if self.shot_item == Some(ItemEffect::StillAir) {
+            V3::ZERO
+        } else if self.relic_available(Relic::HeavyBall) {
+            self.wind * 0.5
+        } else {
+            self.wind
+        }
     }
 
     pub fn can_use_item(&self, effect: ItemEffect) -> Result<(), &'static str> {
@@ -430,7 +439,10 @@ impl World {
         let (_, gx, gy) = self.hole.ground_grad(self.ball.pos.x, self.ball.pos.y);
         let slope = StanceSlope::from_gradient(gx, gy, aim_deg);
         let shot_type = shot_type.for_loft(loft);
-        let lie = surface.shot_lie(loft, shot_type).with_slope(slope, loft, shot_type);
+        let mut lie = surface.shot_lie(loft, shot_type).with_slope(slope, loft, shot_type);
+        if loft > 0.0 && self.relic_available(Relic::CarryFastGreens) {
+            lie.distance *= 1.15;
+        }
         Stance { surface, slope, lie }
     }
 
@@ -631,6 +643,12 @@ impl World {
         let lie = self.stance(club.launch_deg, s.aim_deg, self.shot_type).lie;
         let slope = lie.slope_effect;
         self.roll_scale = tuning.roll * slope.roll_friction_scale;
+        if !is_putter && self.relic_available(Relic::HeavyBall) {
+            self.roll_scale *= 1.35;
+        }
+        if self.shot_type == ShotType::Punch && self.relic_available(Relic::PunchRoll) {
+            self.roll_scale *= 0.55;
+        }
         let loft = lie.shot_angle(club.launch_deg, self.shot_type);
         let mut speed = lie.launch_speed(club.speed) * s.power.clamp(0.0, 1.0)
             * (1.0 - MISS_SPEED_LOSS * miss.abs());
@@ -653,6 +671,11 @@ impl World {
             let pace = club.speed / SHAPE_REFERENCE_SPEED;
             let side_grip = lie.spin_grip * shaping * pace * pace;
             self.spin = Spin { top: spin.top * grip, side: spin.side * side_grip };
+            if self.spin.top < 0.0 && self.relic_available(Relic::WetBackspin)
+                && self.hole.friction_scale(Surface::Fairway) > 1.0
+            {
+                self.spin.top = (self.spin.top * 1.35).max(-1.15);
+            }
             // Model lift from backspin and downward force from topspin.
             self.flight_gravity = GRAVITY * (1.0 + 0.10 * self.spin.top);
             self.curve += SIDE_SPIN_CURVE * self.spin.side;
@@ -742,6 +765,10 @@ impl World {
         }
         if p.dist_xy(self.hole.cup) < CUP_RADIUS && v.len() < CUP_MAX_LAND_SPEED {
             return self.holed(ev);
+        }
+        if self.shot_type == ShotType::Flop && self.relic_available(Relic::FlopStop) {
+            ev.push(Event::Bounce { surface, at: p });
+            return self.rest(ev);
         }
         let n = self.hole.normal(p.x, p.y);
         let vn = v.dot(n);
@@ -1025,12 +1052,17 @@ mod tests {
     use super::*;
 
     fn fixture(row: &str, wind: [f32; 2], relics: Vec<Relic>) -> World {
+        practice(row, wind, relics, 1.0)
+    }
+
+    fn practice(row: &str, wind: [f32; 2], relics: Vec<Relic>, fairway_friction: f32) -> World {
         let tee = row.find('T').unwrap();
         let cup = row.find('G').unwrap();
         let zeroes = "0".repeat(row.len());
         let data = serde_json::json!({
             "name": "Relic practice", "par": 3, "tee": [tee, 1], "cup": [cup, 1],
             "surface": [row, row, row], "height": [&zeroes, &zeroes, &zeroes], "wind": wind,
+            "fairway_friction": fairway_friction,
         });
         let hole = Hole::parse("practice.json", &data.to_string()).unwrap();
         let clubs = crate::parse_clubs("clubs.json", include_str!("../../../content/clubs.json")).unwrap();
@@ -1356,6 +1388,90 @@ mod tests {
         let calm = fixture(row, [0.0, 1.4], vec![Relic::CalmWind]).simulate(&swing);
         assert_eq!(calm.end.wind.y, baseline.end.wind.y * 0.5);
         assert!(calm.contact().unwrap().y < baseline.contact().unwrap().y);
+    }
+
+    #[test]
+    fn river_pebble_halves_wind_and_checks_rollout() {
+        let row = "FTFFFFFFFFFFFFFFFFFFFFG";
+        let swing = shot("iron", 0.75);
+        let normal = fixture(row, [0.0, 1.2], vec![]).simulate(&swing);
+        let heavy = fixture(row, [0.0, 1.2], vec![Relic::HeavyBall]).simulate(&swing);
+        assert_eq!(heavy.end.shot_wind().y, 0.6);
+        assert!(heavy.contact().unwrap().y < normal.contact().unwrap().y);
+        let rollout = |sim: &ShotSim| sim.end.ball.pos.x - sim.contact().unwrap().x;
+        assert!(rollout(&heavy) < rollout(&normal) * 0.8);
+
+        let mut heavy = fixture(row, [0.0, 1.2], vec![Relic::HeavyBall, Relic::CalmWind]);
+        assert_eq!(heavy.shot_wind().y, 0.3);
+        heavy.use_item(ItemEffect::StillAir).unwrap();
+        assert_eq!(heavy.shot_wind(), V3::ZERO);
+        let putt = shot("putter", 0.5);
+        assert_eq!(heavy.simulate(&putt).end.ball.pos, fixture(row, [0.0, 0.0], vec![]).simulate(&putt).end.ball.pos);
+    }
+
+    #[test]
+    fn pine_runner_extends_only_punch_rollout_and_aim_reach() {
+        let row = "FTFFFFFFFFFFFFFFFFFFFFG";
+        let base = fixture(row, [0.0, 0.0], vec![]);
+        let runner = fixture(row, [0.0, 0.0], vec![Relic::PunchRoll]);
+        let mut swing = shot("iron", 0.7);
+        assert_eq!(base.simulate(&swing).end.ball.pos, runner.simulate(&swing).end.ball.pos);
+        swing.shot_type = ShotType::Punch;
+        let ordinary = base.simulate(&swing);
+        let longer = runner.simulate(&swing);
+        let landing = ordinary.contact().unwrap();
+        assert_eq!(longer.contact(), Some(landing));
+        assert!(longer.end.ball.pos.x - landing.x > (ordinary.end.ball.pos.x - landing.x) * 1.5);
+        assert_eq!(runner.probe_aim(&swing).unwrap().0, longer.end.ball.pos);
+        assert!(runner.reach(&swing) > base.reach(&swing));
+    }
+
+    #[test]
+    fn moss_cushion_stops_a_flop_at_touchdown() {
+        let row = "FTFFFFFFFFFFFFFFFFFFFFG";
+        let mut swing = shot("wedge", 0.85);
+        swing.shot_type = ShotType::Flop;
+        let base = fixture(row, [0.0, 0.0], vec![]).simulate(&swing);
+        let soft = fixture(row, [0.0, 0.0], vec![Relic::FlopStop]).simulate(&swing);
+        assert_eq!(soft.contact(), base.contact());
+        assert_eq!(soft.contact(), Some(soft.end.ball.pos));
+        assert_ne!(base.contact(), Some(base.end.ball.pos));
+        assert_eq!(soft.end.phase, Phase::Aiming);
+    }
+
+    #[test]
+    fn raincap_strengthens_backspin_only_on_wet_holes() {
+        let row = "FTFFFFFFFFFFFFFFFFFFFFG";
+        let mut swing = shot("wedge", 0.85);
+        swing.spin = Spin { top: -0.8, side: 0.0 };
+        let dry = practice(row, [0.0, 0.0], vec![], 1.0);
+        let dry_cap = practice(row, [0.0, 0.0], vec![Relic::WetBackspin], 1.0);
+        let wet = practice(row, [0.0, 0.0], vec![], 1.35);
+        let wet_cap = practice(row, [0.0, 0.0], vec![Relic::WetBackspin], 1.35);
+        assert_eq!(dry.simulate(&swing).end.ball.pos, dry_cap.simulate(&swing).end.ball.pos);
+        let normal = wet.simulate(&swing);
+        let stronger = wet_cap.simulate(&swing);
+        assert!(stronger.contact().unwrap().x > normal.contact().unwrap().x);
+        let rollout = |sim: &ShotSim| sim.end.ball.pos.x - sim.contact().unwrap().x;
+        assert!(rollout(&stronger) < rollout(&normal));
+        swing.spin.top = 0.8;
+        assert_eq!(wet.simulate(&swing).end.ball.pos, wet_cap.simulate(&swing).end.ball.pos);
+    }
+
+    #[test]
+    fn maple_seed_adds_carry_and_speeds_up_greens() {
+        let row = "FTFFFFFFFFFFGGGGGGGGGGG";
+        let mut base = fixture(row, [0.0, 0.0], vec![]);
+        let mut maple = fixture(row, [0.0, 0.0], vec![Relic::CarryFastGreens]);
+        let iron = shot("iron", 0.7);
+        assert!(maple.reach(&iron) > base.reach(&iron) * 1.10);
+        assert_eq!(maple.hole.green_speed(), base.hole.green_speed() * 1.25);
+        base.ball.pos = base.hole.on_ground(15.5, 1.5);
+        maple.ball.pos = base.ball.pos;
+        let putt = shot("putter", 0.45);
+        let normal = base.simulate(&putt);
+        let faster = maple.simulate(&putt);
+        assert!(faster.end.ball.pos.x > normal.end.ball.pos.x + 0.1);
     }
 
     #[test]

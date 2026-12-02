@@ -284,6 +284,60 @@ w45543.
 ..222..
 .......
 
+sprite robin_badge 3 3 outline
+....ss.
+...Stso
+...SRs.
+b.brrR.
+.bSrrR.
+..SSS..
+...t...
+
+sprite river_pebble 3 3 outline
+.......
+..NNn..
+.NNnKk.
+NNnnKKk
+.nKKkk.
+..kkk..
+.......
+
+sprite pine_runner 3 3 outline
+....b..
+...bSb.
+..SbTS.
+.bSbT..
+.Sbb...
+bT..o..
+..o....
+
+sprite moss_cushion 3 3 outline
+.......
+...45..
+.45434.
+4534432
+3433322
+.22220.
+.......
+
+sprite raincap 3 3 outline
+..cCc..
+.ccCCC.
+cwccCCC
+.WWWWW.
+...s...
+.c.W.c.
+...W...
+
+sprite maple_seed 3 3 outline
+.oo..oo
+osS..So
+.SSbSS.
+..bTb..
+...Tb..
+...b...
+..T....
+
 sprite mulligan_acorn 3 3 outline
 ...s...
 ..s....
