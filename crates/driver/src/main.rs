@@ -75,6 +75,7 @@ commands:
       [--ball x,y] [--wind x,y] [--items ID,ID] [--preview SHOT]
       [--size WxH | --screen-size WxH] [--touch true] [--png FILE]
       [--contact FILE [--every N] [--cols C] [--crop x,y,w,h]]
+  play --screen map|runstatus|clubhouse|meadow --script FILE [run staging flags]
       Drive the game's App with scripted input, as a player would. The script is
       a JSON list of steps: {\"tap\":[x,y]} (UI native px), {\"tap\":{\"world\":[x,y]}},
       {\"tap\":\"swing\"} (named: swing, club_card, club_up, club_down, spin, sound,
@@ -84,6 +85,7 @@ commands:
       {\"pinch\":{\"at\":P,\"from\":40,\"to\":80}}, {\"key\":\"space\"},
       {\"hold\":\"left\",\"secs\":0.5}, {\"wait\":SECS} (60 Hz ticks), {\"png\":\"out/x.png\"},
       {\"mark\":\"label\"} (a labelled frame for --contact, no PNG of its own).
+      {\"swing\":{...}} submits a known shot and waits for it to settle.
       --contact tiles the session into one sheet: the first frame, one every N
       ticks (default 30), one at each png and mark step and the last, C across
       (default 8), labelled \"STEP KIND T<tick>\". --crop zooms each frame ×3.
@@ -706,6 +708,7 @@ fn record_cues(timeline: &mut Option<Vec<serde_json::Value>>, tick: u64, events:
             Cue::ButtonTap => json!({ "tick": tick, "cue": "button_tap" }),
             Cue::PageTurn => json!({ "tick": tick, "cue": "page_turn" }),
             Cue::RoundChime => json!({ "tick": tick, "cue": "round_chime" }),
+            Cue::AcornsChanged { gain } => json!({ "tick": tick, "cue": "acorns_changed", "gain": gain }),
         }));
     }
 }

@@ -8,7 +8,8 @@ use golf_sim::run::{Run, RunPosition};
 use golf_sim::world::RestState;
 use golf_sim::stamps::StampBook;
 use golf_sim::{RoundInput, ShotType, Spin, V3, World};
-use golf_view::{camera::Rig, fx::Fx};
+use golf_view::camera::Rig;
+use golf_view::fx::{Fx, RunFx};
 use serde::{Deserialize, Serialize};
 
 use crate::{App, Bests, Content, DailyDate, DailyResult, DailyRun, Play, Request, RoundScreen, RunScreen, ScoreStage, Viewport};
@@ -50,6 +51,8 @@ pub struct State {
     putt_zoom: Option<i32>,
     rig: Rig,
     fx: Fx,
+    #[serde(default, skip_serializing_if = "RunFx::is_snapshot_empty")]
+    run_fx: RunFx,
     staged_hud: bool,
     staged_power: Option<f32>,
     staged_pouch: Option<Vec<Upgrade>>,
@@ -137,6 +140,7 @@ impl App {
             putt_zoom: self.putt_zoom,
             rig: self.scene.rig.clone(),
             fx: self.scene.fx.clone(),
+            run_fx: self.run_fx.clone(),
             staged_hud: self.stage.hud,
             staged_power: self.stage.power,
             staged_pouch: self.stage.pouch.clone(),
@@ -225,6 +229,7 @@ impl App {
         app.relief_distance = state.relief_distance;
         app.pouch_focus = state.pouch_focus;
         app.toast = state.toast;
+        app.run_fx = state.run_fx;
         app.round_screen = state.round_screen;
         app.run_screen = state.run_screen;
         app.score_page = state.score_page;

@@ -920,8 +920,8 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
         summary["stock"] = json!(std::array::from_fn::<_, 3, _>(|slot| run.shop_card(slot)
             .map(|card| json!({ "id": card.upgrade.id, "price": card.price, "unavailable": card.unavailable }))));
     }
-    if args.get("png").is_some() || args.get("dump-state").is_some() {
-        let content = if args.get("dump-state").is_some() {
+    if args.get("png").is_some() || args.get("dump-state").is_some() || args.get("script").is_some() {
+        let content = if args.get("dump-state").is_some() || args.get("script").is_some() {
             let clubs = load_clubs(args)?;
             Content {
                 holes: super::play::load_holes(args)?,
@@ -940,6 +940,8 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
         } else {
             None
         };
+        let mut book = run.replay().starting_stamps;
+        book.earned.extend(run.new_stamps());
         let mut app = App::with_play(content, Play::Run(Box::new(run)));
         configure(&mut app, args)?;
         if let Some(date) = date(args)? {
@@ -957,6 +959,10 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
                 }
                 app.stage_pouch_focus(args.get("pouch-focus").and_then(|i| i.parse().ok()));
             }
+        }
+        if args.get("script").is_some() {
+            app.merge_stamp_book(book);
+            return super::play::scripted(args, app);
         }
         if let Some(path) = args.get("png") {
             write_frame_png(args, Path::new(path), &mut app)?;

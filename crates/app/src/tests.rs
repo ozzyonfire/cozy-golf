@@ -175,6 +175,22 @@ fn trail_content() -> Content {
     Content::parse(&holes, include_str!("../../../content/clubs.json"), include_str!("../../../content/run.json")).unwrap()
 }
 
+fn finish_seed_five_opening(app: &mut App) {
+    for (club, aim_deg, power) in [
+        ("driver", -84.2894, 0.9496523),
+        ("putter", -99.176216, 0.7613049),
+        ("putter", -49.720097, 0.19255295),
+    ] {
+        app.submit(RoundInput::Swing(Swing {
+            club: club.into(), aim_deg, power, accuracy: 0.0, spin: Spin::NONE, shot_type: ShotType::Normal,
+        }));
+        app.tick(DT);
+        while app.world().phase == Phase::Moving {
+            app.tick(DT);
+        }
+    }
+}
+
 #[test]
 fn stamp_book_opens_from_title_and_saves_earned_stamps() {
     use crate::{Request, RoundScreen};
@@ -197,19 +213,7 @@ fn stamp_book_opens_from_title_and_saves_earned_stamps() {
 
     app.set_run_seed(5);
     script(&mut app, r#"[{"key":"g"},{"key":"2"},{"key":"enter"}]"#);
-    for (club, aim_deg, power) in [
-        ("driver", -84.2894, 0.9496523),
-        ("putter", -99.176216, 0.7613049),
-        ("putter", -49.720097, 0.19255295),
-    ] {
-        app.submit(RoundInput::Swing(Swing {
-            club: club.into(), aim_deg, power, accuracy: 0.0, spin: Spin::NONE, shot_type: ShotType::Normal,
-        }));
-        app.tick(1.0 / 60.0);
-        while app.world().phase == Phase::Moving {
-            app.tick(1.0 / 60.0);
-        }
-    }
+    finish_seed_five_opening(&mut app);
     let updated = StampBook { earned: [Stamp::ChipIn, Stamp::GoldenHour].into_iter().collect() };
     assert!(matches!(app.drain_requests().as_slice(), [Request::SaveStampBook(saved)] if saved == &updated));
     assert_eq!(app.stamp_book(), &updated);
@@ -397,3 +401,42 @@ fn snapshot_restores_acorn_trail_with_an_earned_pouch_item() {
 
 mod touch_targets;
 
+
+#[test]
+fn trail_walk_tap_reveals_intro_without_recording_another_input() {
+    use golf_view::run::Screen;
+    use golf_sim::run::RunInput;
+
+    let mut app = App::new(trail_content());
+    app.set_run_seed(5);
+    script(&mut app, r#"[{"tap":"play_run"},{"tap":"card2"},{"tap":"action"}]"#);
+    app.drain_sounds();
+    finish_seed_five_opening(&mut app);
+    let effects = app.run_fx.frame();
+    let acorns = effects.acorns.expect("opening acorn reward");
+    assert!(acorns.gain);
+    assert!(acorns.count < app.run().unwrap().acorns());
+    assert_eq!(effects.stamp.map(|(stamp, _)| stamp), Some(golf_sim::stamps::Stamp::GoldenHour));
+    assert!(app.drain_sounds().contains(&golf_view::sfx::Cue::AcornsChanged { gain: true }));
+    assert_eq!(app.run_screen(), Some(Screen::Offer));
+    script(&mut app, r#"[{"tap":"card1"}]"#);
+    assert_eq!(app.run_screen(), Some(Screen::Route));
+    let mut timed = App::from_state(app.snapshot().unwrap(), app.content().clone()).unwrap();
+    script(&mut app, r#"[{"tap":"card1"},{"wait":0.15}]"#);
+    assert!(app.run_fx.frame().walk.is_some());
+    let replay = app.run().unwrap().replay();
+    assert!(matches!(replay.inputs.last(), Some(RunInput::ChooseNode { .. })));
+    script(&mut timed, r#"[{"tap":"card1"},{"wait":0.5}]"#);
+    assert!(timed.run_fx.frame().walk.is_none());
+    assert_eq!(timed.run_screen(), Some(Screen::Intro));
+    assert_eq!(serde_json::to_vec(&timed.run().unwrap().replay()).unwrap(), serde_json::to_vec(&replay).unwrap());
+
+    script(&mut app, r#"[{"tap":"action"}]"#);
+    assert!(app.run_fx.frame().walk.is_none());
+    assert_eq!(app.run_screen(), Some(Screen::Intro));
+    assert_eq!(app.run().unwrap().replay(), replay);
+
+    script(&mut app, r#"[{"tap":"action"}]"#);
+    assert_eq!(app.run_screen(), None);
+    assert_eq!(app.run().unwrap().replay(), replay);
+}

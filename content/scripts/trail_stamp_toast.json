@@ -1,0 +1,6 @@
+[
+  {"swing": {"club": "driver", "aim_deg": -84.2894, "power": 0}},
+  {"swing": {"club": "driver", "aim_deg": -84.2894, "power": 0, "shot": "punch"}},
+  {"swing": {"club": "lob_wedge", "aim_deg": -84.2894, "power": 0, "shot": "flop"}},
+  {"wait": 0.08333333}
+]

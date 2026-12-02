@@ -4,6 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use golf_app::script::{Point, Step};
+use golf_sim::{Phase, RoundInput, Swing};
+use serde::Deserialize;
 use golf_app::{App, Content};
 use golf_view::raster::Canvas;
 use serde_json::json;
@@ -18,6 +20,15 @@ use super::{
 const CONTACT_EVERY: u64 = 30;
 /// Default columns: 8 × 195 px frames keep the sheet about 1600 px wide.
 const CONTACT_COLS: usize = 8;
+
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ScriptStep {
+    Input(Step),
+    /// Submit a known shot and let it settle through the same App ticks as a tapped swing.
+    Swing { swing: Swing },
+}
 
 /// Every hole in the content directory, in course order.
 pub fn load_holes(args: &Args) -> Result<Vec<(String, golf_sim::Hole)>, String> {
@@ -61,8 +72,13 @@ fn state(app: &App, step: usize) -> serde_json::Value {
 }
 
 pub fn cmd_play(args: &Args) -> Result<(), String> {
-    let path = args.req("script")?;
-    let steps: Vec<Step> = serde_json::from_str(&read(Path::new(path))?).map_err(|e| format!("{path}: {e}"))?;
+    if let Some(screen) = args.get("screen") {
+        if !matches!(screen, "map" | "runstatus" | "clubhouse" | "meadow") || args.get("state").is_some() {
+            return Err("play --screen expects map, runstatus, clubhouse or meadow without --state".into());
+        }
+        args.req("script")?;
+        return run::stage(args, screen);
+    }
     let mut app = if let Some(mut app) = super::state::load(args)? {
         if args.get("items").is_some() {
             let cards = run::staged_items(args, &app.content().clubs)?;
@@ -86,6 +102,12 @@ pub fn cmd_play(args: &Args) -> Result<(), String> {
         app.set_run_seed(args.num("seed", 1)?);
     }
     stage_preview(&mut app, args)?;
+    scripted(args, app)
+}
+
+pub(super) fn scripted(args: &Args, mut app: App) -> Result<(), String> {
+    let path = args.req("script")?;
+    let steps: Vec<ScriptStep> = serde_json::from_str(&read(Path::new(path))?).map_err(|e| format!("{path}: {e}"))?;
     app.render();
 
     let mut sheet = match args.get("contact") {
@@ -97,16 +119,25 @@ pub fn cmd_play(args: &Args) -> Result<(), String> {
     }
     let mut log = vec![state(&app, 0)];
     for (i, step) in steps.iter().enumerate() {
-        let label = format!("{} {}", i + 1, describe(step));
+        let description = match step {
+            ScriptStep::Input(step) => describe(step),
+            ScriptStep::Swing { swing } => format!("swing {}", swing.club),
+        };
+        let label = format!("{} {description}", i + 1);
         let mut on_tick = |app: &mut App| {
             if let Some(sheet) = &mut sheet {
                 sheet.tick(app, &label);
             }
         };
-        app.run_step_observed(step, &mut |app, png| write_frame_png(args, Path::new(png), app), &mut on_tick)
-            .map_err(|e| format!("{path}: step {}: {e}", i + 1))?;
+        let result = match step {
+            ScriptStep::Input(step) => {
+                app.run_step_observed(step, &mut |app, png| write_frame_png(args, Path::new(png), app), &mut on_tick)
+            }
+            ScriptStep::Swing { swing } => scripted_swing(&mut app, swing.clone(), &mut on_tick),
+        };
+        result.map_err(|e| format!("{path}: step {}: {e}", i + 1))?;
         if let Some(sheet) = &mut sheet
-            && matches!(step, Step::Png { .. } | Step::Mark { .. })
+            && matches!(step, ScriptStep::Input(Step::Png { .. } | Step::Mark { .. }))
         {
             sheet.add(&mut app, label);
         }
@@ -143,6 +174,26 @@ pub fn cmd_play(args: &Args) -> Result<(), String> {
     }
     print_json(&report);
     Ok(())
+}
+
+fn scripted_swing(app: &mut App, swing: Swing, on_tick: &mut dyn FnMut(&mut App)) -> Result<(), String> {
+    if app.world().phase != Phase::Aiming || app.run_screen().is_some() || app.round_screen().is_some() {
+        return Err("a scripted swing requires the ball to be ready in play".into());
+    }
+    app.submit(RoundInput::Swing(swing));
+    loop {
+        let events = app.tick(golf_sim::DT);
+        app.render();
+        on_tick(app);
+        for event in events {
+            if let golf_sim::Event::Rejected { reason } = event {
+                return Err(reason);
+            }
+        }
+        if app.world().phase != Phase::Moving {
+            return Ok(());
+        }
+    }
 }
 
 /// `play --contact`: frames sampled every `every` ticks of the session plus

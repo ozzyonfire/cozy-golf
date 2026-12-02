@@ -183,3 +183,182 @@ impl Fx {
         }
     }
 }
+
+/// Presentation time for Acorn Trail overlays, separate from world ticks.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct RunFx {
+    // A saved walk resumes at the intro of the already selected hole.
+    #[serde(skip)]
+    walk: f32,
+    acorns: Option<AcornChange>,
+    stamps: std::collections::VecDeque<golf_sim::stamps::Stamp>,
+    stamp_age: f32,
+    grove: Option<(u64, f32)>,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct AcornChange {
+    from: u32,
+    to: u32,
+    gain: bool,
+    age: f32,
+}
+
+// Effect lengths use the same 60 Hz frame units as the headless driver.
+pub const WALK_TICKS: u16 = 30;
+pub const WALK_HOP_TICKS: u16 = 15;
+pub const WALK_MAP_TICKS: u16 = 21;
+const ACORN_TICKS: u16 = 36;
+const STAMP_TICKS: u16 = 108;
+const GROVE_TICKS: u16 = 100;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RunFrame {
+    pub walk: Option<u16>,
+    pub acorns: Option<AcornFrame>,
+    pub stamp: Option<(golf_sim::stamps::Stamp, u16)>,
+    pub grove: Option<(u64, u16)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AcornFrame {
+    pub count: u32,
+    pub gain: bool,
+    pub age: u16,
+}
+
+impl RunFx {
+    /// Whether there is any active effect to include in an app snapshot.
+    pub fn is_snapshot_empty(&self) -> bool {
+        self.acorns.is_none() && self.stamps.is_empty() && self.grove.is_none()
+    }
+
+    pub fn walk(&mut self) {
+        self.walk = f32::from(WALK_TICKS);
+    }
+
+    /// Consume a press even while the transition is revealing the intro.
+    pub fn skip_walk(&mut self) -> bool {
+        std::mem::take(&mut self.walk) > 0.0
+    }
+
+    pub fn change_acorns(&mut self, before: u32, after: u32) {
+        let count = self.frame().acorns.map_or(before, |acorns| acorns.count);
+        self.acorns = Some(AcornChange { from: count, to: after, gain: after > before, age: 0.0 });
+    }
+
+    pub fn earn_stamp(&mut self, stamp: golf_sim::stamps::Stamp) {
+        self.stamps.push_back(stamp);
+    }
+
+    pub fn celebrate(&mut self, seed: u64) {
+        self.grove = Some((seed, 0.0));
+    }
+
+    pub fn tick(&mut self, dt: f32) {
+        let ticks = dt / DT;
+        self.walk = (self.walk - ticks).max(0.0);
+        if let Some(AcornChange { age, .. }) = &mut self.acorns {
+            *age += ticks;
+            if *age >= f32::from(ACORN_TICKS) {
+                self.acorns = None;
+            }
+        }
+        if !self.stamps.is_empty() {
+            self.stamp_age += ticks;
+            while !self.stamps.is_empty() && self.stamp_age >= f32::from(STAMP_TICKS) {
+                self.stamps.pop_front();
+                self.stamp_age -= f32::from(STAMP_TICKS);
+            }
+            if self.stamps.is_empty() {
+                self.stamp_age = 0.0;
+            }
+        }
+        if let Some((_, age)) = &mut self.grove {
+            *age += ticks;
+            if *age >= f32::from(GROVE_TICKS) {
+                self.grove = None;
+            }
+        }
+    }
+
+    pub fn frame(&self) -> RunFrame {
+        RunFrame {
+            walk: (self.walk > 0.0).then(|| (f32::from(WALK_TICKS) - self.walk) as u16),
+            acorns: self.acorns.as_ref().map(|&AcornChange { from, to, gain, age }| {
+                let progress = (age / (f32::from(ACORN_TICKS) - 6.0)).min(1.0);
+                let count = (from as f32 + (to as f32 - from as f32) * progress).round() as u32;
+                AcornFrame { count, gain, age: age as u16 }
+            }),
+            stamp: self.stamps.front().map(|&stamp| (stamp, self.stamp_age as u16)),
+            grove: self.grove.map(|(seed, age)| (seed, age as u16)),
+        }
+    }
+}
+
+pub(crate) fn stamp_slide(age: u16, distance: i32) -> i32 {
+    let entrance = age.min(STAMP_TICKS.saturating_sub(age));
+    distance * i32::from(12_u16.saturating_sub(entrance)).pow(2) / 144
+}
+
+pub(crate) fn acorn_offset(acorn: AcornFrame) -> i32 {
+    let t = f32::from(acorn.age) / f32::from(ACORN_TICKS);
+    if acorn.gain {
+        -(44.0 * t * (1.0 - t)).round() as i32
+    } else {
+        (20.0 * t * t + 10.0 * t).round() as i32
+    }
+}
+
+pub(crate) fn grove_bounce(age: u16) -> i32 {
+    let t = f32::from(age) / 60.0;
+    -(11.0 * math::sin(t * 15.0).abs() * (1.0 - t).max(0.0).powi(2)).round() as i32
+}
+
+pub(crate) fn grove_petals(c: &mut Canvas, seed: u64, age: u16, card: crate::hud::Rect) {
+    let mut rng = Rng::new(seed ^ 0x4752_4f56_45);
+    let colors = [crate::palette::YELLOW, GRASS[4], crate::palette::BLOSSOM[4], CREAM];
+    for i in 0..30 {
+        let t = (f32::from(age) - rng.range(0.0, 24.0)) / 60.0;
+        let start = rng.range(-0.67, 0.67);
+        let drift = rng.range(-26.0, 26.0);
+        let fall = rng.range(24.0, 86.0);
+        let phase = rng.range(0.0, std::f32::consts::TAU);
+        if !(0.0..1.25).contains(&t) {
+            continue;
+        }
+        let x = card.x + card.w / 2 + (start * card.w as f32 + drift * t + 7.0 * math::sin(phase + t * 5.0)) as i32;
+        let y = card.y - 14 + (fall * t + 27.0 * t * t) as i32;
+        let color = colors[i % colors.len()];
+        let alpha = ((1.25 - t) * 4.0).min(1.0);
+        if x <= card.x + 4 || x >= card.x + card.w - 5 || y < card.y {
+            let flip = if math::sin(phase + t * 11.0) < 0.0 { -1 } else { 1 };
+            c.rect_blend(x, y, 2, 1, color, alpha);
+            c.rect_blend(x + flip, y + 1, 2, 1, color, alpha);
+            c.blend(x + flip, y + 2, color, alpha);
+        }
+    }
+}
+
+pub(crate) fn trail_iris(c: &mut Canvas, age: u16) {
+    let radius = if age < WALK_MAP_TICKS {
+        f32::from(WALK_MAP_TICKS - age) / f32::from(WALK_MAP_TICKS - WALK_HOP_TICKS)
+    } else {
+        f32::from(age - WALK_MAP_TICKS) / f32::from(WALK_TICKS - WALK_MAP_TICKS)
+    };
+    if radius >= 1.0 {
+        return;
+    }
+    let (w, h) = (c.w as i32, c.h as i32);
+    let (cx, cy) = (w / 2, h / 2);
+    let radius = radius * math::sqrt((cx * cx + cy * cy) as f32);
+    let color = crate::palette::FOREST[0];
+    for y in 0..h {
+        let dy = y - cy;
+        let span = math::sqrt((radius * radius - (dy * dy) as f32).max(0.0)) as i32;
+        let left = (cx - span).max(0);
+        let right = (cx + span).min(w);
+        c.rect(0, y, left, 1, color);
+        c.rect(right, y, w - right, 1, color);
+    }
+}

@@ -79,7 +79,7 @@ pub(super) fn layout(w: i32, h: i32) -> Layout {
     }
 }
 
-pub(super) fn draw(c: &mut Canvas, menu: &Menu, acorns: u32, touch: bool) {
+pub(super) fn draw(c: &mut Canvas, menu: &Menu, acorns: u32, touch: bool, acorn: Option<crate::fx::AcornFrame>) {
     let lay = layout(c.w as i32, c.h as i32);
     let r = lay.card;
     let compact = c.h < 240 && c.w < 380;
@@ -88,13 +88,16 @@ pub(super) fn draw(c: &mut Canvas, menu: &Menu, acorns: u32, touch: bool) {
         large_icon(c, "clubhouse", r.x + r.w / 2, r.y + 14);
     }
     copy(c, r, r.y + if compact { 5 } else { 26 }, "CLUBHOUSE", 2);
+    let balance_y = r.y + if compact { 20 } else { 38 };
+    let display_count = acorn.map_or(acorns, |frame| frame.count);
     copy(
         c,
         r,
-        r.y + if compact { 20 } else { 38 },
-        &format!("{acorns}/{MAX_ACORNS} ACORNS"),
+        balance_y,
+        &format!("{display_count}/{MAX_ACORNS} ACORNS"),
         1,
     );
+    super::acorn_pop(c, r.x + r.w - 12, balance_y, acorn);
 
     for (slot, &b) in lay.cards().iter().enumerate() {
         panel(c, b.x, b.y, b.w, b.h);

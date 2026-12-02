@@ -222,6 +222,7 @@ pub struct App {
     muted: bool,
     run_seed: u64,
     stamp_book: StampBook,
+    run_fx: view::fx::RunFx,
     today: Option<DailyDate>,
     daily_run: Option<DailyRun>,
     daily_bests: BTreeMap<DailyDate, DailyResult>,
@@ -289,6 +290,7 @@ impl App {
             muted: false,
             run_seed: SEED,
             stamp_book: StampBook::default(),
+            run_fx: view::fx::RunFx::default(),
             today: None,
             daily_run: None,
             daily_bests: BTreeMap::new(),
@@ -487,6 +489,7 @@ impl App {
     /// toasts. Returns the sim events of the ticks that ran.
     pub fn tick(&mut self, dt: f32) -> Vec<Event> {
         self.clock += f64::from(dt);
+        self.run_fx.tick(dt);
         if self.run_screen.is_some() {
             if self.toast_text() == Some(view::run::GOAL_TOAST) {
                 self.tick_toast(dt);
@@ -552,6 +555,7 @@ impl App {
     }
 
     fn step_play(&mut self, input: Option<RoundInput>) -> Vec<Event> {
+        let acorns_before = self.run().map(Run::acorns);
         let events = match &mut self.play {
             Play::Run(run) => run.step(input.map(|input| match input {
                 RoundInput::Swing(swing) => RunInput::Swing(swing),
@@ -576,11 +580,19 @@ impl App {
         if let Play::Run(run) = &self.play
             && events.iter().any(|event| matches!(event, Event::Swing { .. } | Event::Holed { .. }))
         {
-            let before = self.stamp_book.earned.len();
-            self.stamp_book.earned.extend(run.new_stamps());
-            if before != self.stamp_book.earned.len() {
+            let mut earned = false;
+            for stamp in run.new_stamps() {
+                if self.stamp_book.earned.insert(stamp) {
+                    self.run_fx.earn_stamp(stamp);
+                    earned = true;
+                }
+            }
+            if earned {
                 self.requests.push(Request::SaveStampBook(self.stamp_book.clone()));
             }
+        }
+        if let Some(before) = acorns_before {
+            self.animate_acorns(before);
         }
         let world = world_of(&self.play);
         self.scene.on_step(world, &events);
@@ -598,6 +610,15 @@ impl App {
     fn emit(&mut self, events: &[Event], ui: &[UiTransition]) {
         if !self.muted {
             self.sounds.extend(sfx::cues(events, ui));
+        }
+    }
+
+    fn animate_acorns(&mut self, before: u32) {
+        if let Some(after) = self.run().map(Run::acorns)
+            && before != after
+        {
+            self.run_fx.change_acorns(before, after);
+            self.emit(&[], &[UiTransition::AcornsChanged { gain: after > before }]);
         }
     }
 
@@ -770,7 +791,11 @@ impl App {
             None => return Err("no item in that slot".into()),
         };
         match &mut self.play {
-            Play::Run(run) => run.apply(RunInput::UseItem { slot })?,
+            Play::Run(run) => {
+                let before = run.acorns();
+                run.apply(RunInput::UseItem { slot })?;
+                self.animate_acorns(before);
+            }
             Play::Hole { world, pouch } => {
                 world.use_item(effect)?;
                 pouch.remove(slot);
@@ -1025,7 +1050,10 @@ impl App {
         if let (Play::Run(run), Some(screen)) = (&self.play, self.run_screen) {
             let daily_end = self.daily_end(run, screen);
             let goal_toast = self.toast_text() == Some(view::run::GOAL_TOAST);
-            return self.scene.render_run(run, screen, self.touch_mode, daily_end, goal_toast, &mut self.course, layer);
+            return self.scene.render_run(
+                run, screen, self.touch_mode, daily_end, goal_toast, self.run_fx.frame(),
+                &mut self.course, layer,
+            );
         }
         if self.round_screen == Some(RoundScreen::Stamps) {
             let world = world_of(&self.play);
@@ -1038,7 +1066,7 @@ impl App {
         }
         let ui = self.ui();
         match &self.play {
-            Play::Run(run) => self.scene.render_run_play(run, &ui, &mut self.course, layer),
+            Play::Run(run) => self.scene.render_run_play(run, &ui, self.run_fx.frame(), &mut self.course, layer),
             Play::Round(r) => {
                 self.scene.render_world(r.world(), &ui, &mut self.course);
                 self.scene.render_ui(r.world(), &ui, layer)

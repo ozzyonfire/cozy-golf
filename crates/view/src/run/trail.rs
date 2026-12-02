@@ -2,7 +2,8 @@
 
 use golf_sim::run::{Goal, HOLES, Modifier, Run, TrailNode, TrailNodeKind};
 
-use super::{goal_label, icon, short_reward};
+use super::{acorn_pop, goal_label, icon, short_reward};
+use crate::fx::{RunFrame, WALK_HOP_TICKS};
 use crate::art::Art;
 use crate::hud::Rect;
 use crate::palette::{CREAM, DIRT, FOREST, GRASS, PUTTING, SAND, WATER, YELLOW};
@@ -13,15 +14,20 @@ pub(super) struct Menu {
     rows: Vec<Vec<TrailNode>>,
     path: Vec<usize>,
     choices: Vec<usize>,
+    destination: Option<usize>,
 }
 
 impl Menu {
-    pub(super) fn new(run: &Run) -> Option<Self> {
-        Some(Self {
-            rows: run.trail()?.to_vec(),
-            path: run.trail_path().to_vec(),
-            choices: run.reachable_nodes().to_vec(),
-        })
+    pub(super) fn new(run: &Run, walking: bool) -> Option<Self> {
+        let rows = run.trail()?;
+        let mut path = run.trail_path().to_vec();
+        let destination = if walking { path.pop() } else { None };
+        let choices = if walking {
+            rows[path.len() - 1][path[path.len() - 1]].next.clone()
+        } else {
+            run.reachable_nodes().to_vec()
+        };
+        Some(Self { rows: rows.to_vec(), path, choices, destination })
     }
 }
 
@@ -133,7 +139,7 @@ pub(super) fn choice_goals<'a>(
     })
 }
 
-pub(super) fn draw(c: &mut Canvas, menu: &Menu, index: usize, acorns: u32, touch: bool) {
+pub(super) fn draw(c: &mut Canvas, menu: &Menu, index: usize, acorns: u32, touch: bool, fx: RunFrame) {
     let goals = choice_goals(&menu.rows, menu.path.len(), &menu.choices);
     let goal_lines = choice_goals(&menu.rows, menu.path.len(), &menu.choices).count();
     let layout = Layout::new(c.w, c.h, menu.rows.len(), goal_lines);
@@ -145,6 +151,7 @@ pub(super) fn draw(c: &mut Canvas, menu: &Menu, index: usize, acorns: u32, touch
         round::centered(c, b, b.y + 8, "ACORN TRAIL", DIRT[1], 2);
         font::draw(c, b.x + 13, b.y + 10, &status, DIRT[2], 1);
         icon(c, "acorn", b.x + b.w - 31, b.y + 12);
+        acorn_pop(c, b.x + b.w - 31, b.y + 12, fx.acorns);
         font::draw(c, b.x + b.w - 24, b.y + 10, &acorns.to_string(), DIRT[1], 1);
     } else {
         round::centered(c, b, b.y + 8, "ACORN TRAIL", DIRT[1], 2);
@@ -153,6 +160,7 @@ pub(super) fn draw(c: &mut Canvas, menu: &Menu, index: usize, acorns: u32, touch
         c.blit(sprig, center + 53, b.y + 13, true);
         font::draw(c, center - 30, b.y + 22, &status, DIRT[2], 1);
         icon(c, "acorn", center + 13, b.y + 24);
+        acorn_pop(c, center + 13, b.y + 24, fx.acorns);
         font::draw(c, center + 20, b.y + 22, &acorns.to_string(), DIRT[1], 1);
     }
 
@@ -182,8 +190,21 @@ pub(super) fn draw(c: &mut Canvas, menu: &Menu, index: usize, acorns: u32, touch
     for (row, nodes) in menu.rows.iter().enumerate() {
         for (column, node) in nodes.iter().enumerate() {
             let stop = menu.stop(row, column);
-            draw_node(c, rect(row, column), node, stop, layout.compact);
+            draw_node(c, rect(row, column), node, stop, layout.compact, menu.destination.is_none());
         }
+    }
+
+    if let (Some(next), Some(age)) = (menu.destination, fx.walk) {
+        let row = menu.path.len() - 1;
+        let column = menu.path[row];
+        let from = badge_center(rect(row, column));
+        let to = badge_center(rect(row + 1, next));
+        let bend = if (row + column) % 2 == 0 { 1.0 } else { -1.0 };
+        let t = (f32::from(age) / f32::from(WALK_HOP_TICKS)).min(1.0);
+        let (x, y) = path_point(from, to, bend, t);
+        let hop = 7.0 * golf_sim::math::sin(t * std::f32::consts::TAU).abs();
+        c.ellipse((x, y + 3.0), 4.0, 1.5, DIRT[3], 0.72);
+        icon(c, "trail_golfer", x.round() as i32, (y - hop).round() as i32);
     }
 
     let hint = if touch {
@@ -215,26 +236,24 @@ pub(super) fn draw(c: &mut Canvas, menu: &Menu, index: usize, acorns: u32, touch
 }
 
 fn footpath(c: &mut Canvas, from: Rect, to: Rect, bend: f32, color: Rgba) {
-    let (ax, ay) = badge_center(from);
-    let (bx, by) = badge_center(to);
-    let dx = (bx - ax) as f32;
-    let dy = (by - ay) as f32;
+    let a = badge_center(from);
+    let b = badge_center(to);
+    let dx = (b.0 - a.0) as f32;
+    let dy = (b.1 - a.1) as f32;
     let steps = ((dx * dx + dy * dy).sqrt() / 4.7).ceil() as i32;
     for step in 1..steps {
-        let t = step as f32 / steps as f32;
-        let arc = 4.0 * t * (1.0 - t);
-        let x = ax as f32 + dx * t + bend * 7.0 * arc;
-        let sway = bend * (dx.abs() * 0.05).min(dy.abs() * 0.18);
-        let eased = t + 0.4 * t * (1.0 - t) * (2.0 * t - 1.0);
-        let y = ay as f32 + dy * eased + sway * arc;
-        c.rect(
-            x.round() as i32,
-            y.round() as i32,
-            2,
-            1 + i32::from(step % 3 == 0),
-            color,
-        );
+        let (x, y) = path_point(a, b, bend, step as f32 / steps as f32);
+        c.rect(x.round() as i32, y.round() as i32, 2, 1 + i32::from(step % 3 == 0), color);
     }
+}
+
+fn path_point((ax, ay): (i32, i32), (bx, by): (i32, i32), bend: f32, t: f32) -> (f32, f32) {
+    let dx = (bx - ax) as f32;
+    let dy = (by - ay) as f32;
+    let arc = 4.0 * t * (1.0 - t);
+    let sway = bend * (dx.abs() * 0.05).min(dy.abs() * 0.18);
+    let eased = t + 0.4 * t * (1.0 - t) * (2.0 * t - 1.0);
+    (ax as f32 + dx * t + bend * 7.0 * arc, ay as f32 + dy * eased + sway * arc)
 }
 
 fn badge_center(r: Rect) -> (i32, i32) {
@@ -251,7 +270,7 @@ fn clipped_rect(c: &mut Canvas, r: Rect, color: Rgba) {
     }
 }
 
-fn draw_node(c: &mut Canvas, r: Rect, node: &TrailNode, stop: Stop, compact: bool) {
+fn draw_node(c: &mut Canvas, r: Rect, node: &TrailNode, stop: Stop, compact: bool, golfer_here: bool) {
     let (x, y) = badge_center(r);
     let (rim, fill, ink) = match stop {
         Stop::Here => (DIRT[3], SAND[3], DIRT[1]),
@@ -290,7 +309,7 @@ fn draw_node(c: &mut Canvas, r: Rect, node: &TrailNode, stop: Stop, compact: boo
         Stop::Stamped => Some([DIRT[2], SAND[0], SAND[2]]),
         _ => None,
     };
-    if stop == Stop::Here && sprite == "trail_flag" {
+    if golfer_here && stop == Stop::Here && sprite == "trail_flag" {
         icon(c, "trail_golfer", x, y);
     } else {
         stamp(c, sprite, x, y, faded);

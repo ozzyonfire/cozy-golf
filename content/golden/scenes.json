@@ -113,6 +113,16 @@
    "args": ["run", "--screen", "route", "--seed", "1", "--size", "146x316", "--touch", "true"]},
   {"name": "offer_iphone_zoom_max", "about": "Offer cards at iPhone physical size, course zoomed in",
    "args": ["run", "--screen", "offer", "--seed", "1", "--screen-size", "1170x2532", "--zoom", "max", "--touch", "true"]},
+  {"name": "trail_walk_195x422", "about": "The golfer mid-hop along a dotted trail path",
+   "args": ["play", "--screen", "map", "--seed", "5", "--script", "content/scripts/trail_walk.json", "--size", "195x422", "--touch", "true"]},
+  {"name": "trail_acorn_gain_195x422", "about": "The offer balance counts up as the acorn pops",
+   "args": ["play", "--screen", "runstatus", "--seed", "5", "--hole-index", "0", "--caddie", "badger", "--strokes", "1", "--script", "content/scripts/trail_acorn_gain.json", "--size", "195x422", "--touch", "true"]},
+  {"name": "trail_acorn_loss_146x316", "about": "The live balance counts down as an acorn falls",
+   "args": ["play", "--screen", "runstatus", "--seed", "5", "--hole-index", "0", "--caddie", "badger", "--strokes", "1", "--script", "content/scripts/trail_acorn_loss.json", "--size", "146x316", "--touch", "true"]},
+  {"name": "trail_stamp_toast_146x316", "about": "The Shot Sampler toast slides in after the third shot type",
+   "args": ["play", "--screen", "runstatus", "--seed", "5", "--hole-index", "0", "--script", "content/scripts/trail_stamp_toast.json", "--size", "146x316", "--touch", "true"]},
+  {"name": "trail_grove_celebration_480x270", "about": "Petals drift around the bouncing Grove banner",
+   "args": ["play", "--screen", "runstatus", "--seed", "1", "--hole-index", "8", "--strokes", "2", "--script", "content/scripts/trail_grove_celebration.json", "--size", "480x270"]},
   {"name": "tee_aim_iphone_zoom_max", "about": "Tee aim at iPhone physical size, course zoomed in, HUD at the default scale",
    "args": ["run", "--hole", "content/holes/01_willow_bend.json", "--preview", "{\"club\":\"driver\",\"power\":0.8}", "--screen-size", "1170x2532", "--zoom", "max", "--touch", "true"]}
 ]

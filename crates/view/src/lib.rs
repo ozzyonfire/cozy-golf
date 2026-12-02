@@ -482,17 +482,23 @@ impl Scene {
         touch: bool,
         daily_end: Option<run::DailyEnd>,
         goal_toast: bool,
+        effects: fx::RunFrame,
         out: &mut Canvas,
         layer: display::Layer,
     ) -> bool {
-        self.render_world(run.world(), &Ui::idle(run.world()), out);
-        self.update_overlay(layer, Overlay::RunMenu(run::Menu::new(run, screen, touch, daily_end, goal_toast)))
+        // Hold the departing map's course layer until the iris covers it.
+        if effects.walk.is_none_or(|age| age >= fx::WALK_MAP_TICKS) {
+            self.render_world(run.world(), &Ui::idle(run.world()), out);
+        }
+        let menu = run::Menu::new(run, screen, touch, daily_end, goal_toast, effects);
+        self.update_overlay(layer, Overlay::RunMenu(menu))
     }
 
     pub fn render_run_play(
         &mut self,
         run: &golf_sim::run::Run,
         ui: &Ui,
+        effects: fx::RunFrame,
         out: &mut Canvas,
         layer: display::Layer,
     ) -> bool {
@@ -503,7 +509,7 @@ impl Scene {
                 hud: hud::State::new(run.world(), ui)
                     .with_modifier(run.modifier())
                     .with_toast(if goal_toast { None } else { ui.toast.as_deref() }),
-                status: run::Status::new(run, goal_toast),
+                status: run::Status::new(run, goal_toast, effects),
             }
         } else {
             Overlay::Hidden
