@@ -62,11 +62,11 @@ commands:
       --date shows the Daily Trail entry on the title screen.
 
   run --screen stamps [--stamps ID,ID | --stamp-book FILE] [--size WxH] [--png FILE]
-  run --screen runstart|offer|route|map|clubhouse|runintro|runstatus|runend [--seed N | --date YYYY-MM-DD] [--replay FILE] [--png FILE]
+  run --screen runstart|caddie|offer|route|map|clubhouse|runintro|runstatus|runend [--seed N | --date YYYY-MM-DD] [--replay FILE] [--png FILE]
   run --screen runintro|runstatus|runend --hole-index 0..8 [--seed N | --date YYYY-MM-DD] [--png FILE]
       --strokes N plays up to N strokes on a staged runstatus hole.
       [--size WxH | --screen-size WxH] [--zoom min|max|OFFSET]
-      Stage a run screen, optionally using a saved replay. For runstatus, --items ID[,ID]
+      Stage a run screen with optional --caddie ID or a saved replay. For runstatus, --items ID[,ID]
       stages the pouch and --pouch-focus SLOT opens its tooltip (zero-based).
 
   play --script FILE [--hole FILE | --state FILE] [--dump-state FILE] [--seed N]
@@ -88,7 +88,7 @@ commands:
       Without --hole it starts at the title screen with the whole course; --seed
       sets the Acorn Trail seed. --date YYYY-MM-DD enables Daily Trail. Prints the state after each step.
 
-  runsim [--seed N | --date YYYY-MM-DD] [--skill novice|casual|good|perfect] [--picks first|random|relic|club|item] [--stamps ID,ID | --stamp-book FILE] [--out FILE]
+  runsim [--seed N | --date YYYY-MM-DD] [--skill novice|casual|good|perfect] [--picks first|random|relic|club|item] [--caddie ID] [--stamps ID,ID | --stamp-book FILE] [--out FILE]
   runsim --replay FILE
       Autoplay or replay Acorn Trail and report scores, picks and item activity.
 
@@ -566,7 +566,7 @@ fn cmd_validate(args: &Args) -> Result<(), String> {
         Ok(c) => {
             ok.push(format!("clubs.json ({} clubs)", c.len()));
             match run::load_content(args, &c) {
-                Ok(data) => ok.push(format!("run.json ({} rewards)", data.upgrades().len())),
+                Ok(data) => ok.push(format!("run.json ({} rewards, {} caddies)", data.upgrades().len(), data.caddies().len())),
                 Err(e) => {
                     eprintln!("{e}");
                     errors += 1;
@@ -737,7 +737,7 @@ fn cmd_run(args: &Args) -> Result<(), String> {
     let loaded = state::load(args)?;
     if let Some(screen) = args.get("screen").filter(|s| *s != "relief" && loaded.is_none()) {
         return match screen {
-            "runstart" | "offer" | "route" | "map" | "clubhouse" | "runintro" | "runstatus" | "runend" => run::stage(args, screen),
+            "runstart" | "caddie" | "offer" | "route" | "map" | "clubhouse" | "runintro" | "runstatus" | "runend" => run::stage(args, screen),
             _ => round::stage(args, screen),
         };
     }

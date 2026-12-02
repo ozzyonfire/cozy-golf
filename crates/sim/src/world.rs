@@ -1,6 +1,7 @@
 //! The deterministic world: `step(input) -> events`, one fixed 60 Hz tick at a time.
 //! Same hole + clubs + seed + inputs ⇒ same result, on every platform.
 
+use crate::content::CaddiePerk;
 use crate::relief::{Pending, ReliefChoice, ReliefOptions, ReliefReason, ReliefTaken};
 use crate::content::{Club, ClubTuning, Hole, ItemEffect, Relic, Surface};
 use crate::lie::{Stance, StanceSlope};
@@ -168,6 +169,9 @@ pub struct World {
     tuning: Vec<(String, ClubTuning)>,
     relics: Vec<Relic>,
     dry_raincap: bool,
+    caddie_perk: Option<CaddiePerk>,
+    putted: bool,
+    first_putt_grip: bool,
     water_skip_used: bool,
     mulligan_used: bool,
     soft_bounce_used: bool,
@@ -186,6 +190,8 @@ pub(crate) struct ShotStart {
     strokes: u32,
     water_skip_used: bool,
     mulligan_used: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    putted: bool,
 }
 
 /// The physics state needed between shots. The caller supplies the hole and
@@ -205,6 +211,8 @@ pub struct RestState {
     previous_shot: Option<ShotStart>,
     water_skip_used: bool,
     mulligan_used: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    putted: bool,
 }
 
 /// Machine-readable view of the state, for the driver / tests / agents.
@@ -282,6 +290,7 @@ impl World {
             previous_shot: self.previous_shot,
             water_skip_used: self.water_skip_used,
             mulligan_used: self.mulligan_used,
+            putted: self.putted,
         })
     }
 
@@ -302,6 +311,7 @@ impl World {
         self.previous_shot = state.previous_shot;
         self.water_skip_used = state.water_skip_used;
         self.mulligan_used = state.mulligan_used;
+        self.putted = state.putted;
         Ok(())
     }
 
@@ -331,6 +341,9 @@ impl World {
             tuning: Vec::new(),
             relics: Vec::new(),
             dry_raincap: false,
+            caddie_perk: None,
+            putted: false,
+            first_putt_grip: false,
             water_skip_used: false,
             mulligan_used: false,
             soft_bounce_used: false,
@@ -364,6 +377,10 @@ impl World {
         self.tuning = tuning;
         self.relics = relics;
         self
+    }
+
+    pub(crate) fn set_caddie_perk(&mut self, perk: Option<CaddiePerk>) {
+        self.caddie_perk = perk;
     }
 
     pub(crate) fn with_dry_raincap(mut self, enabled: bool) -> Self {
@@ -400,10 +417,13 @@ impl World {
     pub fn shot_wind(&self) -> V3 {
         if self.shot_item == Some(ItemEffect::StillAir) {
             V3::ZERO
-        } else if self.relic_available(Relic::HeavyBall) {
-            self.wind * 0.5
         } else {
-            self.wind
+            let wind = if let Some(CaddiePerk::Wind { scale }) = self.caddie_perk {
+                self.wind * scale
+            } else {
+                self.wind
+            };
+            if self.relic_available(Relic::HeavyBall) { wind * 0.5 } else { wind }
         }
     }
 
@@ -432,6 +452,7 @@ impl World {
                 self.strokes = start.strokes;
                 self.water_skip_used = start.water_skip_used;
                 self.mulligan_used = start.mulligan_used;
+                self.putted = start.putted;
                 self.water_entry = None;
                 self.shot_ticks = 0;
                 self.curve = 0.0;
@@ -446,6 +467,7 @@ impl World {
         let surface = match (self.shot_item, self.surface()) {
             (Some(ItemEffect::SandRake), Surface::Sand)
             | (Some(ItemEffect::LuckyTee), Surface::Rough | Surface::SecondCut | Surface::ThickRough) => Surface::Fairway,
+            (_, Surface::Sand | Surface::ThickRough) if self.caddie_perk == Some(CaddiePerk::RoughLie) => Surface::Rough,
             (_, surface) => surface,
         };
         let (_, gx, gy) = self.hole.ground_grad(self.ball.pos.x, self.ball.pos.y);
@@ -647,10 +669,13 @@ impl World {
             strokes: self.strokes,
             water_skip_used: self.water_skip_used,
             mulligan_used: self.mulligan_used,
+            putted: self.putted,
         });
         self.soft_bounce_used = false;
         let miss = s.accuracy.clamp(-1.0, 1.0);
         let is_putter = club.launch_deg == 0.0;
+        self.first_putt_grip = is_putter && !self.putted && self.caddie_perk == Some(CaddiePerk::FirstPuttGrip);
+        self.putted |= is_putter && self.caddie_perk == Some(CaddiePerk::FirstPuttGrip);
         self.shot_type = s.shot_type.for_loft(club.launch_deg);
         let lie = self.stance(club.launch_deg, s.aim_deg, self.shot_type).lie;
         let slope = lie.slope_effect;
@@ -959,7 +984,7 @@ impl World {
     fn friction(&self, surface: Surface) -> f32 {
         let scale = match surface {
             Surface::Sand if self.relic_available(Relic::SandGlide) => 0.55,
-            Surface::Green if self.relic_available(Relic::GreenGrip) => 1.45,
+            Surface::Green if self.first_putt_grip || self.relic_available(Relic::GreenGrip) => 1.45,
             _ => 1.0,
         };
         surface.params().roll_friction * self.roll_scale * scale * self.hole.friction_scale(surface)
@@ -1514,6 +1539,45 @@ mod tests {
         let soft = fixture(row, [0.0, 0.0], vec![Relic::SoftBounce]).simulate(&swing);
         assert_eq!(soft.contact(), baseline.contact());
         assert!(soft.end.ball.pos.x < baseline.end.ball.pos.x - 0.1, "baseline {:?} soft {:?}", baseline.events, soft.events);
+    }
+
+    #[test]
+    fn badger_uses_a_rough_stance_and_preserves_the_ground() {
+        for (tile, surface) in [('S', Surface::Sand), ('H', Surface::ThickRough)] {
+            let row = format!("FT{tile}{tile}{tile}{tile}G");
+            let mut world = fixture(&row, [0.0, 0.0], vec![]);
+            world.ball.pos = world.hole.on_ground(3.5, 1.5);
+            assert_eq!(world.surface(), surface);
+            let friction = world.friction(surface);
+            world.set_caddie_perk(Some(CaddiePerk::RoughLie));
+            assert_eq!(world.stance(24.0, 0.0, ShotType::Normal).surface, Surface::Rough);
+            assert_eq!(world.surface(), surface);
+            assert_eq!(world.friction(surface), friction);
+        }
+    }
+
+    #[test]
+    fn rabbit_grips_only_the_first_putt_and_restores_it_with_a_mulligan() {
+        let row = "FTFGGGGGGGGGG";
+        let mut normal = fixture(row, [0.0, 0.0], vec![]);
+        normal.ball.pos = normal.hole.on_ground(5.5, 1.5);
+        let mut rabbit = normal.clone();
+        rabbit.set_caddie_perk(Some(CaddiePerk::FirstPuttGrip));
+        let putt = shot("putter", 0.45);
+        let plain_end = normal.simulate(&putt).end;
+        let mut first = rabbit.simulate(&putt).end;
+        assert!(first.ball.pos.x < plain_end.ball.pos.x);
+        let mut moss = normal.clone().with_upgrades(vec![], vec![Relic::GreenGrip]);
+        assert_eq!(first.ball.pos, moss.simulate(&putt).end.ball.pos);
+        moss.set_caddie_perk(Some(CaddiePerk::FirstPuttGrip));
+        assert_eq!(first.ball.pos, moss.simulate(&putt).end.ball.pos);
+
+        let mut restored = rabbit.clone();
+        restored.restore_rest(first.rest_state().unwrap()).unwrap();
+        normal.ball.pos = first.ball.pos;
+        assert_eq!(restored.simulate(&putt).end.ball.pos, normal.simulate(&putt).end.ball.pos);
+        first.use_item(ItemEffect::Mulligan).unwrap();
+        assert_eq!(first.simulate(&putt).end.ball.pos, rabbit.simulate(&putt).end.ball.pos);
     }
 
     #[test]

@@ -1,4 +1,25 @@
 {
+  "caddies": [
+    {
+      "id": "heron", "name": "Heron",
+      "perk_text": "Half wind", "quirk_text": "Start with 8 acorns",
+      "perk": { "type": "wind", "scale": 0.5 },
+      "quirk": { "type": "starting_acorns", "count": 8 }
+    },
+    {
+      "id": "badger", "name": "Badger",
+      "perk_text": "Sand and thick rough play rough", "quirk_text": "Shop prices +1",
+      "perk": { "type": "rough_lie" },
+      "quirk": { "type": "shop_surcharge", "acorns": 1 }
+    },
+    {
+      "id": "rabbit", "name": "Rabbit",
+      "perk_text": "Extra grip on first putt", "quirk_text": "Driver carry -5%",
+      "perk": { "type": "first_putt_grip" },
+      "quirk": { "type": "driver_carry", "scale": 0.95 },
+      "requires_stamp": "birdie"
+    }
+  ],
   "upgrades": [
     {"id":"long_driver","name":"Long Driver","description":"More carry, wider misses","reward":{"type":"club","base":"driver","speed_scale":1.15,"miss_scale":1.35,"roll_scale":1.0}},
     {"id":"steady_iron","name":"Steady Iron","description":"Tighter aim and less curve","reward":{"type":"club","base":"iron","speed_scale":1.0,"miss_scale":0.45,"roll_scale":1.0}},

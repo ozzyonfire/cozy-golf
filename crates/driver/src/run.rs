@@ -31,6 +31,13 @@ pub fn load_content(args: &Args, clubs: &[Club]) -> Result<RunContent, String> {
             ));
         }
     }
+    for caddie in data.caddies() {
+        for id in [caddie.id.clone(), format!("{}_mini", caddie.id)] {
+            if art.get_sprite(&id).is_none() {
+                return Err(format!("content/art/sprites.txt: missing caddie sprite '{id}'"));
+            }
+        }
+    }
     for stamp in Stamp::ALL {
         if art.get_sprite(stamp.icon()).is_none() {
             return Err(format!("content/art/sprites.txt: missing sprite '{}'", stamp.icon()));
@@ -128,6 +135,10 @@ impl RunLog {
         let hole = run.index();
         let before = run.acorns();
         match input {
+            RunInput::ChooseCaddie { .. } => {
+                run.apply(input)?;
+                self.opening_acorns[0] = run.acorns();
+            }
             RunInput::Choose { index } => {
                 let offers: Vec<_> = run.offers().map(|u| u.id.clone()).collect();
                 run.apply(input)?;
@@ -194,12 +205,12 @@ fn setup(args: &Args) -> Result<(Run, RunLog), String> {
     let clubs = load_clubs(args)?;
     let content = load_content(args, &clubs)?;
     let mut run = if let Some(replay) = &replay {
-        if args.get("stamps").is_some() || args.get("stamp-book").is_some() {
-            return Err("the replay already supplies the starting stamp book".into());
+        if ["stamps", "stamp-book", "caddie"].iter().any(|key| args.get(key).is_some()) {
+            return Err("the replay already supplies the starting stamp book and caddie choice".into());
         }
         Run::from_replay_start(replay, &clubs, content)
     } else if let Some(date) = daily {
-        Run::with_stamp_book(date.seed(), &clubs, content, StampBook::default())
+        Run::daily(date.seed(), &clubs, content)
     } else {
         Run::with_stamp_book(args.num("seed", 1)?, &clubs, content, stamp_book(args)?)
     }.map_err(report_diags)?;
@@ -330,7 +341,29 @@ fn play_hole_until(run: &mut Run, skill: Skill, strokes: u32) -> Result<(), Stri
     Ok(())
 }
 
-fn play_run(run: &mut Run, log: &mut RunLog, skill: Skill, policy: &str) -> Result<(), String> {
+fn choose_caddie(run: &mut Run, log: &mut RunLog, policy: &str, requested: Option<&str>) -> Result<(), String> {
+    let available: Vec<_> = run.caddies().enumerate()
+        .filter_map(|(index, (card, lock))| lock.is_none().then_some((index, card.id.as_str())))
+        .collect();
+    let lookup = |id| available.iter().find(|&&(_, candidate)| candidate == id).map(|&(index, _)| index);
+    let index = if let Some(id) = requested {
+        lookup(id).ok_or_else(|| format!("--caddie: unknown or locked caddie '{id}'"))?
+    } else if policy == "random" {
+        let mut rng = Rng::new(run.world().seed ^ 0x4341_4444_4945);
+        available[(rng.next_u64() % available.len() as u64) as usize].0
+    } else {
+        match policy {
+            "club" => lookup("badger"),
+            "item" => lookup("rabbit").or_else(|| lookup("badger")),
+            "relic" => lookup("rabbit"),
+            _ => None,
+        }.unwrap_or(0)
+    };
+    log.apply(run, RunInput::ChooseCaddie { index })
+}
+
+fn play_run(run: &mut Run, log: &mut RunLog, skill: Skill, policy: &str, caddie: Option<&str>) -> Result<(), String> {
+    choose_caddie(run, log, policy, caddie)?;
     let mut rng = Rng::new(run.world().seed ^ 0x524F_5554_4550_4943);
     let mut shop_rng = Rng::new(run.world().seed ^ 0x5348_4F50_5049_434B);
     while !run.is_finished() {
@@ -362,7 +395,7 @@ pub fn simulate(args: &Args) -> Result<(), String> {
     }
     let (mut run, mut log) = setup(args)?;
     if args.get("replay").is_none() {
-        play_run(&mut run, &mut log, skill, policy)?;
+        play_run(&mut run, &mut log, skill, policy, args.get("caddie"))?;
     }
     let replay = run.replay();
     if let Some(path) = args.get("out") {
@@ -379,6 +412,7 @@ fn total_vs_par(run: &Run) -> i64 {
 
 struct SeedResult {
     seed: u64,
+    caddie: String,
     stamps: Vec<Stamp>,
     completed: bool,
     hole: usize,
@@ -397,12 +431,14 @@ fn play_seed(
     book: &StampBook,
     skill: Skill,
     policy: &str,
+    caddie: Option<&str>,
 ) -> Result<SeedResult, String> {
     let mut run = Run::with_stamp_book(seed, clubs, content.clone(), book.clone()).map_err(report_diags)?;
     let mut log = RunLog::new(&run);
-    play_run(&mut run, &mut log, skill, policy)?;
+    play_run(&mut run, &mut log, skill, policy, caddie)?;
     Ok(SeedResult {
         seed,
+        caddie: run.caddie().expect("automated caddie choice").id.clone(),
         stamps: run.new_stamps().collect(),
         completed: run.phase() == RunPhase::Complete,
         hole: run.index() + 1,
@@ -432,9 +468,13 @@ fn batch(args: &Args, seeds: &str, skill: Skill, policy: &str) -> Result<(), Str
     let clubs = load_clubs(args)?;
     let content = load_content(args, &clubs)?;
     let book = stamp_book(args)?;
+    let requested = args.get("caddie");
     let workers = count.min(std::thread::available_parallelism().map_or(1, usize::from));
 
     let mut histogram = BTreeMap::new();
+    let mut caddies: BTreeMap<_, _> = content.caddies().iter()
+        .map(|card| (card.id.as_str(), (0, 0)))
+        .collect();
     let mut stamps_earned = BTreeMap::new();
     let mut completed = 0;
     let mut acorns = 0.0;
@@ -459,7 +499,7 @@ fn batch(args: &Args, seeds: &str, skill: Skill, policy: &str) -> Result<(), Str
                     (first + worker as u64..=last)
                         .step_by(workers)
                         .map(|seed| {
-                            play_seed(seed, clubs, content, book, skill, policy)
+                            play_seed(seed, clubs, content, book, skill, policy, requested)
                                 .map_err(|err| format!("runsim seed {seed}: {err}"))
                         })
                         .collect::<Result<Vec<_>, _>>()
@@ -469,6 +509,9 @@ fn batch(args: &Args, seeds: &str, skill: Skill, policy: &str) -> Result<(), Str
         for handle in handles {
             for result in handle.join().map_err(|_| "runsim worker panicked")?? {
                 completed += usize::from(result.completed);
+                let (runs, finishes) = caddies.get_mut(result.caddie.as_str()).unwrap();
+                *runs += 1;
+                *finishes += usize::from(result.completed);
                 *histogram.entry(result.hole).or_insert(0) += 1;
                 scores.push(result.vs_par);
                 stamps_earned.insert(result.seed, result.stamps);
@@ -507,9 +550,14 @@ fn batch(args: &Args, seeds: &str, skill: Skill, policy: &str) -> Result<(), Str
             )
         })
         .collect();
+    let caddies: BTreeMap<_, _> = caddies.into_iter().map(|(id, (runs, completed))| {
+        let rate = (runs > 0).then(|| completed as f64 / runs as f64);
+        (id, json!({ "runs": runs, "completed": completed, "completion_rate": rate }))
+    }).collect();
     println!(
         "{}",
         json!({
+            "caddies": caddies,
             "seeds": { "first": first, "last": last },
             "skill": skill,
             "picks": policy,
@@ -574,10 +622,11 @@ fn report(run: &Run, log: &RunLog, seed: u64) -> serde_json::Value {
     let reason = match run.phase() {
         RunPhase::Complete => Some("completed"),
         RunPhase::AcornsSpent => Some("out_of_acorns"),
-        RunPhase::Playing | RunPhase::Offer | RunPhase::Route | RunPhase::Clubhouse | RunPhase::Ready => None,
+        _ => None,
     };
     json!({
         "seed": seed,
+        "caddie": run.caddie().map(|card| &card.id),
         "end": reason.map(|reason| json!({
             "hole": run.index() + 1,
             "name": run.world().hole.name,
@@ -586,6 +635,7 @@ fn report(run: &Run, log: &RunLog, seed: u64) -> serde_json::Value {
         })),
         "phase": run.phase(),
         "acorns": run.acorns(),
+        "starting_acorns": log.opening_acorns[0],
         "holes_reached": run.index() + 1,
         "holes_completed": run.scores().iter().filter(|s| s.strokes.is_some()).count(),
         "total": run.total(),
@@ -611,6 +661,7 @@ fn report(run: &Run, log: &RunLog, seed: u64) -> serde_json::Value {
 pub fn stage(args: &Args, name: &str) -> Result<(), String> {
     let screen = match name {
         "runstart" => Some(Screen::Start),
+        "caddie" => Some(Screen::Caddie),
         "offer" => Some(Screen::Offer),
         "route" | "map" => Some(Screen::Route),
         "clubhouse" => Some(Screen::Clubhouse),
@@ -619,6 +670,15 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
         _ => None,
     };
     let (mut run, mut log) = setup(args)?;
+    if screen == Some(Screen::Caddie) && args.get("caddie").is_some() {
+        return Err("--screen caddie shows the choice before selection; omit --caddie".into());
+    }
+    let show_opening = matches!(screen, Some(Screen::Caddie | Screen::Start));
+    if run.phase() == RunPhase::Caddie && (!show_opening || args.get("caddie").is_some())
+        && args.get("replay").is_none()
+    {
+        choose_caddie(&mut run, &mut log, "first", args.get("caddie"))?;
+    }
     if args.get("hole-index").is_some() {
         let index = args.num("hole-index", 0usize)?;
         if index >= HOLES || args.get("replay").is_some()
@@ -661,7 +721,7 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
                 choose_route(&mut run, "first", &mut log, &mut rng)?;
             }
         }
-    } else if args.get("replay").is_none() && screen != Some(Screen::Start) {
+    } else if args.get("replay").is_none() && !show_opening {
         let mut rng = Rng::new(0);
         play_hole(&mut run, Skill::Perfect)?;
         if screen != Some(Screen::Offer) && run.phase() == RunPhase::Offer {
@@ -684,7 +744,8 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
         }
     }
     let valid = match screen {
-        Some(Screen::Start) => run.replay().inputs.is_empty(),
+        Some(Screen::Start) => run.index() == 0 && run.world().strokes == 0,
+        Some(Screen::Caddie) => run.phase() == RunPhase::Caddie,
         Some(Screen::Offer) => run.phase() == RunPhase::Offer,
         Some(Screen::Route) => run.phase() == RunPhase::Route,
         Some(Screen::Clubhouse) => run.phase() == RunPhase::Clubhouse,
@@ -708,6 +769,11 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
         summary["current_row"] = json!(run.trail_row());
         summary["current_node"] = json!(run.current_node());
         summary["reachable_nodes"] = json!(run.reachable_nodes());
+    }
+    if screen == Some(Screen::Caddie) {
+        summary["caddie_choices"] = json!(run.caddies().map(|(card, lock)| {
+            json!({ "id": card.id, "requires_stamp": lock })
+        }).collect::<Vec<_>>());
     }
     summary["offers"] = json!(run.offers().map(|u| &u.id).collect::<Vec<_>>());
     summary["route_options"] = json!(run.routes().collect::<Vec<_>>());

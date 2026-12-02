@@ -248,16 +248,17 @@ impl App {
             self.requests.push(Request::Log("no Acorn Trail content loaded".into()));
             return;
         };
-        let (seed, stamps) = match daily {
-            Some(date) => (date.seed(), Default::default()),
-            None => (self.run_seed, self.stamp_book.clone()),
+        let run = if let Some(date) = daily {
+            Run::daily(date.seed(), &self.content.clubs, rules)
+        } else {
+            Run::with_stamp_book(self.run_seed, &self.content.clubs, rules, self.stamp_book.clone())
         };
-        match Run::with_stamp_book(seed, &self.content.clubs, rules, stamps) {
+        match run {
             Ok(run) => {
                 self.daily_run = daily.map(|date| DailyRun { date, starting_stamps: self.stamp_book.clone() });
                 self.play = Play::Run(Box::new(run));
                 self.round_screen = None;
-                self.run_screen = Some(RunScreen::Start);
+                self.run_screen = Some(RunScreen::Caddie);
                 self.reset_hole();
                 self.emit(&[], &[UiTransition::RoundAction]);
             }
@@ -273,6 +274,7 @@ impl App {
     pub(crate) fn follow_run_phase(&mut self) -> bool {
         let Play::Run(run) = &self.play else { return false };
         let screen = match run.phase() {
+            RunPhase::Caddie => RunScreen::Caddie,
             RunPhase::Offer => RunScreen::Offer,
             RunPhase::AcornsSpent | RunPhase::Complete => {
                 let replay = run.replay();
@@ -309,6 +311,7 @@ impl App {
     pub(crate) fn run_key(&mut self, screen: RunScreen, key: Key) {
         let press = match key {
             Key::Enter | Key::Space => MenuPress::Action,
+            Key::Escape if screen == RunScreen::Caddie => MenuPress::Previous,
             Key::Escape if screen == RunScreen::Clubhouse => MenuPress::Action,
             Key::R if screen == RunScreen::Clubhouse => MenuPress::Rest,
             Key::Digit1 => MenuPress::Card(0),
@@ -321,11 +324,21 @@ impl App {
 
     fn run_press(&mut self, screen: RunScreen, press: MenuPress) {
         match (screen, press) {
+            (RunScreen::Start, MenuPress::Action) if self.run().is_some_and(|run| run.phase() == RunPhase::Caddie) => {
+                self.run_screen = Some(RunScreen::Caddie);
+            }
             (RunScreen::Start | RunScreen::Intro, MenuPress::Action) => self.run_screen = None,
+            (RunScreen::Caddie, MenuPress::Previous) => self.reset_round(RoundScreen::Title),
             (RunScreen::End, MenuPress::Action) => self.reset_round(RoundScreen::Title),
-            (RunScreen::Clubhouse, _) | (RunScreen::Offer | RunScreen::Route, MenuPress::Card(_)) => {
+            (RunScreen::Clubhouse, _) | (RunScreen::Caddie | RunScreen::Offer | RunScreen::Route, MenuPress::Card(_)) => {
                 let Play::Run(run) = &mut self.play else { return };
                 let input = match (screen, press) {
+                    (RunScreen::Caddie, MenuPress::Card(index)) => {
+                        if !run.caddies().nth(index).is_some_and(|(_, lock)| lock.is_none()) {
+                            return;
+                        }
+                        RunInput::ChooseCaddie { index }
+                    }
                     (RunScreen::Offer, MenuPress::Card(index)) if index < run.offers().len() => {
                         RunInput::Choose { index }
                     }

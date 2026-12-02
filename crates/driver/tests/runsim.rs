@@ -75,7 +75,7 @@ fn run_end_and_hole_ledger_match_the_final_state() {
         assert_eq!(report["end"]["name"], holes[end - 1]["name"]);
         assert_eq!(report["end"]["acorns"], report["acorns"]);
 
-        let mut acorns = i64::from(golf_sim::run::START_ACORNS);
+        let mut acorns = report["starting_acorns"].as_i64().unwrap();
         let mut vs_par = 0;
         let purchases = report["purchases"].as_array().unwrap();
         let rests = report["rests"].as_array().unwrap();

@@ -230,9 +230,11 @@ fn daily_run_uses_its_start_date_and_saves_the_result_with_the_replay() {
     app.set_daily_date(date);
     assert!(matches!(app.drain_requests().as_slice(), [Request::LoadStampBook, Request::LoadDailyBest(day)] if *day == date));
 
-    script(&mut app, r#"[{"tap":"daily"},{"key":"enter"}]"#);
+    script(&mut app, r#"[{"tap":"daily"},{"key":"3"},{"key":"enter"}]"#);
     let replay = app.run().unwrap().replay();
     assert_eq!(replay.seed, date.seed());
+    assert!(replay.daily);
+    assert_eq!(app.run().unwrap().caddie().unwrap().id, "rabbit");
     assert!(replay.starting_stamps.is_empty());
     assert_eq!(app.stamp_book(), &book);
     app.set_daily_date(next);
@@ -339,7 +341,7 @@ fn snapshot_restores_acorn_trail_with_an_earned_pouch_item() {
     content.run = Some(golf_sim::content::parse_run_content(
         "run.json", include_str!("../../../content/run.json"), &content.clubs,
     ).unwrap());
-    let mut run = Run::new(1, &content.clubs, content.run.clone().unwrap()).unwrap();
+    let mut run = Run::with_version(1, &content.clubs, content.run.clone().unwrap(), golf_sim::run::RunReplay::BALANCE_VERSION).unwrap();
     // Seed 1's opening hole. Take the consumable in the third slot, then the
     // right-hand trail node so the snapshot also needs the alternate seed.
     for (club, aim_deg, power) in [

@@ -29,8 +29,8 @@ in `docs/ENGINE.md`; read it before changing architecture.
 2. **Only `Swing` goes into hole physics.** The round wraps swings in
    `RoundInput::Swing` and takes an explicit `RoundInput::Advance` between
    holes. `RoundInput::DeclareUnplayable` and `RoundInput::Relief` (and their
-   run equivalents) carry relief decisions. `RunInput::Choose` and
-   `RunInput::ChooseNode` record upgrade and trail choices. `Buy`, `Rest`, and
+   run equivalents) carry relief decisions. `RunInput::ChooseCaddie`,
+   `RunInput::Choose` and `RunInput::ChooseNode` record caddie, upgrade and trail choices. `Buy`, `Rest`, and
    `Leave` record clubhouse actions. All gameplay decisions must be
    reproducible by the driver.
 3. **One renderer.** Everything on screen, HUD included, is drawn by
@@ -491,6 +491,25 @@ cargo drive run --hole content/holes/03_lily_pond.json \
   Batch mode summarizes that score across all seeds with mean and linearly
   interpolated p10, p50, and p90. Upgrade pick rates divide picks by offers
   and are null for cards never offered.
+
+### Caddies
+
+- Tap a portrait or press 1/2/3 at the start of Acorn Trail or Daily Trail.
+  Heron halves wind and starts with 8 acorns. Badger uses a rough stance in
+  sand and thick rough, and adds one acorn to clubhouse prices. Rabbit gives
+  the first putt of each hole Moss Marble's grip and reduces driver carry by
+  5%. Earn the Birdie stamp to recruit Rabbit on Acorn Trail. Daily Trail
+  offers all three with its shared starting upgrade pool.
+- Caddie cards, effects and stamp requirements are in `content/run.json`.
+  Their portraits and HUD icons are in `content/art/sprites.txt`. Replay v15
+  opens with `{"type":"choose_caddie","index":0}` using the zero-based card
+  order, and records whether the run is daily. Replays v2–v14 start on the
+  first tee without a caddie.
+- Use `cargo drive run --screen caddie --seed 1 --png out/caddie.png` to stage
+  the picker. Use `--caddie ID` in `runsim` or when staging a later screen.
+  To stage Rabbit on Acorn Trail, also pass `--stamps birdie`. Batch
+  `runsim` reports completion per caddie, and random picks use a separate
+  seeded draw from the available cards.
 
 ### Signature finale
 

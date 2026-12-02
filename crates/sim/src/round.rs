@@ -127,6 +127,10 @@ impl Round {
         &self.world
     }
 
+    pub(crate) fn world_mut(&mut self) -> &mut World {
+        &mut self.world
+    }
+
     pub(crate) fn hole_at(&self, index: usize) -> &Hole {
         &self.holes[index]
     }
