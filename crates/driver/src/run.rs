@@ -835,7 +835,7 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
                 RunPhase::Route => choose_route(&mut run, "first", &mut log, &mut rng)?,
                 RunPhase::Meadow => walk_on(&mut run, &mut log)?,
                 RunPhase::Clubhouse => {
-                    if run.acorns() < run.acorn_cap() {
+                    if run.acorns() < run.acorn_cap() && !run.clubhouse_rest_blocked() {
                         log.apply(&mut run, RunInput::Rest)?;
                     }
                     log.apply(&mut run, RunInput::Leave)?;

@@ -548,19 +548,40 @@ cargo drive run --hole content/holes/03_lily_pond.json \
   and toast mark achievement. The tee target wants a green finish on
   par threes and a fairway finish on longer holes. Tee carry measures
   first touchdown on a shot that stays in play. Clean par requires par
-  or better without a penalty, and the two-putt goal counts putter
-  swings. A mulligan rewinds the goal progress for the undone shot.
+  or better without a penalty. The putting goal requires holing out with
+  at most one putt started on the green. A mulligan rewinds the goal
+  progress for the undone shot.
 - Finish the hole to collect one acorn, up to 13, or earn one acorn off
   a purchase at the next clubhouse. Apply one discount per purchase.
   Unused discounts expire on leaving that shop. The goals and rewards are in the `goals`
   list in `content/run.json`. Replay v17 deals goals from the seed and
-  evaluates them from the existing shot inputs. Replays v2–v16 retain
-  their original economy.
+  evaluates them from the existing shot inputs. That version keeps the
+  original goal of at most two putter swings from any lie. Replays
+  v2–v16 retain their original economy.
 - `runsim` reports `goals_offered` and `goals_met` per run and
   `goal_met_rates` in batch mode. To stage a card, run
   `cargo drive run --screen runstatus --seed 4 --hole-index 1 --png out/goal.png`.
   To play through achievement and stage the toast, use
   `cargo drive run --screen runstatus --seed 3 --hole-index 1 --goal-toast true --png out/goal-met.png`.
+
+### Trail rungs
+
+- Acorn Trail starts on rung 0. Finish a rung to unlock the next one, then
+  use the caddie screen arrows or the Left and Right keys to choose it before
+  picking a caddie. Daily Trail always plays rung 0.
+- Each rung adds a twist from the ordered `rungs` list in `content/run.json`.
+  Rungs 1 and 2 take away two starting acorns and add two to shop prices.
+  Rung 3 deals more hard modifiers after the opening hole and caps ordinary
+  route bonuses at one acorn. Rung 4 reduces clubhouse rests to one acorn.
+  Rung 5 caps the acorn balance at nine.
+- The caddie screen lists the active twists, and the end card shows the rung
+  played. The stamp book saves the highest rung finished. An older book
+  defaults to rung 0, and an existing Trail stamp unlocks rung 1.
+- Replay v18 records the rung in the run header. Versions 2–17 play their
+  original rules. Use `cargo drive runsim --seeds 1..100 --skill casual
+  --picks random --rung 3` to measure a rung. Use `cargo drive run --screen
+  caddie --seed 1 --rung 3 --png out/rung.png` to stage the picker, or
+  `--screen stamps --rung 3` to stage the stamp book with rung 3 finished.
 
 ### Signature finale
 

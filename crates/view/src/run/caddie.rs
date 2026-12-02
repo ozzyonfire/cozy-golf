@@ -1,6 +1,6 @@
 //! Portrait cards and their shared pointer targets.
 
-use golf_sim::content::Caddie;
+use golf_sim::content::{Caddie, CaddieQuirk};
 use golf_sim::run::Run;
 use golf_sim::stamps::Stamp;
 
@@ -19,13 +19,19 @@ pub(super) struct Card {
     lock: Option<Stamp>,
 }
 
-impl From<(&Caddie, Option<Stamp>)> for Card {
-    fn from((caddie, lock): (&Caddie, Option<Stamp>)) -> Self {
+impl Card {
+    pub(super) fn new(run: &Run, caddie: &Caddie, lock: Option<Stamp>) -> Self {
+        let quirk = match caddie.quirk {
+            CaddieQuirk::StartingAcorns { count } if run.caddie_starting_acorns(caddie) != count => {
+                format!("START WITH {} ACORNS", run.caddie_starting_acorns(caddie))
+            }
+            _ => caddie.quirk_text.to_uppercase(),
+        };
         Self {
             id: caddie.id.clone(),
             name: caddie.name.to_uppercase(),
             perk: caddie.perk_text.to_uppercase(),
-            quirk: caddie.quirk_text.to_uppercase(),
+            quirk,
             lock,
         }
     }

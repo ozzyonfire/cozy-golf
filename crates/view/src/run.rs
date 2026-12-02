@@ -147,7 +147,7 @@ impl Menu {
                 .map(Card::from)
                 .collect(),
             caddies: if screen == Screen::Caddie {
-                run.caddies().map(caddie::Card::from).collect()
+                run.caddies().map(|(card, lock)| caddie::Card::new(run, card, lock)).collect()
             } else {
                 Vec::new()
             },

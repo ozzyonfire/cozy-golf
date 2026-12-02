@@ -1,6 +1,6 @@
 //! Clubhouse cards and shared pointer geometry.
 
-use golf_sim::run::{CLUBHOUSE_PRICES, CLUBHOUSE_REST, Run};
+use golf_sim::run::{CLUBHOUSE_PRICES, Run};
 
 use super::{Card, Layout, copy, description, icon, large_icon};
 use crate::hud::{Rect, panel};
@@ -12,6 +12,7 @@ pub(super) struct Menu {
     stock: [Option<(Card, Option<&'static str>)>; 3],
     rested: bool,
     cap: u32,
+    rest_acorns: u32,
     rest_blocked: bool,
 }
 
@@ -24,6 +25,7 @@ impl Menu {
             }),
             rested: run.clubhouse_rested(),
             cap: run.acorn_cap(),
+            rest_acorns: run.clubhouse_rest_acorns(),
             rest_blocked: run.clubhouse_rest_blocked(),
         }
     }
@@ -166,9 +168,9 @@ pub(super) fn draw(c: &mut Canvas, menu: &Menu, acorns: u32, touch: bool, acorn:
         );
     } else {
         let label = if touch {
-            format!("REST +{CLUBHOUSE_REST}")
+            format!("REST +{}", menu.rest_acorns)
         } else {
-            format!("R REST +{CLUBHOUSE_REST}")
+            format!("R REST +{}", menu.rest_acorns)
         };
         round::action(c, rest, &label);
     }

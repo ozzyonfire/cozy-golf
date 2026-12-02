@@ -58,7 +58,7 @@ pub(crate) fn draw(c: &mut Canvas, book: &StampBook) {
     let progress = if book.highest_rung_finished > 0 || book.earned.contains(&Stamp::Trail) {
         format!("HIGHEST RUNG FINISHED  {}", book.highest_rung_finished)
     } else {
-        "FINISH THE TRAIL TO UNLOCK RUNGS".into()
+        "FINISH TO UNLOCK RUNGS".into()
     };
     c.rect(page.x + 8, page.y + 32, page.w - 16, 11, SAND[4]);
     round::centered(c, page, page.y + 35, &progress, GRASS[0], 1);

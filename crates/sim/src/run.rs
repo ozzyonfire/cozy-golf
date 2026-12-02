@@ -863,6 +863,14 @@ impl Run {
         self.caddie.map(|index| &self.content.caddies[index])
     }
 
+    pub fn caddie_starting_acorns(&self, caddie: &Caddie) -> u32 {
+        let base = match caddie.quirk {
+            CaddieQuirk::StartingAcorns { count } => count,
+            _ => START_ACORNS,
+        };
+        self.rules.starting_acorns(base)
+    }
+
     /// Card indices are stable across stamp books and both trail modes.
     pub fn caddies(&self) -> impl ExactSizeIterator<Item = (&Caddie, Option<Stamp>)> {
         let cards = if self.version >= RunReplay::CADDIE_VERSION {
@@ -905,6 +913,10 @@ impl Run {
 
     pub fn clubhouse_rested(&self) -> bool {
         self.clubhouse.rested
+    }
+
+    pub fn clubhouse_rest_acorns(&self) -> u32 {
+        self.rules.rest
     }
 
     pub fn clubhouse_rest_blocked(&self) -> bool {
@@ -988,11 +1000,9 @@ impl Run {
                 if lock.is_some() {
                     return rejected("earn the required stamp first");
                 }
-                let (perk, quirk) = (caddie.perk, caddie.quirk);
+                let perk = caddie.perk;
+                self.acorns = self.caddie_starting_acorns(caddie);
                 self.caddie = Some(*index);
-                if let CaddieQuirk::StartingAcorns { count } = quirk {
-                    self.acorns = self.rules.starting_acorns(count);
-                }
                 let (clubs, _, _) = self.loadout();
                 let world = self.round.world_mut();
                 world.clubs = clubs;
@@ -1119,7 +1129,7 @@ impl Run {
                 if self.clubhouse.rested || self.acorns == self.acorn_cap() {
                     return rejected("rest only once, with room for acorns");
                 }
-                self.acorns = (self.acorns + CLUBHOUSE_REST).min(self.acorn_cap());
+                self.acorns = (self.acorns + self.clubhouse_rest_acorns()).min(self.acorn_cap());
                 self.clubhouse.rested = true;
                 self.input.push(RunInput::Rest);
                 return Vec::new();
@@ -1431,7 +1441,7 @@ fn generate_trail(seed: u64, hole_seeds: &[u64], grove: bool, rules: &rung::Rule
     let mut holes = Vec::with_capacity(HOLES);
     for (row, &seed) in hole_seeds.iter().enumerate() {
         if grove && row + 1 == HOLES {
-            let (hole, twist) = r#gen::generate_grove_with_creek(seed, rules.grove)?;
+            let (hole, twist) = r#gen::generate_grove(seed)?;
             let modifier = Modifier::GoldenHour;
             let route = RoutePreview {
                 seed,
@@ -2333,22 +2343,17 @@ mod tests {
         };
         assert_eq!(runs[0].trail(), runs[2].trail());
         assert!(count_hard(&runs[3]) > count_hard(&runs[2]));
-        for (plain, harder) in runs[2].trail().unwrap().iter().zip(runs[3].trail().unwrap()) {
+        for (row, (plain, harder)) in runs[2].trail().unwrap().iter().zip(runs[3].trail().unwrap()).enumerate() {
             assert_eq!(plain.len(), harder.len());
             for (a, b) in plain.iter().zip(harder) {
                 assert_eq!(a.next, b.next);
                 assert_eq!(a.hole().map(|route| route.seed), b.hole().map(|route| route.seed));
+                if row > 0 && let TrailNodeKind::Hole(route) = &b.kind {
+                    assert!(route.bonus_acorns <= 1);
+                }
             }
         }
-        let final_twist = &runs[4].trail().unwrap().last().unwrap()[0].kind;
-        assert!(matches!(final_twist, TrailNodeKind::Grove { twist: GroveTwist::CreekCarry, .. }));
-        assert_eq!(runs[3].round.hole_at(HOLES - 1).green_speed(), 10.0);
-        assert_eq!(runs[4].round.hole_at(HOLES - 1).green_speed(), 12.0);
-        let water_tiles = |hole: &Hole| {
-            (0..hole.h).flat_map(|y| (0..hole.w).map(move |x| hole.surface(x, y)))
-                .filter(|&surface| surface == crate::Surface::Water).count()
-        };
-        assert!(water_tiles(runs[4].round.hole_at(HOLES - 1)) > water_tiles(runs[3].round.hole_at(HOLES - 1)));
+        assert_eq!(runs[3].trail(), runs[5].trail());
 
         for (rung, run) in runs.iter_mut().enumerate() {
             assert_eq!(run.rung_twists().len(), rung);
@@ -2362,12 +2367,12 @@ mod tests {
             let price = CLUBHOUSE_PRICES[0] - 1 + if rung < 2 { 0 } else { 2 };
             assert_eq!(run.shop_card(0).unwrap().price, price);
 
-            let cap = if rung < 5 { MAX_ACORNS } else { 11 };
+            let cap = if rung < 5 { MAX_ACORNS } else { 9 };
             assert_eq!(run.acorn_cap(), cap);
             assert_eq!(score_acorns(cap - 1, 2, 3, 3, true, run.acorn_cap()), cap);
-            run.acorns = cap - 1;
+            run.acorns = cap - 2;
             run.apply(RunInput::Rest).unwrap();
-            assert_eq!(run.acorns(), cap);
+            assert_eq!(run.acorns(), if rung < 4 { cap } else { cap - 1 });
         }
         let mut badger = Run::with_rung(1, &clubs, data.clone(), StampBook::default(), 2).unwrap();
         badger.apply(RunInput::ChooseCaddie { index: 1 }).unwrap();

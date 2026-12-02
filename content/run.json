@@ -2,9 +2,9 @@
   "rungs": [
     { "type": "starting_acorn_loss", "acorns": 2 },
     { "type": "shop_surcharge", "acorns": 2 },
-    { "type": "harder_routes", "percent": 50, "bonus_cap": 2 },
-    { "type": "grove_creek", "green_speed": 12, "creek_width": 8 },
-    { "type": "acorn_cap", "acorns": 11 }
+    { "type": "harder_routes", "percent": 80, "bonus_cap": 1 },
+    { "type": "shorter_rest", "acorns": 1 },
+    { "type": "acorn_cap", "acorns": 9 }
   ],
   "goals": [
     { "id": "tee_target", "rule": { "type": "tee_target" }, "reward": "acorn" },
