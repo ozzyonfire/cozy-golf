@@ -512,3 +512,125 @@ sprite stamp_golden_hour 5 5 outline
 ....OOO....
 ...........
 ...........
+
+# Illustrated Acorn Trail stops, scenery and modifier key
+sprite trail_flag 5 4
+....rrr....
+....rr.....
+....t......
+....t......
+..44tgggg..
+.445tggggg.
+.445555gg4.
+..4444444..
+....333....
+
+sprite trail_golfer 3 5
+..tto..
+.ttooo.
+tttooot
+..sSs..
+..sSs..
+.0ccc0.
+.0ccc0.
+..000..
+..t.t..
+..t.t..
+
+sprite trail_tree 4 7
+....3....
+...343...
+...344...
+..33443..
+..33444..
+.3334443.
+.2344433.
+....b....
+....b....
+
+sprite trail_fast 3 3
+....y..
+...yy..
+..yr...
+.kyyyy.
+...yr..
+..yy...
+..r....
+
+sprite trail_soggy 3 3
+...C...
+..Cc...
+..Ccc..
+.CcCcc.
+.Ccccc.
+..CCC..
+
+sprite trail_golden 3 3
+...r...
+.r...r.
+..yyy..
+r.yyY.r
+..yyy..
+.r...r.
+...r...
+
+sprite trail_breezy 3 3
+..CCC..
+.....C.
+.CCCC..
+.......
+CCCCCC.
+......C
+...CCC.
+
+sprite trail_wooded 3 3
+..2....
+.234.2.
+.234234
+2334234
+.2t2344
+..t..t.
+.....t.
+
+sprite trail_narrow 3 3
+2.4.4.2
+23.4.32
+23.4.32
+23.4.32
+23.4.32
+2.4.4.2
+2.4.4.2
+
+sprite trail_oak 5 9
+....444....
+..445554...
+..4555544..
+.344555443.
+.344444443.
+33444444433
+.233444433.
+..2333332..
+....Tb.....
+....Tb.....
+
+sprite trail_grass 2 3
+4...3
+.4.3.
+.443.
+..3..
+
+sprite trail_bloom 2 4
+.p.p.
+.ppp.
+..y..
+.24..
+..3..
+
+sprite trail_sprig 5 3
+......44...
+.....44.33.
+....44.33..
+.22.4.33...
+..2233.y...
+...23..T...
+..2..yy....
