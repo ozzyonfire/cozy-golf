@@ -395,6 +395,19 @@ RRRRRRRRRRR
 .boooTToob.
 .bbbbbbbbb.
 
+# Grove marker and completion badge.
+sprite grove 6 5 outline
+......4......
+.....454.....
+..4..555..4..
+.45445y4.454.
+.5555555.555.
+445445y445454
+4554555554554
+4444444444444
+..o...o...o..
+.bbb.bbb.bbb.
+
 # Acorn Trail stamp book
 sprite stamp_birdie 5 5 outline
 ...........

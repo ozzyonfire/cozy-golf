@@ -38,6 +38,113 @@ pub fn generate_file(seed: u64, params: Params) -> Result<HoleFile, Vec<Diagnost
     generate_route(seed, params, None)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GroveTwist {
+    SplitFairway,
+    CreekCarry,
+    Amphitheatre,
+}
+
+impl GroveTwist {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::SplitFairway => "Split Fairway",
+            Self::CreekCarry => "Creek Carry",
+            Self::Amphitheatre => "Amphitheatre",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::SplitFairway => "Cut past the sand or take the wide lane.",
+            Self::CreekCarry => "Lay up, then carry the creek.",
+            Self::Amphitheatre => "Terraced banks cradle the green.",
+        }
+    }
+}
+
+/// A seeded par five with wide landing areas and one defining feature.
+pub fn generate_grove(seed: u64) -> Result<(Hole, GroveTwist), Vec<Diagnostic>> {
+    let mut rng = Rng::new(seed);
+    let twists = [GroveTwist::SplitFairway, GroveTwist::CreekCarry, GroveTwist::Amphitheatre];
+    let twist = twists[(rng.next_u64() % 3) as usize];
+    let names = ["Alder", "Birch", "Clover", "Fern", "Juniper", "Maple"];
+    let name = names[(rng.next_u64() % names.len() as u64) as usize];
+    let mirror = if rng.next_f32() < 0.5 { -1.0 } else { 1.0 };
+    let phase = rng.range(0.0, std::f32::consts::TAU);
+    let tee_y = 54 + (rng.next_u64() % 5) as usize;
+    let cup_y = 7;
+    let tee_x = 11.0 + mirror * 3.0;
+    let cup_x = 11.0 + mirror * 2.0;
+    let route = [tee_x, 11.0 - mirror * 2.0, 11.0, cup_x];
+    let mut surface = Vec::new();
+    let mut height = Vec::new();
+    for row in 0..=tee_y + 4 {
+        let y = row as f32;
+        let t = ((tee_y as f32 - y) / (tee_y - cup_y) as f32).clamp(0.0, 1.0);
+        let mut tiles = String::new();
+        let mut levels = String::new();
+        for col in 0..23 {
+            let x = col as f32;
+            let dx = x - cup_x;
+            let dy = y - cup_y as f32;
+            let green = dx * dx / 16.0 + dy * dy / 12.25;
+            let side = (x - spline(route, t)) * mirror;
+            let fork = if twist == GroveTwist::SplitFairway { swell(t, 0.43, 0.24) } else { 0.0 };
+            let fairway = (-4.5 - fork * 4.3..4.5 + fork * 2.1).contains(&side);
+            let island = fork > 0.19 && (side + fork * 0.9).abs() < fork * 2.7;
+            let creek = twist == GroveTwist::CreekCarry
+                && (y - 17.0 - 1.8 * sin(x * 0.31 + phase)).abs() < 1.35;
+            let woods = (side.abs() > 8.8 + sin(y * 0.27 + phase) && green > 4.1)
+                || row == 0 || row == tee_y + 4;
+            let tee = (x - tee_x).abs() <= 1.0 && row.abs_diff(tee_y) <= 1;
+            let tile = if creek {
+                'W'
+            } else if green <= 1.0 {
+                'G'
+            } else if tee {
+                'T'
+            } else if woods {
+                '#'
+            } else if island {
+                'S'
+            } else if fairway && (cup_y..tee_y - 2).contains(&row) {
+                'F'
+            } else {
+                'R'
+            };
+            let hill = 3.0 + 0.65 * sin(y * 0.21 + x * 0.25 + phase);
+            // The open front leaves a clear approach and the putting surface is level.
+            let bank = if twist == GroveTwist::Amphitheatre && dy < 1.0 {
+                4.0 * swell(green, 2.75, 1.75) * smooth((1.0 - dy) / 3.0)
+            } else {
+                0.0
+            };
+            let level = if creek { 0 } else {
+                (mix(3.0, hill, smooth(green - 1.0)) + bank).round() as u8
+            };
+            tiles.push(tile);
+            levels.push(char::from(b'0' + level));
+        }
+        surface.push(tiles);
+        height.push(levels);
+    }
+    let file = HoleFile {
+        name: format!("{name} Grove"),
+        par: 5,
+        tee: [tee_x as i64, tee_y as i64],
+        cup: [cup_x as i64, cup_y as i64],
+        surface,
+        height,
+        wind: Some([rng.range(-0.4, 0.4), rng.range(-0.4, 0.4)]),
+        green_speed: None,
+        fairway_friction: None,
+        trees: Vec::new(),
+    };
+    Ok((file.validate("generated grove")?, twist))
+}
+
 pub(crate) fn generate_route(
     seed: u64,
     params: Params,

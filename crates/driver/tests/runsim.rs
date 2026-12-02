@@ -191,8 +191,10 @@ fn clubhouse_purchases_and_rests_replay_with_the_same_stock_and_scores() {
     let mut run = Run::new(replay.seed, &clubs, content.clone()).unwrap();
     for input in replay.inputs {
         let left = input == RunInput::Leave;
+        let previous = run.index();
         run.apply(input).unwrap();
-        if left || run.phase() == RunPhase::Clubhouse {
+        let entered_grove = run.index() != previous && run.grove_twist().is_some();
+        if left || run.phase() == RunPhase::Clubhouse || entered_grove {
             let position = serde_json::to_vec(&run.position()).unwrap();
             let restored = Run::from_position(
                 serde_json::from_slice(&position).unwrap(),
@@ -203,11 +205,13 @@ fn clubhouse_purchases_and_rests_replay_with_the_same_stock_and_scores() {
             .unwrap();
             assert_eq!(restored.trail_path(), run.trail_path());
             assert_eq!(restored.reachable_nodes(), run.reachable_nodes());
+            assert_eq!(restored.world().hole.fingerprint(), run.world().hole.fingerprint());
             assert_eq!(serde_json::to_vec(&restored.position()).unwrap(), position);
             run = restored;
         }
     }
     assert_eq!(run.phase(), RunPhase::Complete);
+    assert!(run.grove_twist().is_some());
     std::fs::remove_file(path).unwrap();
 }
 
