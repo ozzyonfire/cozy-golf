@@ -30,7 +30,7 @@ in `docs/ENGINE.md`; read it before changing architecture.
    `RoundInput::Swing` and takes an explicit `RoundInput::Advance` between
    holes. `RoundInput::DeclareUnplayable` and `RoundInput::Relief` (and their
    run equivalents) carry relief decisions. `RunInput::Choose` and
-   `RunInput::ChooseRoute` record upgrade and route choices. All gameplay
+   `RunInput::ChooseNode` record upgrade and trail choices. All gameplay
    decisions must be reproducible by the driver.
 3. **One renderer.** Everything on screen, HUD included, is drawn by
    `golf_view::Scene` into canvases. Never draw with macroquad, or driver
@@ -72,7 +72,7 @@ cargo drive play --state out/rest.json --script s.json --dump-state out/next.jso
 cargo drive run --hole content/holes/01_willow_bend.json --wind -0.5,1 --png out/wind.png
 cargo drive run --screen title --png out/title.png      # also intro, holed, scorecard, summary
 cargo drive run --screen offer --screen-size 1170x2532 --zoom max --png out/offer.png
-cargo drive run --screen route --seed 1 --size 195x422 --touch true --png out/route.png
+cargo drive run --screen map --seed 1 --size 195x422 --touch true --png out/trail.png
 cargo drive run --screen runintro --seed 1 --png out/runintro.png
 cargo drive runsim --seed 1 --skill casual --picks first --out out/trail.json
 cargo drive runsim --seed 2 --skill casual --picks item --out out/items.json
@@ -397,8 +397,8 @@ three holes give the player different choices around hazards.
   Leaf immediately refunds the first hazard shot and returns to the old
   lie. Declaring unplayable leaves both relics available.
 - Round replay v1, run replay v2 and unversioned hole replays keep immediate
-  stroke and distance, even if the recording ends on a water shot. New
-  round v2, run v3 through v6, and hole v2 replays store the relief inputs. Relief has
+  stroke and distance, even if the recording ends on a water shot.
+  Round v2, run v3 and later, and hole v2 replays store the relief inputs. Relief has
   no timer. For a bare legacy shot script, a swing after an unresolved
   water shot uses replay before taking the swing.
 - A `cargo drive run --shots` JSON array can mix shots with
@@ -436,25 +436,29 @@ cargo drive run --hole content/holes/03_lily_pond.json \
 ## Acorn Trail
 
 - After each completed hole with another hole ahead and acorns left, pick an
-  reward, then tap a route card or press 1, 2, or 3. The route shows par,
-  tee-to-cup distance, its modifier, and the acorns earned for par or better.
-  The chosen modifier also appears on the hole intro and the in-play hole card.
-- Each position draws two routes, occasionally three, from its run seed.
-  The first uses the original hole seed and a gentler modifier. The other
-  routes use alternate seeds. Upgrades and routes use separate seeded draws.
-  Repeated names in the same set of cards get a numeric suffix in card order.
-  Each selected hole uses its original generated name and terrain.
+  reward, then tap a green node on the trail map or press its displayed number.
+  The golden node marks the current hole. The board runs from the start at the
+  bottom to hole nine at the top. Each node shows par, tee-to-cup distance and
+  modifier. The next hole intro and the in-play hole card show the modifier.
+- The run seed sets all nine rows and paths at the start, with separate
+  seeded draws for upgrades. The opening hole is a single node with a gentle
+  modifier. Later rows hold two or three holes, and each preceding hole
+  leads to one or two of them. The left node in each row uses the original
+  hole seed and a gentler modifier. Other nodes use alternate seeds.
 - Fast Greens sets green speed to 11.5 and Soggy sets fairway rolling friction
   to 1.35 times normal. Each awards one bonus acorn. Golden Hour awards two.
   Breezy strengthens wind, Narrow Fairway narrows the fairway and widens its
   thick-rough shoulders, and Wooded plants extra trees. Each awards three.
   The bonus stacks with the usual under-par acorn up to the 13-acorn cap.
-- Run replay v4 stores route picks as `{"type":"choose_route","index":0}`.
+- Run replay v7 stores map picks as `{"type":"choose_node","node":0}`, where
+  `node` is the zero-based column in the next row. v4–v6 use their original
+  route cards and `{"type":"choose_route","index":0}`.
   v2 and v3 play the original unmodified holes through their recorded
   `advance` commands. v2 also keeps its original penalty rules.
 - `runsim --picks random` picks both upgrades and routes with a seeded RNG.
-  `first`, `relic`, `club`, and `item` take the first route. The JSON includes selected
-  cards in `routes` and the modifier on each reached hole.
+  `first`, `relic`, `club`, and `item` take the leftmost connected node. The
+  JSON includes selected routes in `routes` and the modifier on each reached
+  hole. Use `--screen map` or `--screen route` to stage a route choice.
 - `runsim` reports the ending hole (one-based), reason and acorns in `end`.
   An in-progress replay has `end: null`. Each reached hole reports its score
   vs par and actual acorns credited or deducted, including the balance cap.

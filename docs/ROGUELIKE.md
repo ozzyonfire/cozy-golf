@@ -9,10 +9,11 @@ request that keeps `scripts/verify.sh` green and the whole run replayable
 - Nine generated holes (par 3 3 4 3 4 4 5 4 5) with rising difficulty.
 - Acorns are the run's health: start with 10, lose one per stroke over par,
   gain one under par, cap 13. Zero ends the run.
-- After each hole: pick one of three rewards (club variant, relic or pouch
-  item), then pick one of two or three route cards with a modifier.
-- `runsim --seeds 1..30 --skill casual --picks random`: 93% of casual runs
-  finish, about +7 over par. Failure is rare, choices rarely matter.
+- After each hole, pick one of three rewards (club variant, relic or pouch
+  item), then pick a connected hole on the trail map. Its nine seeded rows
+  show upcoming pars, distances and modifiers.
+- Before the trail map, `runsim --seeds 1..30 --skill casual --picks random`
+  finished 93% of casual runs at about +7 over par.
 
 ## Pillars
 
@@ -28,10 +29,10 @@ request that keeps `scripts/verify.sh` green and the whole run replayable
 
 ## Steps
 
-1. **Trail map.** At run start, seed a branching map: nine rows, two to
-   three nodes per row, edges to neighbours in the next row. Hole nodes
-   carry today's route data (seed, par, modifier). The map screen replaces
-   route cards; the player picks the next node along an edge. Replay v7.
+1. **Trail map (done).** A single start leads to eight rows of two or
+   three holes through non-crossing paths. The map shows the full trail and
+   each next choice follows a path from the current hole. Replay v7 records
+   the selected nodes.
 2. **New relics with synergies.** Six or so relics that interact with lies,
    spin, shot types and modifiers (e.g. birdies pay an extra acorn, a heavy
    ball that ignores half the wind but rolls less). A trade-off or two.

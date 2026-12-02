@@ -243,7 +243,7 @@ fn snapshot_restores_acorn_trail_with_an_earned_pouch_item() {
     ).unwrap());
     let mut run = Run::new(1, &content.clubs, content.run.clone().unwrap()).unwrap();
     // Seed 1's opening hole. Take the consumable in the third slot, then the
-    // second route so the snapshot also needs the alternate hole's seed.
+    // right-hand trail node so the snapshot also needs the alternate seed.
     for (club, aim_deg, power) in [
         ("driver", -87.0, 0.95),
         ("mid_iron", -86.80602, 0.9),
@@ -254,11 +254,21 @@ fn snapshot_restores_acorn_trail_with_an_earned_pouch_item() {
         })).unwrap();
     }
     run.apply(RunInput::Choose { index: 2 }).unwrap();
-    run.apply(RunInput::ChooseRoute { index: 1 }).unwrap();
-    assert_eq!(run.index(), 1);
-    assert_eq!(run.pouch().len(), 1);
-
     let mut app = App::with_play(content, crate::Play::Run(Box::new(run)));
+    app.show_run(golf_view::run::Screen::Route);
+    let mut loaded_map = round_trip(&mut app);
+    let targets = app.run_layout(golf_view::run::Screen::Route);
+    assert_eq!(targets.cards().len(), 2);
+    assert!(targets.cards().iter().all(|r| r.w >= 22 && r.h >= 22));
+    script(&mut app, r#"[{"tap":"card2"}]"#);
+    script(&mut loaded_map, r#"[{"key":"2"}]"#);
+    let run = app.run().unwrap();
+    assert_eq!(run.index(), 1);
+    assert_eq!(run.current_node(), 1);
+    assert_eq!(run.pouch().len(), 1);
+    assert_eq!(loaded_map.run().unwrap().replay(), run.replay());
+    app.close_menus();
+
     app.stage_pouch_focus(Some(0));
     app.set_viewport(crate::Viewport::screen(390, 844, Some(2.0)));
     script(&mut app, r#"[{"wait":0.5},{"hold":"right","secs":0.25}]"#);

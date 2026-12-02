@@ -155,12 +155,16 @@ fn choose_route(
     log: &mut RunLog,
     rng: &mut Rng,
 ) -> Result<(), String> {
+    let count = run.routes().len();
+    if count == 0 {
+        return Err("no reachable routes".into());
+    }
     let index = if policy == "random" {
-        (rng.next_u64() % run.routes().len() as u64) as usize
+        (rng.next_u64() % count as u64) as usize
     } else {
         0
     };
-    log.apply(run, RunInput::ChooseRoute { index })
+    log.apply(run, run.route_input(index).expect("checked route index"))
 }
 
 fn play_hole(run: &mut Run, skill: Skill) -> Result<(), String> {
@@ -406,7 +410,9 @@ fn report(run: &Run, log: &RunLog, seed: u64) -> serde_json::Value {
                 "acorns_spent": acorns.map(|(_, spent)| spent),
                 "holed": s.strokes.is_some(),
                 "reached": i <= run.index(),
-                "modifier": route.map(|pick| pick.route.modifier),
+                "modifier": route.map(|pick| pick.route.modifier).or_else(|| {
+                    (i == 0).then(|| run.trail().map(|trail| trail[0][0].hole().modifier)).flatten()
+                }),
             })
         })
         .collect();
@@ -447,7 +453,7 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
     let screen = match name {
         "runstart" => Some(Screen::Start),
         "offer" => Some(Screen::Offer),
-        "route" => Some(Screen::Route),
+        "route" | "map" => Some(Screen::Route),
         "runintro" => Some(Screen::Intro),
         "runend" => Some(Screen::End),
         _ => None,
@@ -491,6 +497,11 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
     }
     let staged = staged_items(args, &run.world().clubs)?;
     let mut summary = report(&run, &log, run.replay().seed);
+    if screen == Some(Screen::Route) && let Some(trail) = run.trail() {
+        summary["trail"] = json!(trail);
+        summary["current_node"] = json!(run.current_node());
+        summary["reachable_nodes"] = json!(run.reachable_nodes());
+    }
     if args.get("png").is_some() || args.get("dump-state").is_some() {
         let content = if args.get("dump-state").is_some() {
             let clubs = load_clubs(args)?;
