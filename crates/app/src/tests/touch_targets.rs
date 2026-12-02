@@ -324,6 +324,7 @@ fn phone_touch_targets() {
         (run::Screen::Offer, 3),
         (run::Screen::Route, 2),
         (run::Screen::Route, 3),
+        (run::Screen::Clubhouse, 3),
         (run::Screen::Intro, 0),
         (run::Screen::End, 0),
     ] {
@@ -333,6 +334,7 @@ fn phone_touch_targets() {
             .map(|r| ("action", Shape::Rect(r)))
             .into_iter()
             .collect();
+        targets.extend(lay.rest.map(|r| ("rest", Shape::Rect(r))));
         targets.extend(
             ["card1", "card2", "card3"]
                 .into_iter()

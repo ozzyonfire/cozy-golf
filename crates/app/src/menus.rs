@@ -17,6 +17,7 @@ pub(crate) enum MenuPress {
     Sound,
     PlayRun,
     Action,
+    Rest,
     Previous,
     Next,
     /// A numbered offer or route choice (zero-based).
@@ -126,7 +127,7 @@ impl App {
                 self.score_page += 1;
                 self.emit(&[], &[UiTransition::ScorecardPage]);
             }
-            MenuPress::Card(_) => {}
+            MenuPress::Card(_) | MenuPress::Rest => {}
         }
     }
 
@@ -246,6 +247,8 @@ impl App {
         let layout = self.run_layout(screen);
         let press = if layout.action.is_some_and(|r| r.contains(x, y)) {
             MenuPress::Action
+        } else if layout.rest.is_some_and(|r| r.contains(x, y)) {
+            MenuPress::Rest
         } else if let Some(i) = layout.cards().iter().position(|r| r.contains(x, y)) {
             MenuPress::Card(i)
         } else {
@@ -257,6 +260,8 @@ impl App {
     pub(crate) fn run_key(&mut self, screen: RunScreen, key: Key) {
         let press = match key {
             Key::Enter | Key::Space => MenuPress::Action,
+            Key::Escape if screen == RunScreen::Clubhouse => MenuPress::Action,
+            Key::R if screen == RunScreen::Clubhouse => MenuPress::Rest,
             Key::Digit1 => MenuPress::Card(0),
             Key::Digit2 => MenuPress::Card(1),
             Key::Digit3 => MenuPress::Card(2),
@@ -269,26 +274,33 @@ impl App {
         match (screen, press) {
             (RunScreen::Start | RunScreen::Intro, MenuPress::Action) => self.run_screen = None,
             (RunScreen::End, MenuPress::Action) => self.reset_round(RoundScreen::Title),
-            (RunScreen::Offer | RunScreen::Route, MenuPress::Card(index)) => {
+            (RunScreen::Clubhouse, _) | (RunScreen::Offer | RunScreen::Route, MenuPress::Card(_)) => {
                 let Play::Run(run) = &mut self.play else { return };
-                let input = if screen == RunScreen::Route {
-                    let Some(input) = run.route_input(index) else { return };
-                    input
-                } else {
-                    if index >= run.offers().len() {
-                        return;
+                let input = match (screen, press) {
+                    (RunScreen::Offer, MenuPress::Card(index)) if index < run.offers().len() => {
+                        RunInput::Choose { index }
                     }
-                    RunInput::Choose { index }
+                    (RunScreen::Route, MenuPress::Card(index)) => {
+                        let Some(input) = run.route_input(index) else { return };
+                        input
+                    }
+                    (RunScreen::Clubhouse, MenuPress::Card(slot)) => RunInput::Buy { slot },
+                    (RunScreen::Clubhouse, MenuPress::Rest) => RunInput::Rest,
+                    (RunScreen::Clubhouse, MenuPress::Action) => RunInput::Leave,
+                    _ => return,
                 };
                 if let Err(e) = run.apply(input) {
                     self.requests.push(Request::Log(format!("run choice rejected: {e}")));
                     return;
                 }
-                self.run_screen = if screen == RunScreen::Offer {
-                    Some(RunScreen::Route)
-                } else {
-                    self.reset_hole();
-                    Some(RunScreen::Intro)
+                self.run_screen = match run.phase() {
+                    RunPhase::Clubhouse => Some(RunScreen::Clubhouse),
+                    RunPhase::Route => Some(RunScreen::Route),
+                    RunPhase::Playing => {
+                        self.reset_hole();
+                        Some(RunScreen::Intro)
+                    }
+                    _ => self.run_screen,
                 };
             }
             _ => return,

@@ -30,8 +30,9 @@ in `docs/ENGINE.md`; read it before changing architecture.
    `RoundInput::Swing` and takes an explicit `RoundInput::Advance` between
    holes. `RoundInput::DeclareUnplayable` and `RoundInput::Relief` (and their
    run equivalents) carry relief decisions. `RunInput::Choose` and
-   `RunInput::ChooseNode` record upgrade and trail choices. All gameplay
-   decisions must be reproducible by the driver.
+   `RunInput::ChooseNode` record upgrade and trail choices. `Buy`, `Rest`, and
+   `Leave` record clubhouse actions. All gameplay decisions must be
+   reproducible by the driver.
 3. **One renderer.** Everything on screen, HUD included, is drawn by
    `golf_view::Scene` into canvases. Never draw with macroquad, or driver
    screenshots stop matching what players see. Effects (`fx.rs`) are driven only
@@ -73,6 +74,7 @@ cargo drive run --hole content/holes/01_willow_bend.json --wind -0.5,1 --png out
 cargo drive run --screen title --png out/title.png      # also intro, holed, scorecard, summary
 cargo drive run --screen offer --screen-size 1170x2532 --zoom max --png out/offer.png
 cargo drive run --screen map --seed 1 --size 195x422 --touch true --png out/trail.png
+cargo drive run --screen clubhouse --seed 1 --png out/clubhouse.png
 cargo drive run --screen runintro --seed 1 --png out/runintro.png
 cargo drive runsim --seed 1 --skill casual --picks first --out out/trail.json
 cargo drive runsim --seed 2 --skill casual --picks item --out out/items.json
@@ -437,10 +439,10 @@ cargo drive run --hole content/holes/03_lily_pond.json \
 
 - After each completed hole with another hole ahead and acorns left, pick an
   reward, then tap a green node on the trail map or press its displayed number.
-  The golden node marks the current hole. The board runs from the start at the
-  bottom to hole nine at the top. Each node shows par, tee-to-cup distance and
-  modifier. The next hole intro and the in-play hole card show the modifier.
-- The run seed sets all nine rows and paths at the start, with separate
+  The golden node marks the current stop. The board runs from the start at the
+  bottom to hole nine at the top. Each hole node shows par, tee-to-cup distance
+  and modifier. The next hole intro and the in-play hole card show the modifier.
+- The run seed sets all nine hole rows and paths at the start, with separate
   seeded draws for upgrades. The opening hole is a single node with a gentle
   modifier. Later rows hold two or three holes, and each preceding hole
   leads to one or two of them. The left node in each row uses the original
@@ -450,15 +452,29 @@ cargo drive run --hole content/holes/03_lily_pond.json \
   Breezy strengthens wind, Narrow Fairway narrows the fairway and widens its
   thick-rough shoulders, and Wooded plants extra trees. Each awards three.
   The bonus stacks with the usual under-par acorn up to the 13-acorn cap.
-- Run replay v7 and v9 store map picks as `{"type":"choose_node","node":0}`, where
-  `node` is the zero-based column in the next row. v4–v6 and v8 use their original
-  route cards and `{"type":"choose_route","index":0}`.
+- One or two seeded clubhouse stops sit between the middle holes. Paths
+  converge at each stop and branch again when you return to the map. The
+  trail has nine playable holes.
+- The clubhouse draws a relic, a club variant and a pouch item from their own
+  seeded stream. Tap a card or press 1/2/3 to spend 4/3/2 acorns. Keep at least
+  one acorn, and make room in the pouch before buying an item. Rest once per
+  visit for up to two acorns (R), and tap Leave or press Esc/Enter to go back
+  to the map.
+- Run replay v7, v9 and v11 store map picks as `{"type":"choose_node","node":0}`, where
+  `node` is the zero-based column in the next row. v11 adds clubhouse stops
+  and `buy` with a zero-based `slot`, plus `rest` and `leave`. v4–v6 and v8
+  use their original route cards and `{"type":"choose_route","index":0}`.
   v2 and v3 play the original unmodified holes through their recorded
   `advance` commands. v2 also keeps its original penalty rules.
 - `runsim --picks random` picks both upgrades and routes with a seeded RNG.
   `first`, `relic`, `club`, and `item` take the leftmost connected node. The
   JSON includes selected routes in `routes` and the modifier on each reached
-  hole. Use `--screen map` or `--screen route` to stage a route choice.
+  hole. Random and first shop with six or more acorns. The relic, club,
+  and item policies buy their preferred category at 11, 9, and 7 acorns
+  respectively. Random can choose to rest, and any policy rests when it skips
+  a purchase and has room. The JSON reports purchases and rest gains
+  separately from hole scoring. Use `--screen clubhouse` to stage the first
+  shop or `--screen map` to stage a route choice.
 - `runsim` reports the ending hole (one-based), reason and acorns in `end`.
   An in-progress replay has `end: null`. Each reached hole reports its score
   vs par and actual acorns credited or deducted, including the balance cap.
@@ -479,7 +495,7 @@ cargo drive run --hole content/holes/03_lily_pond.json \
   with above-normal fairway friction. Strong backspin caps at 1.15.
 - Maple Seed gives lofted clubs 15% more nominal carry and makes the green
   speed 25% faster. The green speed bonus stacks with Fast Greens.
-- Run replay v8 adds the six synergy relics to route cards, and v9 (current)
+- Run replay v8 adds the six synergy relics to route cards, and v9
   combines them with the trail map. Versions 2–7 deal their original pools.
 
 ### Consumable pouch

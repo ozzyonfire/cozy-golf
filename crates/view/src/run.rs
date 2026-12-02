@@ -11,6 +11,7 @@ use crate::hud::{Rect, panel};
 use crate::palette::{CREAM_DARK, GRASS, INK, SAND, SHADOW};
 use crate::{Canvas, font, round, yards};
 
+mod clubhouse;
 mod trail;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,6 +53,7 @@ pub enum Screen {
     Start,
     Offer,
     Route,
+    Clubhouse,
     Intro,
     End,
 }
@@ -68,6 +70,7 @@ pub(crate) struct Menu {
     relics: Vec<String>,
     routes: Vec<RoutePreview>,
     trail: Option<trail::Menu>,
+    clubhouse: Option<clubhouse::Menu>,
     modifier: Option<Modifier>,
     hole_name: String,
     par: u32,
@@ -83,6 +86,21 @@ struct Card {
     category: &'static str,
 }
 
+impl From<&Upgrade> for Card {
+    fn from(upgrade: &Upgrade) -> Self {
+        Self {
+            id: upgrade.id.clone(),
+            name: upgrade.name.to_uppercase(),
+            description: upgrade.description.to_uppercase(),
+            category: match upgrade.reward {
+                Reward::Club { .. } => "CLUB",
+                Reward::Relic { .. } => "BALL RELIC",
+                Reward::Item { .. } => "SINGLE USE",
+            },
+        }
+    }
+}
+
 impl Menu {
     pub(crate) fn new(run: &Run, screen: Screen, touch: bool) -> Self {
         let hole = &run.world().hole;
@@ -93,16 +111,7 @@ impl Menu {
             delta: i64::from(run.world().strokes) - i64::from(run.world().hole.par),
             offers: run
                 .offers()
-                .map(|upgrade| Card {
-                    id: upgrade.id.clone(),
-                    name: upgrade.name.to_uppercase(),
-                    description: upgrade.description.to_uppercase(),
-                    category: match upgrade.reward {
-                        Reward::Club { .. } => "CLUB",
-                        Reward::Relic { .. } => "BALL RELIC",
-                        Reward::Item { .. } => "SINGLE USE",
-                    },
-                })
+                .map(Card::from)
                 .collect(),
             complete: run.phase() == RunPhase::Complete,
             finished: run.scores().iter().filter(|s| s.strokes.is_some()).count(),
@@ -113,6 +122,7 @@ impl Menu {
                 Vec::new()
             },
             trail: if screen == Screen::Route { trail::Menu::new(run) } else { None },
+            clubhouse: (screen == Screen::Clubhouse).then(|| clubhouse::Menu::new(run)),
             modifier: run.modifier(),
             hole_name: hole.name.to_uppercase(),
             par: hole.par,
@@ -164,6 +174,7 @@ impl<'a> Status<'a> {
 
 pub struct Layout {
     pub action: Option<Rect>,
+    pub rest: Option<Rect>,
     offers: [Rect; 3],
     card_count: usize,
     card: Rect,
@@ -177,24 +188,28 @@ impl Layout {
 
 pub fn layout_for_run(w: usize, h: usize, screen: Screen, run: &Run) -> Layout {
     if screen == Screen::Route && let Some(rows) = run.trail() {
-        let map = trail::Layout::new(w, h);
-        let next = run.index() + 1;
+        let map = trail::Layout::new(w, h, rows.len());
+        let next = run.trail_row() + 1;
         let choices = run.reachable_nodes();
         let mut offers = [Rect { x: 0, y: 0, w: 0, h: 0 }; 3];
         for (&node, target) in choices.iter().zip(&mut offers) {
             *target = map.target(next, node, rows[next].len());
         }
-        return Layout { action: None, offers, card_count: choices.len(), card: map.board };
+        return Layout { action: None, rest: None, offers, card_count: choices.len(), card: map.board };
     }
     let count = match screen {
         Screen::Offer => run.offers().len(),
         Screen::Route => run.routes().len(),
+        Screen::Clubhouse => 3,
         _ => 0,
     };
     layout(w, h, screen, count)
 }
 
 pub fn layout(w: usize, h: usize, screen: Screen, card_count: usize) -> Layout {
+    if screen == Screen::Clubhouse {
+        return clubhouse::layout(w as i32, h as i32);
+    }
     let (w, h) = (w as i32, h as i32);
     let wide = w >= 380 && h >= 150;
     if screen == Screen::Route {
@@ -237,6 +252,7 @@ pub fn layout(w: usize, h: usize, screen: Screen, card_count: usize) -> Layout {
         });
         return Layout {
             action: None,
+            rest: None,
             offers,
             card_count,
             card,
@@ -251,7 +267,7 @@ pub fn layout(w: usize, h: usize, screen: Screen, card_count: usize) -> Layout {
         Screen::Offer => 205,
         Screen::Start | Screen::Intro | Screen::End if short => 88,
         Screen::Start | Screen::Intro | Screen::End => 134,
-        Screen::Route => unreachable!(),
+        Screen::Route | Screen::Clubhouse => unreachable!(),
     };
     let x = (w - card_w) / 2;
     let action_space = if short { 30 } else { 46 };
@@ -301,6 +317,7 @@ pub fn layout(w: usize, h: usize, screen: Screen, card_count: usize) -> Layout {
     };
     Layout {
         action: (screen != Screen::Offer).then_some(action),
+        rest: None,
         offers,
         card_count: if screen == Screen::Offer { card_count } else { 0 },
         card,
@@ -350,7 +367,11 @@ fn bonus_label(bonus: u32) -> String {
 pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
     c.rect_blend(0, 0, c.w as i32, c.h as i32, SHADOW, 0.42);
     if let Some(trail) = &menu.trail {
-        trail::draw(c, trail, menu.acorns, menu.touch);
+        trail::draw(c, trail, menu.index, menu.acorns, menu.touch);
+        return;
+    }
+    if let Some(clubhouse) = &menu.clubhouse {
+        clubhouse::draw(c, clubhouse, menu.acorns, menu.touch);
         return;
     }
     let card_count = match menu.screen {
@@ -465,6 +486,7 @@ pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
             }
         }
         Screen::Route => draw_routes(c, &lay, menu),
+        Screen::Clubhouse => unreachable!(),
         Screen::Intro => {
             copy(
                 c,

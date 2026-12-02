@@ -72,7 +72,7 @@ pub enum Step {
 pub const TARGETS: &[&str] = &[
     "swing", "club", "club_card", "club_up", "club_down", "spin", "sound", "unplayable", "normal", "punch", "flop",
     "pouch1", "pouch2", "drop_beside", "back_on_line", "replay", "relief_line", "action",
-    "play_run", "previous", "next", "card1", "card2", "card3", "ball", "cup", "ring",
+    "play_run", "rest", "previous", "next", "card1", "card2", "card3", "ball", "cup", "ring",
 ];
 
 fn rect_centre(r: Rect) -> (f32, f32) {
@@ -109,6 +109,7 @@ impl App {
             let lay = self.run_layout(screen);
             return match name {
                 "action" => lay.action.and_then(|r| ui(rect_centre(r))),
+                "rest" => lay.rest.and_then(|r| ui(rect_centre(r))),
                 "card1" => lay.cards().first().and_then(|&r| ui(rect_centre(r))),
                 "card2" => lay.cards().get(1).and_then(|&r| ui(rect_centre(r))),
                 "card3" => lay.cards().get(2).and_then(|&r| ui(rect_centre(r))),

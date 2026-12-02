@@ -7,11 +7,12 @@ request that keeps `scripts/verify.sh` green and the whole run replayable
 ## Today (December 2026)
 
 - Nine generated holes (par 3 3 4 3 4 4 5 4 5) with rising difficulty.
-- Acorns are the run's health: start with 10, lose one per stroke over par,
-  gain one under par, cap 13. Zero ends the run.
+- Acorns are health and money. Start with 10, lose one per stroke over par,
+  gain one under par, and carry up to 13. Zero ends the run. One or two
+  clubhouses sell upgrades and offer a rest between holes.
 - After each hole, pick one of three rewards (club variant, relic or pouch
-  item), then pick a connected hole on the trail map. Its nine seeded rows
-  show upcoming pars, distances and modifiers.
+  item), then follow a connection on the trail map. Hole rows show upcoming
+  pars, distances and modifiers.
 - Before the trail map, `runsim --seeds 1..30 --skill casual --picks random`
   finished 93% of casual runs at about +7 over par.
 
@@ -37,8 +38,9 @@ request that keeps `scripts/verify.sh` green and the whole run replayable
    trade wind resistance for shorter rollout, extend punches, stop flops,
    strengthen backspin on Soggy routes, or trade faster greens for extra carry.
    Replay v8 (route cards).
-3. **Clubhouse node.** A map node with a small shop: buy items, relics or a
-   club tune-up with acorns, or rest (+2 acorns). Needs the map.
+3. **Clubhouse node (done).** One or two stops between holes sell a relic,
+   club variant and pouch item. Rest once per stop for two acorns up to the
+   cap. Replay v11 records the stop and actions.
 4. **Signature final hole.** The last row is a single "Grove" hole with a
    twist (island green, split fairway, forced carry). Finishing it ends the
    trail with a flourish on the end screen.

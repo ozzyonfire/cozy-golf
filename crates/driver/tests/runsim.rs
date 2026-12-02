@@ -77,12 +77,20 @@ fn run_end_and_hole_ledger_match_the_final_state() {
 
         let mut acorns = i64::from(golf_sim::run::START_ACORNS);
         let mut vs_par = 0;
-        for hole in &holes[..end] {
+        let purchases = report["purchases"].as_array().unwrap();
+        let rests = report["rests"].as_array().unwrap();
+        for (index, hole) in holes[..end].iter().enumerate() {
             let score = hole["strokes"].as_i64().unwrap() - hole["par"].as_i64().unwrap();
             assert_eq!(hole["vs_par"], score);
             vs_par += score;
             acorns +=
                 hole["acorns_earned"].as_i64().unwrap() - hole["acorns_spent"].as_i64().unwrap();
+            for purchase in purchases.iter().filter(|p| p["after_hole"] == index + 1) {
+                acorns -= purchase["price"].as_i64().unwrap();
+            }
+            for rest in rests.iter().filter(|r| r["after_hole"] == index + 1) {
+                acorns += rest["acorns"].as_i64().unwrap();
+            }
             assert!((0..=i64::from(golf_sim::run::MAX_ACORNS)).contains(&acorns));
         }
         assert_eq!(report["total_vs_par"], vs_par);
@@ -111,18 +119,96 @@ fn run_end_and_hole_ledger_match_the_final_state() {
             .unwrap()
             .iter()
             .map(|pick| pick["picked"].as_str().unwrap())
+            .chain(
+                report["purchases"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|purchase| purchase["id"].as_str().unwrap()),
+            )
             .collect();
         rewards.sort_unstable();
         picks.sort_unstable();
         assert_eq!(rewards, picks);
     }
     assert_eq!(failed["acorns"], 0);
-    assert_eq!(failed["holes"][5]["holed"], false);
+    let final_hole = failed["end"]["hole"].as_u64().unwrap() as usize;
+    assert_eq!(failed["holes"][final_hole - 1]["holed"], false);
     assert!(
         completed["items_gained"]
             .as_array()
             .is_some_and(|items| !items.is_empty())
     );
+}
+
+#[test]
+fn clubhouse_purchases_and_rests_replay_with_the_same_stock_and_scores() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    std::fs::create_dir_all(root.join("out")).unwrap();
+    let path = root
+        .join("out")
+        .join(format!("clubhouse-test-{}.json", std::process::id()));
+    let drive = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_golf-driver"))
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    let path = path.to_str().unwrap();
+    let original = drive(&[
+        "runsim", "--seed", "3", "--skill", "casual", "--picks", "relic", "--out", path,
+    ]);
+    use golf_sim::run::{Run, RunInput, RunPhase, RunReplay};
+    let replay: RunReplay = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(replay.version, RunReplay::CLUBHOUSE_VERSION);
+    assert!(
+        replay
+            .inputs
+            .iter()
+            .any(|input| matches!(input, RunInput::Buy { slot: 0 }))
+    );
+    assert!(replay.inputs.contains(&RunInput::Rest));
+    assert_eq!(original, drive(&["runsim", "--replay", path]));
+    let report: Value = serde_json::from_slice(&original).unwrap();
+    assert_eq!(report["purchases"][0]["price"], 4);
+    assert!(report["purchases"][0]["id"].is_string());
+
+    let clubs =
+        golf_sim::parse_clubs("clubs.json", include_str!("../../../content/clubs.json")).unwrap();
+    let content = golf_sim::content::parse_run_content(
+        "run.json",
+        include_str!("../../../content/run.json"),
+        &clubs,
+    )
+    .unwrap();
+    let mut run = Run::new(replay.seed, &clubs, content.clone()).unwrap();
+    for input in replay.inputs {
+        let left = input == RunInput::Leave;
+        run.apply(input).unwrap();
+        if left || run.phase() == RunPhase::Clubhouse {
+            let position = serde_json::to_vec(&run.position()).unwrap();
+            let restored = Run::from_position(
+                serde_json::from_slice(&position).unwrap(),
+                run.world().rest_state().unwrap(),
+                &clubs,
+                content.clone(),
+            )
+            .unwrap();
+            assert_eq!(restored.trail_path(), run.trail_path());
+            assert_eq!(restored.reachable_nodes(), run.reachable_nodes());
+            assert_eq!(serde_json::to_vec(&restored.position()).unwrap(), position);
+            run = restored;
+        }
+    }
+    assert_eq!(run.phase(), RunPhase::Complete);
+    std::fs::remove_file(path).unwrap();
 }
 
 #[test]
