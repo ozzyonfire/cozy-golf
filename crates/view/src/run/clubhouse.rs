@@ -1,6 +1,6 @@
 //! Clubhouse cards and shared pointer geometry.
 
-use golf_sim::run::{CLUBHOUSE_PRICES, CLUBHOUSE_REST, MAX_ACORNS, Run};
+use golf_sim::run::{CLUBHOUSE_PRICES, Run};
 
 use super::{Card, Layout, copy, description, icon, large_icon};
 use crate::hud::{Rect, panel};
@@ -11,6 +11,8 @@ use crate::{Canvas, round};
 pub(super) struct Menu {
     stock: [Option<(Card, Option<&'static str>)>; 3],
     rested: bool,
+    cap: u32,
+    rest_acorns: u32,
     rest_blocked: bool,
 }
 
@@ -22,6 +24,8 @@ impl Menu {
                     .map(|card| (Card::from(card.upgrade), card.unavailable))
             }),
             rested: run.clubhouse_rested(),
+            cap: run.acorn_cap(),
+            rest_acorns: run.clubhouse_rest_acorns(),
             rest_blocked: run.clubhouse_rest_blocked(),
         }
     }
@@ -73,6 +77,7 @@ pub(super) fn layout(w: i32, h: i32) -> Layout {
     Layout {
         action: Some(leave),
         rest: Some(rest),
+        rung_buttons: None,
         offers,
         card_count: 3,
         card,
@@ -94,7 +99,7 @@ pub(super) fn draw(c: &mut Canvas, menu: &Menu, acorns: u32, touch: bool, acorn:
         c,
         r,
         balance_y,
-        &format!("{display_count}/{MAX_ACORNS} ACORNS"),
+        &format!("{display_count}/{} ACORNS", menu.cap),
         1,
     );
     super::acorn_pop(c, r.x + r.w - 12, balance_y, acorn);
@@ -150,7 +155,7 @@ pub(super) fn draw(c: &mut Canvas, menu: &Menu, acorns: u32, touch: bool, acorn:
         }
     }
     let rest = lay.rest.unwrap();
-    if menu.rested || menu.rest_blocked || acorns == MAX_ACORNS {
+    if menu.rested || menu.rest_blocked || acorns == menu.cap {
         panel(c, rest.x, rest.y, rest.w, rest.h);
         copy(
             c,
@@ -163,9 +168,9 @@ pub(super) fn draw(c: &mut Canvas, menu: &Menu, acorns: u32, touch: bool, acorn:
         );
     } else {
         let label = if touch {
-            format!("REST +{CLUBHOUSE_REST}")
+            format!("REST +{}", menu.rest_acorns)
         } else {
-            format!("R REST +{CLUBHOUSE_REST}")
+            format!("R REST +{}", menu.rest_acorns)
         };
         round::action(c, rest, &label);
     }

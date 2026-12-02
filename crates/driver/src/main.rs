@@ -61,13 +61,13 @@ commands:
       Stage a round screen with sample scores. --hole-no N sets the backdrop.
       --date shows the Daily Trail entry on the title screen.
 
-  run --screen stamps [--stamps ID,ID | --stamp-book FILE] [--size WxH] [--png FILE]
+  run --screen stamps [--stamps ID,ID | --stamp-book FILE] [--rung N] [--size WxH] [--png FILE]
   run --screen runstart|caddie|offer|route|map|clubhouse|meadow|runintro|runstatus|runend [--seed N | --date YYYY-MM-DD] [--replay FILE] [--png FILE]
   run --screen runintro|runstatus|runend --hole-index 0..8 [--seed N | --date YYYY-MM-DD] [--png FILE]
       --strokes N plays up to N strokes on a staged runstatus hole.
       --goal-toast true plays until the staged hole goal is met.
       [--size WxH | --screen-size WxH] [--zoom min|max|OFFSET]
-      Stage a run screen with optional --caddie ID or a saved replay. --screen meadow accepts --event ID.
+      Stage a run screen with optional --rung N, --caddie ID or a saved replay. --screen meadow accepts --event ID.
       For runstatus, --items ID[,ID]
       stages the pouch and --pouch-focus SLOT opens its tooltip (zero-based).
 
@@ -75,12 +75,12 @@ commands:
       [--ball x,y] [--wind x,y] [--items ID,ID] [--preview SHOT]
       [--size WxH | --screen-size WxH] [--touch true] [--png FILE]
       [--contact FILE [--every N] [--cols C] [--crop x,y,w,h]]
-  play --screen map|runstatus|clubhouse|meadow --script FILE [run staging flags]
+  play --screen caddie|map|runstatus|clubhouse|meadow --script FILE [run staging flags]
       Drive the game's App with scripted input, as a player would. The script is
       a JSON list of steps: {\"tap\":[x,y]} (UI native px), {\"tap\":{\"world\":[x,y]}},
       {\"tap\":\"swing\"} (named: swing, club_card, club_up, club_down, spin, sound,
       unplayable, normal, punch, flop, pouch1, pouch2, drop_beside, back_on_line,
-      replay, relief_line, action, play_run, previous, next, card1..card3, ball,
+      replay, relief_line, action, play_run, previous, next, rung_left, rung_right, card1..card3, ball,
       cup, ring), {\"drag\":{\"from\":P,\"to\":P,\"steps\"?:8,\"secs\"?:0}},
       {\"pinch\":{\"at\":P,\"from\":40,\"to\":80}}, {\"key\":\"space\"},
       {\"hold\":\"left\",\"secs\":0.5}, {\"wait\":SECS} (60 Hz ticks), {\"png\":\"out/x.png\"},
@@ -92,7 +92,7 @@ commands:
       Without --hole it starts at the title screen with the whole course; --seed
       sets the Acorn Trail seed. --date YYYY-MM-DD enables Daily Trail. Prints the state after each step.
 
-  runsim [--seed N | --date YYYY-MM-DD] [--skill novice|casual|good|perfect] [--picks first|random|relic|club|item] [--caddie ID] [--stamps ID,ID | --stamp-book FILE] [--out FILE]
+  runsim [--seed N | --date YYYY-MM-DD] [--skill novice|casual|good|perfect] [--picks first|random|relic|club|item] [--rung N] [--caddie ID] [--stamps ID,ID | --stamp-book FILE] [--out FILE]
   runsim --replay FILE
       Autoplay or replay Acorn Trail and report scores, goals, picks and items.
 

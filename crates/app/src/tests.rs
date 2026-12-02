@@ -199,7 +199,7 @@ fn stamp_book_opens_from_title_and_saves_earned_stamps() {
     let content = trail_content();
     let mut app = App::new(content);
     assert!(matches!(app.drain_requests().as_slice(), [Request::LoadStampBook]));
-    let book = StampBook { earned: [Stamp::ChipIn].into_iter().collect() };
+    let book = StampBook { earned: [Stamp::ChipIn].into_iter().collect(), ..StampBook::default() };
     app.merge_stamp_book(book.clone());
 
     script(&mut app, r#"[{"tap":"stamps"}]"#);
@@ -214,12 +214,96 @@ fn stamp_book_opens_from_title_and_saves_earned_stamps() {
     app.set_run_seed(5);
     script(&mut app, r#"[{"key":"g"},{"key":"2"},{"key":"enter"}]"#);
     finish_seed_five_opening(&mut app);
-    let updated = StampBook { earned: [Stamp::ChipIn, Stamp::GoldenHour].into_iter().collect() };
+    let updated = StampBook { earned: [Stamp::ChipIn, Stamp::GoldenHour].into_iter().collect(), ..StampBook::default() };
     assert!(matches!(app.drain_requests().as_slice(), [Request::SaveStampBook(saved)] if saved == &updated));
     assert_eq!(app.stamp_book(), &updated);
     assert_eq!(app.run().unwrap().replay().starting_stamps, book);
 }
 
+#[test]
+fn caddie_picker_accepts_only_unlocked_rungs_and_daily_stays_on_zero() {
+    use golf_sim::stamps::{Stamp, StampBook};
+
+    let mut app = App::new(trail_content());
+    app.set_run_seed(5);
+    script(&mut app, r#"[{"key":"g"},{"tap":"rung_right"},{"key":"right"}]"#);
+    assert_eq!(app.run().unwrap().rung(), 0);
+
+    script(&mut app, r#"[{"key":"escape"}]"#);
+    app.merge_stamp_book(StampBook {
+        earned: [Stamp::Trail].into_iter().collect(),
+        ..StampBook::default()
+    });
+    script(&mut app, r#"[{"key":"g"},{"tap":"rung_right"},{"key":"right"}]"#);
+    assert_eq!(app.run().unwrap().rung(), 1);
+    script(&mut app, r#"[{"key":"left"}]"#);
+    assert_eq!(app.run().unwrap().rung(), 0);
+    script(&mut app, r#"[{"tap":"rung_right"},{"key":"1"}]"#);
+    assert_eq!(app.run().unwrap().acorns(), 6);
+    assert_eq!(app.run().unwrap().replay().rung, 1);
+
+    let mut daily = App::new(trail_content());
+    daily.merge_stamp_book(app.stamp_book().clone());
+    daily.set_daily_date("2026-12-02".parse().unwrap());
+    script(&mut daily, r#"[{"key":"d"},{"key":"right"}]"#);
+    assert!(daily.run().unwrap().replay().daily);
+    assert_eq!(daily.run().unwrap().rung(), 0);
+    assert!(daily.run_layout(RunScreen::Caddie).rung_buttons.is_none());
+}
+
+#[test]
+fn finishing_a_rung_saves_progress_even_without_a_new_stamp() {
+    use crate::Play;
+    use golf_sim::run::{Run, RunInput, RunReplay};
+    use golf_sim::stamps::{Stamp, StampBook};
+
+    // The v17 fixture's route and swings also finish rung 1, which changes
+    // the opening balance but keeps the map and shot physics.
+    let mut replay: RunReplay = serde_json::from_str(include_str!(
+        "../../sim/tests/fixtures/goal-run-v17.json"
+    )).unwrap();
+    replay.version = RunReplay::VERSION;
+    replay.rung = 1;
+    replay.starting_stamps.earned.insert(Stamp::Trail);
+    let content = trail_content();
+    let run_content = content.run.clone().unwrap();
+    let mut run = Run::from_replay_start(&replay, &content.clubs, run_content.clone()).unwrap();
+    let (last, opening) = replay.inputs.split_last().unwrap();
+    for input in opening {
+        run.apply(input.clone()).unwrap();
+    }
+    let RunInput::Swing(swing) = last else { panic!("expected a finishing putt") };
+    let mut app = App::with_play(content, Play::Run(Box::new(run)));
+    let book = StampBook {
+        earned: Stamp::ALL.into_iter().collect(),
+        ..StampBook::default()
+    };
+    app.merge_stamp_book(book.clone());
+    app.submit(RoundInput::Swing(swing.clone()));
+    app.tick(DT);
+    while app.world().phase == Phase::Moving {
+        app.tick(DT);
+    }
+    let saved = StampBook { highest_rung_finished: 1, ..book };
+    assert_eq!(app.stamp_book(), &saved);
+    assert_eq!(saved.unlocked_rung(run_content.max_rung()), 2);
+    assert!(app.drain_requests().iter().any(|request| {
+        matches!(request, Request::SaveStampBook(book) if book == &saved)
+    }));
+
+    let played = app.run().unwrap();
+    let recorded = serde_json::to_string(&played.replay()).unwrap();
+    let replay: RunReplay = serde_json::from_str(&recorded).unwrap();
+    let mut rebuilt = Run::from_replay_start(&replay, &app.content().clubs, run_content).unwrap();
+    for input in &replay.inputs {
+        rebuilt.apply(input.clone()).unwrap();
+    }
+    assert_eq!(rebuilt.finished_rung(), Some(1));
+    assert_eq!(rebuilt.replay(), replay);
+    assert_eq!(rebuilt.total(), played.total());
+    assert_eq!(rebuilt.acorns(), played.acorns());
+    assert_eq!(rebuilt.goals(), played.goals());
+}
 
 #[test]
 fn daily_run_uses_its_start_date_and_saves_the_result_with_the_replay() {
@@ -228,7 +312,7 @@ fn daily_run_uses_its_start_date_and_saves_the_result_with_the_replay() {
     let mut app = App::new(trail_content());
     let date: DailyDate = "2026-12-02".parse().unwrap();
     let next: DailyDate = "2026-12-03".parse().unwrap();
-    let book = StampBook { earned: [Stamp::ChipIn].into_iter().collect() };
+    let book = StampBook { earned: [Stamp::ChipIn].into_iter().collect(), ..StampBook::default() };
     app.merge_stamp_book(book.clone());
     app.set_daily_date(date);
     app.set_daily_date(date);

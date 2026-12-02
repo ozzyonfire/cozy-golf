@@ -68,11 +68,35 @@ impl Stamp {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StampBook {
     pub earned: BTreeSet<Stamp>,
+    #[serde(default)]
+    pub highest_rung_finished: usize,
 }
 
 impl StampBook {
     pub fn is_empty(&self) -> bool {
-        self.earned.is_empty()
+        self.earned.is_empty() && self.highest_rung_finished == 0
+    }
+
+    pub fn unlocked_rung(&self, max_rung: usize) -> usize {
+        if self.highest_rung_finished > 0 || self.earned.contains(&Stamp::Trail) {
+            self.highest_rung_finished.saturating_add(1).min(max_rung)
+        } else {
+            0
+        }
+    }
+
+    pub fn record_rung_finish(&mut self, rung: usize) -> bool {
+        if rung > self.highest_rung_finished {
+            self.highest_rung_finished = rung;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn merge(&mut self, other: &Self) {
+        self.earned.extend(other.earned.iter().copied());
+        self.record_rung_finish(other.highest_rung_finished);
     }
 }
 
@@ -147,6 +171,29 @@ mod tests {
         feats.hole(3, 4, false);
         assert!(feats.earned.contains(&Stamp::ShotSampler));
         assert!(feats.earned.contains(&Stamp::Birdie));
+    }
+
+    #[test]
+    fn stamp_book_reads_legacy_progress_and_merges_the_highest_finish() {
+        let mut book: StampBook = serde_json::from_str(r#"{"earned":[]}"#).unwrap();
+        assert_eq!(book.highest_rung_finished, 0);
+        assert_eq!(book.unlocked_rung(5), 0);
+
+        let legacy: StampBook = serde_json::from_str(r#"{"earned":["birdie","trail"]}"#).unwrap();
+        book.merge(&legacy);
+        assert_eq!(book.highest_rung_finished, 0);
+        assert_eq!(book.unlocked_rung(5), 1);
+        for rung in 1..=5 {
+            assert_eq!(book.unlocked_rung(5), rung);
+            assert!(book.record_rung_finish(rung));
+        }
+        assert_eq!(book.unlocked_rung(5), 5);
+        assert!(!book.record_rung_finish(2));
+        book.merge(&legacy);
+        assert_eq!(book.highest_rung_finished, 5);
+        assert!(book.earned.contains(&Stamp::Birdie));
+        let json = serde_json::to_string(&book).unwrap();
+        assert_eq!(serde_json::from_str::<StampBook>(&json).unwrap(), book);
     }
 
     #[test]

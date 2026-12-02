@@ -21,6 +21,7 @@ pub struct Goal {
 pub enum GoalRule {
     TeeTarget,
     TwoPutts,
+    OnePutt,
     CleanPar,
     TeeCarry { short_yards: u32, long_yards: u32 },
 }
@@ -126,6 +127,7 @@ impl Progress {
                     }
                     self.met |= match rule {
                         GoalRule::TwoPutts => self.current.putts <= 2,
+                        GoalRule::OnePutt => self.current.putts <= 1,
                         GoalRule::CleanPar => strokes <= par && !self.current.penalized,
                         _ => false,
                     };
@@ -160,7 +162,7 @@ impl Progress {
 
 /// Deal goals from a separate stream. Every route on a selected hole row
 /// carries a goal, even if the player takes a different branch.
-pub(super) fn assign(seed: u64, trail: &mut Trail, goals: &[Goal]) {
+pub(super) fn assign(seed: u64, trail: &mut Trail, goals: &[Goal], legacy_putts: bool) {
     if goals.is_empty() {
         return;
     }
@@ -186,7 +188,13 @@ pub(super) fn assign(seed: u64, trail: &mut Trail, goals: &[Goal]) {
                 TrailNodeKind::Hole(route) | TrailNodeKind::Grove { route, .. } => route,
                 _ => unreachable!("selected a hole row"),
             };
-            route.goal = Some(eligible[(rng.next_u64() % eligible.len() as u64) as usize].clone());
+            let mut goal = eligible[(rng.next_u64() % eligible.len() as u64) as usize].clone();
+            // Preserve v17's goal and reward at the same slot in the seeded deal.
+            if legacy_putts && goal.rule == GoalRule::OnePutt && goal.id == "one_putt" {
+                goal.id = "two_putts".into();
+                goal.rule = GoalRule::TwoPutts;
+            }
+            route.goal = Some(goal);
         }
     }
 }
@@ -250,24 +258,25 @@ mod tests {
     }
 
     #[test]
-    fn two_putts_counts_putter_swings_and_waits_for_the_cup() {
+    fn putting_goals_wait_for_the_cup_and_apply_their_own_limit() {
         let hole = hole(4);
-        for putts in 0..=3 {
-            let mut progress = Progress::default();
-            let rule = GoalRule::TwoPutts;
-            assert!(!progress.observe(rule, &hole, &[swing()], false));
-            for _ in 0..putts {
-                assert!(!progress.observe(rule, &hole, &[swing()], true));
+        for (rule, limit) in [(GoalRule::TwoPutts, 2), (GoalRule::OnePutt, 1)] {
+            for putts in 0..=3 {
+                let mut progress = Progress::default();
+                assert!(!progress.observe(rule, &hole, &[swing()], false));
+                for _ in 0..putts {
+                    assert!(!progress.observe(rule, &hole, &[swing()], true));
+                }
+                let holed = Event::Holed {
+                    strokes: 1 + putts,
+                    par: 4,
+                };
+                assert_eq!(
+                    progress.observe(rule, &hole, &[holed.clone()], false),
+                    putts <= limit
+                );
+                assert!(!progress.observe(rule, &hole, &[holed], false));
             }
-            let holed = Event::Holed {
-                strokes: 1 + putts,
-                par: 4,
-            };
-            assert_eq!(
-                progress.observe(rule, &hole, &[holed.clone()], false),
-                putts <= 2
-            );
-            assert!(!progress.observe(rule, &hole, &[holed], false));
         }
     }
 

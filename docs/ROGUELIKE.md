@@ -75,12 +75,15 @@ balance. Phase 2 adds variety between runs and inside a run.
    next hole row, or continue along the trail. Replay v16 records each
    choice, and runsim reports picks for every policy.
 10. **Hole goals (done).** Seeded tee targets, tee carry marks, clean par
-    and two-putt goals appear on routes and hole cards after the opening
+    and putting goals appear on routes and hole cards after the opening
     hole. Earn an acorn or a discount at the next clubhouse. Replay v17
-    derives goals from the seed and existing inputs.
-11. **Trail rungs.** After a first finish, harder trail tiers unlock one by
-    one (fewer starting acorns, pricier shop, harsher modifiers). The
-    stamp book shows the highest rung finished.
+    derives goals from the seed and existing inputs. Replay v18 counts
+    putts started on the green and lowers the goal to one putt.
+11. **Trail rungs (done).** Finishing a rung unlocks the next one. Five
+    cumulative twists adjust starting acorns, clubhouse prices, route
+    modifiers and bonuses, clubhouse rests, and the acorn cap. The stamp book
+    shows the highest rung finished. Replay v18 records the rung, and
+    Daily Trail stays on rung 0.
 12. **Juice (done).** A skippable map-to-hole transition, animated acorn
     gains and losses with sound cues, a toast for newly earned stamps, and
     drifting petals at the Grove finish. Replay v17 stays in place.

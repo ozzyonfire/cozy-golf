@@ -22,6 +22,7 @@ pub(crate) enum MenuPress {
     Rest,
     Previous,
     Next,
+    Back,
     /// A numbered offer or route choice (zero-based).
     Card(usize),
 }
@@ -166,7 +167,7 @@ impl App {
                 self.score_page += 1;
                 self.emit(&[], &[UiTransition::ScorecardPage]);
             }
-            MenuPress::Card(_) | MenuPress::Rest => {}
+            MenuPress::Card(_) | MenuPress::Rest | MenuPress::Back => {}
         }
     }
 
@@ -308,6 +309,10 @@ impl App {
             MenuPress::Action
         } else if layout.rest.is_some_and(|r| r.contains(x, y)) {
             MenuPress::Rest
+        } else if layout.rung_buttons.is_some_and(|buttons| buttons[0].contains(x, y)) {
+            MenuPress::Previous
+        } else if layout.rung_buttons.is_some_and(|buttons| buttons[1].contains(x, y)) {
+            MenuPress::Next
         } else if let Some(i) = layout.cards().iter().position(|r| r.contains(x, y)) {
             MenuPress::Card(i)
         } else {
@@ -319,7 +324,9 @@ impl App {
     pub(crate) fn run_key(&mut self, screen: RunScreen, key: Key) {
         let press = match key {
             Key::Enter | Key::Space => MenuPress::Action,
-            Key::Escape if screen == RunScreen::Caddie => MenuPress::Previous,
+            Key::Escape if screen == RunScreen::Caddie => MenuPress::Back,
+            Key::Left if screen == RunScreen::Caddie => MenuPress::Previous,
+            Key::Right if screen == RunScreen::Caddie => MenuPress::Next,
             Key::Escape if screen == RunScreen::Clubhouse => MenuPress::Action,
             Key::R if screen == RunScreen::Clubhouse => MenuPress::Rest,
             Key::Digit1 => MenuPress::Card(0),
@@ -338,7 +345,23 @@ impl App {
                 self.run_screen = Some(RunScreen::Caddie);
             }
             (RunScreen::Start | RunScreen::Intro, MenuPress::Action) => self.run_screen = None,
-            (RunScreen::Caddie, MenuPress::Previous) => self.reset_round(RoundScreen::Title),
+            (RunScreen::Caddie, MenuPress::Back) => self.reset_round(RoundScreen::Title),
+            (RunScreen::Caddie, MenuPress::Previous | MenuPress::Next) => {
+                let Play::Run(run) = &mut self.play else { return };
+                let current = run.rung();
+                let next = if press == MenuPress::Next {
+                    (current + 1).min(run.highest_selectable_rung())
+                } else {
+                    current.saturating_sub(1)
+                };
+                if next == current {
+                    return;
+                }
+                if let Err(diags) = run.select_rung(next) {
+                    self.requests.extend(diags.into_iter().map(|diag| Request::Log(diag.to_string())));
+                    return;
+                }
+            }
             (RunScreen::End, MenuPress::Action) => self.reset_round(RoundScreen::Title),
             (RunScreen::Clubhouse, _) | (RunScreen::Caddie | RunScreen::Offer | RunScreen::Route | RunScreen::Meadow, MenuPress::Card(_)) => {
                 let Play::Run(run) = &mut self.play else { return };

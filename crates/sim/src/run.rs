@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 
 mod goal;
 mod meadow;
+mod rung;
+pub use rung::Rung;
 pub use goal::{Goal, GoalResult, GoalReward, GoalRule};
 pub use meadow::EventCard;
 
@@ -47,6 +49,8 @@ pub enum RunInput {
 #[serde(deny_unknown_fields)]
 pub struct RunReplay {
     pub version: u32,
+    #[serde(default)]
+    pub rung: usize,
     pub seed: u64,
     pub inputs: Vec<RunInput>,
     #[serde(default, skip_serializing_if = "StampBook::is_empty")]
@@ -84,7 +88,8 @@ impl RunReplay {
     pub const MEADOW_VERSION: u32 = 16;
     /// Seeded hole goals and their acorn and clubhouse rewards.
     pub const GOAL_VERSION: u32 = 17;
-    pub const VERSION: u32 = Self::GOAL_VERSION;
+    pub const RUNG_VERSION: u32 = 18;
+    pub const VERSION: u32 = Self::RUNG_VERSION;
 
     /// Whether recordings of this version play on the trail map.
     pub fn has_trail(version: u32) -> bool {
@@ -119,6 +124,7 @@ impl RunReplay {
                 | Self::CADDIE_VERSION
                 | Self::MEADOW_VERSION
                 | Self::GOAL_VERSION
+                | Self::RUNG_VERSION
         )
     }
 }
@@ -254,6 +260,8 @@ struct Clubhouse {
 
 pub struct Run {
     daily: bool,
+    rung: usize,
+    rules: rung::Rules,
     caddie: Option<usize>,
     starting_stamps: StampBook,
     feats: TrailFeats,
@@ -287,6 +295,8 @@ pub struct Run {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RunPosition {
+    #[serde(default)]
+    rung: usize,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     daily: bool,
     #[serde(default)]
@@ -323,6 +333,7 @@ pub struct RunPosition {
 impl Run {
     pub fn position(&self) -> RunPosition {
         RunPosition {
+            rung: self.rung,
             daily: self.daily,
             starting_stamps: self.starting_stamps.clone(),
             feats: self.feats.clone(),
@@ -360,10 +371,10 @@ impl Run {
         let diagnostics = |errors: Vec<Diagnostic>| {
             errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n")
         };
-        let mut run = Self::with_version(position.seed, clubs, content, position.rules_version)
-            .map_err(diagnostics)?;
+        let mut run = Self::build(
+            position.seed, clubs, content, position.rules_version, position.daily, position.rung,
+        ).map_err(diagnostics)?;
         run.starting_stamps = position.starting_stamps;
-        run.daily = position.daily && position.rules_version >= RunReplay::CADDIE_VERSION;
         if let Some(RunInput::ChooseCaddie { index }) = position.inputs.first() {
             run.apply(RunInput::ChooseCaddie { index: *index })?;
         }
@@ -377,7 +388,7 @@ impl Run {
         if index >= HOLES
             || (matches!(position.phase, RunPhase::Offer | RunPhase::Route | RunPhase::Clubhouse | RunPhase::Meadow | RunPhase::Ready)
                 && index + 1 >= HOLES)
-            || position.acorns > MAX_ACORNS || position.pouch.len() > POUCH_CAPACITY
+            || position.acorns > run.acorn_cap() || position.pouch.len() > POUCH_CAPACITY
             || position.applied_upgrades > position.acquired.len()
             || position.clubhouse_discounts > HOLES as u32
         {
@@ -437,7 +448,7 @@ impl Run {
                             }).ok_or("invalid meadow choice in state")?.effect;
                             extra_rewards += usize::from(effect == MeadowEffect::TradeItemForRelic);
                             blocked_rest |= effect == MeadowEffect::SkipNextRest;
-                            meadow::modify_next_row(trail, run.seed, row, index + 1 - picks.len(), effect)
+                            meadow::modify_next_row(trail, run.seed, row, index + 1 - picks.len(), effect, run.rules.route_bonus_cap)
                                 .map_err(diagnostics)?;
                         }
                         _ => {}
@@ -550,15 +561,20 @@ impl Run {
         content: RunContent,
         book: StampBook,
     ) -> Result<Self, Vec<Diagnostic>> {
-        let mut run = Self::new(seed, clubs, content)?;
+        Self::with_rung(seed, clubs, content, book, 0)
+    }
+
+    /// Start a specific rung. The app enforces unlocks, while the driver can play any defined rung.
+    pub fn with_rung(
+        seed: u64, clubs: &[Club], content: RunContent, book: StampBook, rung: usize,
+    ) -> Result<Self, Vec<Diagnostic>> {
+        let mut run = Self::build(seed, clubs, content, RunReplay::VERSION, false, rung)?;
         run.starting_stamps = book;
         Ok(run)
     }
 
     pub fn daily(seed: u64, clubs: &[Club], content: RunContent) -> Result<Self, Vec<Diagnostic>> {
-        let mut run = Self::new(seed, clubs, content)?;
-        run.daily = true;
-        Ok(run)
+        Self::build(seed, clubs, content, RunReplay::VERSION, true, 0)
     }
 
     pub fn from_replay_start(
@@ -566,8 +582,9 @@ impl Run {
         clubs: &[Club],
         content: RunContent,
     ) -> Result<Self, Vec<Diagnostic>> {
-        let mut run = Self::with_version(replay.seed, clubs, content, replay.version)?;
-        run.daily = replay.daily && replay.version >= RunReplay::CADDIE_VERSION;
+        let mut run = Self::build(
+            replay.seed, clubs, content, replay.version, replay.daily, replay.rung,
+        )?;
         if RunReplay::has_stamps(replay.version) && !run.daily {
             run.starting_stamps = replay.starting_stamps.clone();
         }
@@ -580,6 +597,12 @@ impl Run {
         content: RunContent,
         version: u32,
     ) -> Result<Self, Vec<Diagnostic>> {
+        Self::build(seed, clubs, content, version, false, 0)
+    }
+
+    fn build(
+        seed: u64, clubs: &[Club], content: RunContent, version: u32, daily: bool, rung: usize,
+    ) -> Result<Self, Vec<Diagnostic>> {
         if !RunReplay::supports(version) {
             return Err(vec![Diagnostic {
                 file: "run replay".into(),
@@ -588,13 +611,23 @@ impl Run {
                 hint: Some(format!("use run replay version 2 to {}", RunReplay::VERSION)),
             }]);
         }
+        let max_rung = if daily || version < RunReplay::RUNG_VERSION { 0 } else { content.max_rung() };
+        if rung > max_rung {
+            return Err(vec![Diagnostic {
+                file: "run replay or start".into(),
+                at: "rung".into(),
+                message: format!("rung {rung} is unavailable"),
+                hint: Some(format!("choose rung 0 to {max_rung}")),
+            }]);
+        }
+        let rules = rung::Rules::new(&content.rungs[..rung]);
         let mut rng = Rng::new(seed);
         let mut hole_seeds = Vec::with_capacity(HOLES);
         for _ in 0..HOLES {
             hole_seeds.push(rng.next_u64());
         }
         let (trail, holes) = if RunReplay::has_trail(version) {
-            let (mut trail, holes) = generate_trail(seed, &hole_seeds, RunReplay::has_grove(version))?;
+            let (mut trail, holes) = generate_trail(seed, &hole_seeds, RunReplay::has_grove(version), &rules)?;
             if version >= RunReplay::CLUBHOUSE_VERSION {
                 insert_clubhouses(seed, &mut trail);
             }
@@ -602,7 +635,7 @@ impl Run {
                 meadow::insert_meadows(seed, &mut trail, &content.events);
             }
             if version >= RunReplay::GOAL_VERSION {
-                goal::assign(seed, &mut trail, content.goals());
+                goal::assign(seed, &mut trail, content.goals(), version == RunReplay::GOAL_VERSION);
             }
             (Some(trail), holes)
         } else {
@@ -629,7 +662,10 @@ impl Run {
         .expect("run generates nine holes")
         .with_legacy_penalties(version == RunReplay::LEGACY_VERSION);
         Ok(Self {
-            daily: false,
+            daily: daily && version >= RunReplay::CADDIE_VERSION,
+            rung,
+            acorns: rules.starting_acorns(START_ACORNS),
+            rules,
             caddie: None,
             starting_stamps: StampBook::default(),
             feats: TrailFeats::default(),
@@ -657,9 +693,45 @@ impl Run {
             goal_progress: goal::Progress::default(),
             goals: Vec::new(),
             clubhouse_discounts: 0,
-            acorns: START_ACORNS,
             phase: if version >= RunReplay::CADDIE_VERSION { RunPhase::Caddie } else { RunPhase::Playing },
         })
+    }
+
+    pub fn rules_version(&self) -> u32 {
+        self.version
+    }
+
+    pub fn rung(&self) -> usize {
+        self.rung
+    }
+
+    pub fn rung_twists(&self) -> &[Rung] {
+        &self.content.rungs[..self.rung]
+    }
+
+    pub fn shows_rungs(&self) -> bool {
+        !self.daily && self.version >= RunReplay::RUNG_VERSION && self.content.max_rung() > 0
+    }
+
+    pub fn highest_selectable_rung(&self) -> usize {
+        if self.shows_rungs() {
+            self.starting_stamps.unlocked_rung(self.content.max_rung())
+        } else {
+            0
+        }
+    }
+
+    pub fn select_rung(&mut self, rung: usize) -> Result<(), Vec<Diagnostic>> {
+        if self.phase == RunPhase::Caddie && rung != self.rung && rung <= self.highest_selectable_rung() {
+            *self = Self::with_rung(
+                self.seed, &self.starters, self.content.clone(), self.starting_stamps.clone(), rung,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn acorn_cap(&self) -> u32 {
+        self.rules.cap
     }
 
     pub fn world(&self) -> &World {
@@ -791,6 +863,14 @@ impl Run {
         self.caddie.map(|index| &self.content.caddies[index])
     }
 
+    pub fn caddie_starting_acorns(&self, caddie: &Caddie) -> u32 {
+        let base = match caddie.quirk {
+            CaddieQuirk::StartingAcorns { count } => count,
+            _ => START_ACORNS,
+        };
+        self.rules.starting_acorns(base)
+    }
+
     /// Card indices are stable across stamp books and both trail modes.
     pub fn caddies(&self) -> impl ExactSizeIterator<Item = (&Caddie, Option<Stamp>)> {
         let cards = if self.version >= RunReplay::CADDIE_VERSION {
@@ -817,7 +897,7 @@ impl Run {
             Some(CaddieQuirk::ShopSurcharge { acorns }) => acorns,
             _ => 0,
         };
-        let price = CLUBHOUSE_PRICES[slot] + surcharge - u32::from(self.clubhouse_discounts > 0);
+        let price = CLUBHOUSE_PRICES[slot] + surcharge + self.rules.surcharge - u32::from(self.clubhouse_discounts > 0);
         let unavailable = if self.acorns <= price {
             Some("KEEP 1 ACORN")
         } else if matches!(upgrade.reward, Reward::Item { .. }) {
@@ -833,6 +913,10 @@ impl Run {
 
     pub fn clubhouse_rested(&self) -> bool {
         self.clubhouse.rested
+    }
+
+    pub fn clubhouse_rest_acorns(&self) -> u32 {
+        self.rules.rest
     }
 
     pub fn clubhouse_rest_blocked(&self) -> bool {
@@ -866,6 +950,10 @@ impl Run {
         &self.relief_taken
     }
 
+    pub fn finished_rung(&self) -> Option<usize> {
+        (self.phase == RunPhase::Complete).then_some(self.rung)
+    }
+
     pub fn new_stamps(&self) -> impl Iterator<Item = Stamp> + '_ {
         self.feats.earned.difference(&self.starting_stamps.earned).copied()
     }
@@ -873,6 +961,7 @@ impl Run {
     pub fn replay(&self) -> RunReplay {
         RunReplay {
             version: self.version,
+            rung: self.rung,
             seed: self.seed,
             inputs: self.input.clone(),
             starting_stamps: self.starting_stamps.clone(),
@@ -911,11 +1000,9 @@ impl Run {
                 if lock.is_some() {
                     return rejected("earn the required stamp first");
                 }
-                let (perk, quirk) = (caddie.perk, caddie.quirk);
+                let perk = caddie.perk;
+                self.acorns = self.caddie_starting_acorns(caddie);
                 self.caddie = Some(*index);
-                if let CaddieQuirk::StartingAcorns { count } = quirk {
-                    self.acorns = count;
-                }
                 let (clubs, _, _) = self.loadout();
                 let world = self.round.world_mut();
                 world.clubs = clubs;
@@ -1039,10 +1126,10 @@ impl Run {
                 if self.skip_rest {
                     return rejected("you promised to skip this rest");
                 }
-                if self.clubhouse.rested || self.acorns == MAX_ACORNS {
+                if self.clubhouse.rested || self.acorns == self.acorn_cap() {
                     return rejected("rest only once, with room for acorns");
                 }
-                self.acorns = (self.acorns + CLUBHOUSE_REST).min(MAX_ACORNS);
+                self.acorns = (self.acorns + self.clubhouse_rest_acorns()).min(self.acorn_cap());
                 self.clubhouse.rested = true;
                 self.input.push(RunInput::Rest);
                 return Vec::new();
@@ -1104,8 +1191,11 @@ impl Run {
             }
             _ => None,
         };
+        let goal = self.goal().map(|goal| (goal.rule, goal.reward));
         let putter = matches!(&round_input, Some(RoundInput::Swing(swing))
-            if self.goal().is_some() && self.world().club(&swing.club).is_some_and(|club| club.launch_deg == 0.0));
+            if goal.is_some() && self.world().club(&swing.club).is_some_and(|club| club.launch_deg == 0.0));
+        let counted_putt = putter && (!matches!(goal, Some((GoalRule::OnePutt, _)))
+            || shot.is_some_and(|(_, lie)| lie == crate::Surface::Green));
         let accepted = self.round.inputs().len();
         let mut events = self.round.step(round_input);
         if let Some(input) = input
@@ -1131,9 +1221,8 @@ impl Run {
                 Event::Relief(taken) => Some((hole, *taken)),
                 _ => None,
             }));
-        let goal = self.goal().map(|goal| (goal.rule, goal.reward));
         if let Some((rule, _)) = goal {
-            let achieved = self.goal_progress.observe(rule, &self.round.world().hole, &events, putter);
+            let achieved = self.goal_progress.observe(rule, &self.round.world().hole, &events, counted_putt);
             self.goals.last_mut().unwrap().met = self.goal_progress.met();
             if achieved {
                 events.push(Event::GoalAchieved);
@@ -1144,11 +1233,11 @@ impl Run {
         if world.phase == Phase::Holed {
             self.acorns = score_acorns(
                 self.acorns, world.strokes, world.hole.par, self.route_bonus(),
-                world.relic_available(Relic::BirdieBonus),
+                world.relic_available(Relic::BirdieBonus), self.acorn_cap(),
             );
             if self.goal_met() {
                 match goal.map(|(_, reward)| reward) {
-                    Some(GoalReward::Acorn) => self.acorns = (self.acorns + 1).min(MAX_ACORNS),
+                    Some(GoalReward::Acorn) => self.acorns = (self.acorns + 1).min(self.acorn_cap()),
                     Some(GoalReward::ClubhouseDiscount) => self.clubhouse_discounts += 1,
                     None => {}
                 }
@@ -1347,7 +1436,7 @@ fn hole_params(index: usize) -> Params {
 
 type Trail = Vec<Vec<TrailNode>>;
 
-fn generate_trail(seed: u64, hole_seeds: &[u64], grove: bool) -> Result<(Trail, Vec<Hole>), Vec<Diagnostic>> {
+fn generate_trail(seed: u64, hole_seeds: &[u64], grove: bool, rules: &rung::Rules) -> Result<(Trail, Vec<Hole>), Vec<Diagnostic>> {
     let mut trail = Vec::with_capacity(HOLES);
     let mut holes = Vec::with_capacity(HOLES);
     for (row, &seed) in hole_seeds.iter().enumerate() {
@@ -1367,7 +1456,12 @@ fn generate_trail(seed: u64, hole_seeds: &[u64], grove: bool) -> Result<(Trail, 
             holes.push(hole);
             break;
         }
-        let mut routes = route_options(seed, row)?;
+        let mut routes = route_options_with_difficulty(seed, row, rules.harder_routes)?;
+        for route in &mut routes {
+            if row > 0 {
+                route.preview.bonus_acorns = route.preview.bonus_acorns.min(rules.route_bonus_cap);
+            }
+        }
         // With a single start and at most two outgoing paths, row 1 needs two nodes.
         match row {
             0 => routes.truncate(1),
@@ -1450,6 +1544,10 @@ fn generate_route_hole(seed: u64, index: usize, modifier: Modifier) -> Result<Ho
 }
 
 fn route_options(hole_seed: u64, index: usize) -> Result<Vec<Route>, Vec<Diagnostic>> {
+    route_options_with_difficulty(hole_seed, index, 0)
+}
+
+fn route_options_with_difficulty(hole_seed: u64, index: usize, harder_routes: u32) -> Result<Vec<Route>, Vec<Diagnostic>> {
     // The original per-position hole seed comes from the run seed. Use a
     // separate stream so drawing routes cannot change the upgrade offers.
     let mut rng = Rng::new(hole_seed ^ 0x4F52_4341_434F_524E);
@@ -1464,6 +1562,19 @@ fn route_options(hole_seed: u64, index: usize) -> Result<Vec<Route>, Vec<Diagnos
             .collect();
         let modifier = remaining[(rng.next_u64() % remaining.len() as u64) as usize];
         choices.push((rng.next_u64(), modifier));
+    }
+    // This stream changes route modifiers without shifting seeds or trail edges.
+    if index > 0 && harder_routes > 0 {
+        let mut difficulty = Rng::new(hole_seed ^ 0x5255_4E47_524F_5554);
+        for i in 0..choices.len() {
+            let modifier = choices[i].1;
+            if Modifier::MILD.contains(&modifier) && difficulty.next_u64() % 100 < u64::from(harder_routes) {
+                let hard: Vec<_> = Modifier::HARD.into_iter()
+                    .filter(|&hard| !choices.iter().any(|&(_, current)| hard == current))
+                    .collect();
+                choices[i].1 = hard[(difficulty.next_u64() % hard.len() as u64) as usize];
+            }
+        }
     }
     let mut routes: Vec<Route> = Vec::with_capacity(choices.len());
     for (seed, modifier) in choices {
@@ -1492,11 +1603,11 @@ fn route_options(hole_seed: u64, index: usize) -> Result<Vec<Route>, Vec<Diagnos
     Ok(routes)
 }
 
-fn score_acorns(acorns: u32, strokes: u32, par: u32, bonus: u32, birdie_bonus: bool) -> u32 {
+fn score_acorns(acorns: u32, strokes: u32, par: u32, bonus: u32, birdie_bonus: bool, cap: u32) -> u32 {
     if strokes <= par {
         let under_par = u32::from(strokes < par);
         (acorns + under_par * (1 + u32::from(birdie_bonus)) + bonus)
-            .min(MAX_ACORNS)
+            .min(cap)
     } else {
         acorns.saturating_sub(strokes - par)
     }
@@ -1576,7 +1687,7 @@ mod tests {
         daily.apply(choose(2)).unwrap();
         let driver = clubs.iter().find(|club| club.id == "driver").unwrap();
         assert_eq!(daily.world().club("driver").unwrap().speed, driver.speed * crate::math::sqrt(0.95));
-        let book = StampBook { earned: [Stamp::Birdie].into_iter().collect() };
+        let book = StampBook { earned: [Stamp::Birdie].into_iter().collect(), ..StampBook::default() };
         let mut unlocked = Run::with_stamp_book(1, &clubs, data.clone(), book).unwrap();
         unlocked.apply(choose(2)).unwrap();
         assert_eq!(unlocked.caddie().unwrap().id, "rabbit");
@@ -1611,7 +1722,7 @@ mod tests {
             {"type":"swing","club":"putter","aim_deg":-99.176216,"power":0.7613049},
             {"type":"swing","club":"putter","aim_deg":-49.720097,"power":0.19255295}
         ]"#).unwrap();
-        let full = StampBook { earned: Stamp::ALL.into_iter().collect() };
+        let full = StampBook { earned: Stamp::ALL.into_iter().collect(), ..StampBook::default() };
         let empty = StampBook::default();
 
         for (version, book, has_trail, expected) in [
@@ -1621,7 +1732,7 @@ mod tests {
             (10, &empty, true, ["raincap", "bank_putter", "mulligan_acorn"]),
             (10, &full, true, ["swallow_feather", "four_leaf", "mulligan_acorn"]),
         ] {
-            let start = RunReplay { version, seed: 5, inputs: inputs.clone(), starting_stamps: book.clone(), daily: false };
+            let start = RunReplay { version, seed: 5, inputs: inputs.clone(), starting_stamps: book.clone(), daily: false, rung: 0 };
             let mut run = Run::from_replay_start(&start, &clubs, data.clone()).unwrap();
             assert_eq!(run.trail().is_some(), has_trail);
             for input in &start.inputs {
@@ -1838,17 +1949,17 @@ mod tests {
 
     #[test]
     fn acorns_pay_overage_and_refill_one_below_par() {
-        assert_eq!(score_acorns(8, 4, 4, 0, false), 8);
-        assert_eq!(score_acorns(8, 6, 4, 0, false), 6);
-        assert_eq!(score_acorns(6, 3, 4, 0, false), 7);
-        assert_eq!(score_acorns(8, 1, 4, 0, false), 9);
-        assert_eq!(score_acorns(MAX_ACORNS, 2, 4, 0, false), MAX_ACORNS);
-        assert_eq!(score_acorns(1, 6, 4, 0, false), 0);
-        assert_eq!(score_acorns(8, 4, 4, Modifier::GoldenHour.bonus(), false), 10);
-        assert_eq!(score_acorns(8, 3, 4, Modifier::Wooded.bonus(), false), 12);
-        assert_eq!(score_acorns(8, 5, 4, Modifier::Wooded.bonus(), false), 7);
+        assert_eq!(score_acorns(8, 4, 4, 0, false, MAX_ACORNS), 8);
+        assert_eq!(score_acorns(8, 6, 4, 0, false, MAX_ACORNS), 6);
+        assert_eq!(score_acorns(6, 3, 4, 0, false, MAX_ACORNS), 7);
+        assert_eq!(score_acorns(8, 1, 4, 0, false, MAX_ACORNS), 9);
+        assert_eq!(score_acorns(MAX_ACORNS, 2, 4, 0, false, MAX_ACORNS), MAX_ACORNS);
+        assert_eq!(score_acorns(1, 6, 4, 0, false, MAX_ACORNS), 0);
+        assert_eq!(score_acorns(8, 4, 4, Modifier::GoldenHour.bonus(), false, MAX_ACORNS), 10);
+        assert_eq!(score_acorns(8, 3, 4, Modifier::Wooded.bonus(), false, MAX_ACORNS), 12);
+        assert_eq!(score_acorns(8, 5, 4, Modifier::Wooded.bonus(), false, MAX_ACORNS), 7);
         assert_eq!(
-            score_acorns(MAX_ACORNS, 4, 4, Modifier::GoldenHour.bonus(), false),
+            score_acorns(MAX_ACORNS, 4, 4, Modifier::GoldenHour.bonus(), false, MAX_ACORNS),
             MAX_ACORNS
         );
     }
@@ -1868,11 +1979,11 @@ mod tests {
         run.apply(putt(power)).unwrap();
         assert_eq!(run.scores()[0].strokes, Some(1));
         assert_eq!(run.acorns(), START_ACORNS + 2);
-        assert_eq!(score_acorns(8, 3, 4, 0, true), 10);
-        assert_eq!(score_acorns(8, 2, 4, Modifier::GoldenHour.bonus(), true), 12);
-        assert_eq!(score_acorns(8, 4, 4, 0, true), 8);
-        assert_eq!(score_acorns(8, 5, 4, 0, true), 7);
-        assert_eq!(score_acorns(12, 3, 4, Modifier::GoldenHour.bonus(), true), MAX_ACORNS);
+        assert_eq!(score_acorns(8, 3, 4, 0, true, MAX_ACORNS), 10);
+        assert_eq!(score_acorns(8, 2, 4, Modifier::GoldenHour.bonus(), true, MAX_ACORNS), 12);
+        assert_eq!(score_acorns(8, 4, 4, 0, true, MAX_ACORNS), 8);
+        assert_eq!(score_acorns(8, 5, 4, 0, true, MAX_ACORNS), 7);
+        assert_eq!(score_acorns(12, 3, 4, Modifier::GoldenHour.bonus(), true, MAX_ACORNS), MAX_ACORNS);
     }
 
     #[test]
@@ -2216,6 +2327,79 @@ mod tests {
                 assert_eq!(run.clubhouse_discounts, 0);
             }
         }
+    }
+
+    #[test]
+    fn trail_rungs_apply_cumulative_rules() {
+        let (clubs, data) = content();
+        let mut runs: Vec<_> = (0..=data.max_rung()).map(|rung| {
+            Run::with_rung(1, &clubs, data.clone(), StampBook::default(), rung).unwrap()
+        }).collect();
+        assert_eq!(runs.len(), 6);
+        let count_hard = |run: &Run| {
+            run.trail().unwrap().iter().flatten().filter(|node| {
+                node.hole().is_some_and(|route| Modifier::HARD.contains(&route.modifier))
+            }).count()
+        };
+        assert_eq!(runs[0].trail(), runs[2].trail());
+        assert!(count_hard(&runs[3]) > count_hard(&runs[2]));
+        for (row, (plain, harder)) in runs[2].trail().unwrap().iter().zip(runs[3].trail().unwrap()).enumerate() {
+            assert_eq!(plain.len(), harder.len());
+            for (a, b) in plain.iter().zip(harder) {
+                assert_eq!(a.next, b.next);
+                assert_eq!(a.hole().map(|route| route.seed), b.hole().map(|route| route.seed));
+                if row > 0 && let TrailNodeKind::Hole(route) = &b.kind {
+                    assert!(route.bonus_acorns <= 1);
+                }
+            }
+        }
+        assert_eq!(runs[3].trail(), runs[5].trail());
+
+        for (rung, run) in runs.iter_mut().enumerate() {
+            assert_eq!(run.rung_twists().len(), rung);
+            let base = if rung == 0 { 0 } else { 2 };
+            assert_eq!(run.acorns(), START_ACORNS - base);
+            run.apply(RunInput::ChooseCaddie { index: 0 }).unwrap();
+            assert_eq!(run.acorns(), 8 - base);
+            run.open_clubhouse();
+            run.phase = RunPhase::Clubhouse;
+            run.clubhouse_discounts = 1;
+            let price = CLUBHOUSE_PRICES[0] - 1 + if rung < 2 { 0 } else { 2 };
+            assert_eq!(run.shop_card(0).unwrap().price, price);
+
+            let cap = if rung < 5 { MAX_ACORNS } else { 9 };
+            assert_eq!(run.acorn_cap(), cap);
+            assert_eq!(score_acorns(cap - 1, 2, 3, 3, true, run.acorn_cap()), cap);
+            run.acorns = cap - 2;
+            run.apply(RunInput::Rest).unwrap();
+            assert_eq!(run.acorns(), if rung < 4 { cap } else { cap - 1 });
+        }
+        let mut badger = Run::with_rung(1, &clubs, data.clone(), StampBook::default(), 2).unwrap();
+        badger.apply(RunInput::ChooseCaddie { index: 1 }).unwrap();
+        badger.open_clubhouse();
+        assert_eq!(badger.shop_card(0).unwrap().price, CLUBHOUSE_PRICES[0] + 3);
+        assert!(Run::with_rung(1, &clubs, data, StampBook::default(), 6).is_err());
+    }
+
+    #[test]
+    fn v17_replays_the_original_two_putt_goal_and_discount() {
+        let (clubs, data) = content();
+        let replay: RunReplay = serde_json::from_str(include_str!("../tests/fixtures/goal-run-v17.json")).unwrap();
+        let mut run = Run::from_replay_start(&replay, &clubs, data).unwrap();
+        let mut purchase_checked = false;
+        for input in &replay.inputs {
+            if let RunInput::Buy { slot } = input {
+                assert_eq!(run.shop_card(*slot).unwrap().price, 2);
+                purchase_checked = true;
+            }
+            run.apply(input.clone()).unwrap();
+        }
+        assert!(purchase_checked);
+        assert_eq!(run.replay(), replay);
+        assert_eq!(run.goals()[1], GoalResult { hole: 6, id: "two_putts".into(), met: true });
+        assert_eq!(run.phase(), RunPhase::Complete);
+        assert_eq!(run.total().vs_par(), 7);
+        assert_eq!(run.acorns(), 7);
     }
 
     #[test]

@@ -123,7 +123,7 @@ pub fn load_stamps() -> StampBook {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn save_stamps(book: &StampBook) -> Option<StampBook> {
     match disk::update("stamps", disk::read_stamps, |stored| {
-        stored.earned.extend(book.earned.iter().copied());
+        stored.merge(book);
     }) {
         Ok(stored) => return Some(stored),
         Err(e) => eprintln!("stamp book could not be saved: {e}"),
@@ -189,7 +189,7 @@ mod browser {
 
     pub fn save_stamps(book: &StampBook) -> Option<StampBook> {
         let mut stored = load_stamps();
-        stored.earned.extend(book.earned.iter().copied());
+        stored.merge(book);
         let bytes = serde_json::to_vec(&stored).ok()?;
         let saved = unsafe { cozy_golf_save_stamps(bytes.as_ptr(), bytes.len()) };
         (saved != 0).then_some(stored)

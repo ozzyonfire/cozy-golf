@@ -5,7 +5,7 @@ use golf_app::{App, Content, DailyDate, DailyResult, Play};
 use golf_driver::evaluation::{Bot, Skill};
 use golf_sim::content::{ItemEffect, MeadowEffect, Reward, RunContent, Upgrade, parse_run_content};
 use golf_sim::rng::Rng;
-use golf_sim::run::{CLUBHOUSE_PRICES, GoalResult, HOLES, MAX_ACORNS, Modifier, Run, RunInput, RunPhase, RunReplay};
+use golf_sim::run::{CLUBHOUSE_PRICES, GoalResult, HOLES, Modifier, Run, RunInput, RunPhase, RunReplay};
 use golf_sim::stamps::{Stamp, StampBook};
 use golf_sim::{Club, Surface, Swing};
 use golf_view::art::Art;
@@ -80,8 +80,8 @@ pub fn staged_items(args: &Args, clubs: &[Club]) -> Result<Vec<Upgrade>, String>
 }
 
 pub fn stamp_book(args: &Args) -> Result<StampBook, String> {
-    match (args.get("stamps"), args.get("stamp-book")) {
-        (Some(_), Some(_)) => Err("use either --stamps or --stamp-book".into()),
+    let mut book = match (args.get("stamps"), args.get("stamp-book")) {
+        (Some(_), Some(_)) => Err("use either --stamps or --stamp-book".to_string()),
         (None, Some(path)) => serde_json::from_str(&read(Path::new(path))?)
             .map_err(|e| format!("{path}: {e}")),
         (Some(ids), None) => {
@@ -94,7 +94,12 @@ pub fn stamp_book(args: &Args) -> Result<StampBook, String> {
             Ok(book)
         }
         (None, None) => Ok(StampBook::default()),
+    }?;
+    if args.get("screen") == Some("stamps") && args.get("rung").is_some() {
+        book.highest_rung_finished = args.num("rung", 0)?;
+        book.earned.insert(Stamp::Trail);
     }
+    Ok(book)
 }
 
 #[derive(Serialize)]
@@ -224,6 +229,10 @@ pub fn date(args: &Args) -> Result<Option<DailyDate>, String> {
 
 fn setup(args: &Args) -> Result<(Run, RunLog), String> {
     let daily = date(args)?;
+    let rung = args.num("rung", 0)?;
+    if daily.is_some() && rung != 0 {
+        return Err("Daily Trail uses rung 0".into());
+    }
     if daily.is_some() && ["seed", "replay", "stamps", "stamp-book"].iter().any(|key| args.get(key).is_some()) {
         return Err("--date supplies the run seed and a shared starting pool; omit --seed, --replay, --stamps and --stamp-book".into());
     }
@@ -252,14 +261,21 @@ fn setup(args: &Args) -> Result<(Run, RunLog), String> {
         }
     }
     let mut run = if let Some(replay) = &replay {
-        if ["stamps", "stamp-book", "caddie"].iter().any(|key| args.get(key).is_some()) {
-            return Err("the replay already supplies the starting stamp book and caddie choice".into());
+        if ["stamps", "stamp-book", "caddie", "rung"].iter().any(|key| args.get(key).is_some()) {
+            return Err("the replay already supplies the rung, starting stamp book and caddie choice".into());
         }
         Run::from_replay_start(replay, &clubs, content)
     } else if let Some(date) = daily {
         Run::daily(date.seed(), &clubs, content)
     } else {
-        Run::with_stamp_book(args.num("seed", 1)?, &clubs, content, stamp_book(args)?)
+        let mut book = stamp_book(args)?;
+        if matches!(args.get("screen"), Some("runstart" | "caddie"))
+            && rung > book.unlocked_rung(content.max_rung())
+        {
+            book.earned.insert(Stamp::Trail);
+            book.record_rung_finish(rung - 1);
+        }
+        Run::with_rung(args.num("seed", 1)?, &clubs, content, book, rung)
     }.map_err(report_diags)?;
     let mut log = RunLog::new(&run);
     if let Some(replay) = replay {
@@ -320,7 +336,7 @@ fn shop(run: &mut Run, policy: &str, log: &mut RunLog, rng: &mut Rng) -> Result<
     });
     let minimum = match policy {
         "relic" => 11,
-        "club" if run.index() == 1 => MAX_ACORNS,
+        "club" if run.index() == 1 => run.acorn_cap(),
         "club" => 10,
         "item" => 7,
         _ => 6,
@@ -342,7 +358,7 @@ fn shop(run: &mut Run, policy: &str, log: &mut RunLog, rng: &mut Rng) -> Result<
     };
     if let Some(slot) = slot {
         log.apply(run, RunInput::Buy { slot })?;
-    } else if run.acorns() < MAX_ACORNS && !run.clubhouse_rest_blocked() {
+    } else if run.acorns() < run.acorn_cap() && !run.clubhouse_rest_blocked() {
         log.apply(run, RunInput::Rest)?;
     }
     log.apply(run, RunInput::Leave)
@@ -517,11 +533,12 @@ fn play_seed(
     clubs: &[Club],
     content: &RunContent,
     book: &StampBook,
+    rung: usize,
     skill: Skill,
     policy: &str,
     caddie: Option<&str>,
 ) -> Result<SeedResult, String> {
-    let mut run = Run::with_stamp_book(seed, clubs, content.clone(), book.clone()).map_err(report_diags)?;
+    let mut run = Run::with_rung(seed, clubs, content.clone(), book.clone(), rung).map_err(report_diags)?;
     let mut log = RunLog::new(&run);
     play_run(&mut run, &mut log, skill, policy, caddie)?;
     Ok(SeedResult {
@@ -558,6 +575,7 @@ fn batch(args: &Args, seeds: &str, skill: Skill, policy: &str) -> Result<(), Str
     let clubs = load_clubs(args)?;
     let content = load_content(args, &clubs)?;
     let book = stamp_book(args)?;
+    let rung = args.num("rung", 0)?;
     let requested = args.get("caddie");
     let workers = count.min(std::thread::available_parallelism().map_or(1, usize::from));
 
@@ -593,7 +611,7 @@ fn batch(args: &Args, seeds: &str, skill: Skill, policy: &str) -> Result<(), Str
                     (first + worker as u64..=last)
                         .step_by(workers)
                         .map(|seed| {
-                            play_seed(seed, clubs, content, book, skill, policy, requested)
+                            play_seed(seed, clubs, content, book, rung, skill, policy, requested)
                                 .map_err(|err| format!("runsim seed {seed}: {err}"))
                         })
                         .collect::<Result<Vec<_>, _>>()
@@ -667,6 +685,7 @@ fn batch(args: &Args, seeds: &str, skill: Skill, policy: &str) -> Result<(), Str
             "caddies": caddies,
             "seeds": { "first": first, "last": last },
             "skill": skill,
+            "rung": rung,
             "picks": policy,
             "runs": count,
             "completed": completed,
@@ -734,6 +753,8 @@ fn report(run: &Run, log: &RunLog, seed: u64) -> serde_json::Value {
     };
     json!({
         "seed": seed,
+        "rung": run.rung(),
+        "acorn_cap": run.acorn_cap(),
         "caddie": run.caddie().map(|card| &card.id),
         "goals_offered": run.goals().len(),
         "goals_met": run.goals().iter().filter(|goal| goal.met).count(),
@@ -814,7 +835,7 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
                 RunPhase::Route => choose_route(&mut run, "first", &mut log, &mut rng)?,
                 RunPhase::Meadow => walk_on(&mut run, &mut log)?,
                 RunPhase::Clubhouse => {
-                    if run.acorns() < MAX_ACORNS {
+                    if run.acorns() < run.acorn_cap() && !run.clubhouse_rest_blocked() {
                         log.apply(&mut run, RunInput::Rest)?;
                     }
                     log.apply(&mut run, RunInput::Leave)?;
@@ -902,6 +923,8 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
         summary["reachable_nodes"] = json!(run.reachable_nodes());
     }
     if screen == Some(Screen::Caddie) {
+        summary["highest_selectable_rung"] = json!(run.highest_selectable_rung());
+        summary["rung_twists"] = json!(run.rung_twists());
         summary["caddie_choices"] = json!(run.caddies().map(|(card, lock)| {
             json!({ "id": card.id, "requires_stamp": lock })
         }).collect::<Vec<_>>());
@@ -942,6 +965,9 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
         };
         let mut book = run.replay().starting_stamps;
         book.earned.extend(run.new_stamps());
+        if let Some(rung) = run.finished_rung() {
+            book.record_rung_finish(rung);
+        }
         let mut app = App::with_play(content, Play::Run(Box::new(run)));
         configure(&mut app, args)?;
         if let Some(date) = date(args)? {

@@ -1,7 +1,7 @@
 //! Meadow encounters and their shared pointer targets.
 
 use golf_sim::content::{MeadowEffect, MeadowEvent};
-use golf_sim::run::{MAX_ACORNS, Run};
+use golf_sim::run::Run;
 
 use super::{Layout, copy, description, icon, large_icon};
 use crate::hud::{Rect, panel};
@@ -11,6 +11,7 @@ use crate::{Canvas, font};
 #[derive(PartialEq, Eq)]
 pub(super) struct Menu {
     event: MeadowEvent,
+    cap: u32,
     unavailable: Vec<Option<&'static str>>,
 }
 
@@ -19,6 +20,7 @@ impl Menu {
         let event = run.meadow_event()?;
         Some(Self {
             event: event.clone(),
+            cap: run.acorn_cap(),
             unavailable: (0..event.choices.len())
                 .map(|i| run.event_card(i).and_then(|card| card.unavailable))
                 .collect(),
@@ -67,6 +69,7 @@ pub(super) fn layout(w: i32, h: i32, count: usize) -> Layout {
     Layout {
         action: None,
         rest: None,
+        rung_buttons: None,
         offers,
         card_count: count,
         card,
@@ -130,7 +133,7 @@ pub(super) fn draw(c: &mut Canvas, menu: &Menu, acorns: u32, touch: bool, acorn:
         c,
         vignette,
         balance_y,
-        &format!("{acorns}/{MAX_ACORNS} ACORNS"),
+        &format!("{acorns}/{} ACORNS", menu.cap),
         1,
     );
     super::acorn_pop(c, vignette.x + vignette.w - 10, balance_y, acorn);

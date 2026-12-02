@@ -6,7 +6,7 @@ use golf_sim::World;
 use golf_sim::stamps::Stamp;
 use golf_sim::content::{ItemEffect, Reward, Upgrade};
 use golf_sim::r#gen::GroveTwist;
-use golf_sim::run::{GoalReward, GoalRule, HOLES, MAX_ACORNS, Modifier, RoutePreview, Run, RunPhase, START_ACORNS};
+use golf_sim::run::{GoalReward, GoalRule, HOLES, Modifier, RoutePreview, Run, RunPhase, RunReplay};
 
 use crate::art::Art;
 use crate::fx::{self, AcornFrame, RunFrame, WALK_MAP_TICKS};
@@ -75,6 +75,9 @@ pub(crate) struct Menu {
     delta: i64,
     offers: Vec<Card>,
     caddies: Vec<caddie::Card>,
+    rung_menu: Option<caddie::RungMenu>,
+    rung_badge: Option<usize>,
+    acorn_cap: u32,
     caddie: Option<String>,
     complete: bool,
     new_stamps: Vec<Stamp>,
@@ -144,10 +147,14 @@ impl Menu {
                 .map(Card::from)
                 .collect(),
             caddies: if screen == Screen::Caddie {
-                run.caddies().map(caddie::Card::from).collect()
+                run.caddies().map(|(card, lock)| caddie::Card::new(run, card, lock)).collect()
             } else {
                 Vec::new()
             },
+            rung_menu: if screen == Screen::Caddie { caddie::RungMenu::new(run) } else { None },
+            rung_badge: (screen == Screen::End && run.rules_version() >= RunReplay::RUNG_VERSION)
+                .then_some(run.rung()),
+            acorn_cap: run.acorn_cap(),
             caddie: run.caddie().map(|caddie| caddie.id.clone()),
             complete: run.phase() == RunPhase::Complete,
             new_stamps: if screen == Screen::End && daily_end.is_none() { run.new_stamps().collect() } else { Vec::new() },
@@ -231,6 +238,7 @@ impl<'a> Status<'a> {
 pub struct Layout {
     pub action: Option<Rect>,
     pub rest: Option<Rect>,
+    pub rung_buttons: Option<[Rect; 2]>,
     offers: [Rect; 3],
     card_count: usize,
     card: Rect,
@@ -243,6 +251,9 @@ impl Layout {
 }
 
 pub fn layout_for_run(w: usize, h: usize, screen: Screen, run: &Run, daily_end: Option<&DailyEnd>) -> Layout {
+    if screen == Screen::Caddie {
+        return caddie::layout(w as i32, h as i32, run.caddies().len(), run.shows_rungs());
+    }
     if screen == Screen::Route && let Some(rows) = run.trail() {
         let next = run.trail_row() + 1;
         let choices = run.reachable_nodes();
@@ -252,10 +263,9 @@ pub fn layout_for_run(w: usize, h: usize, screen: Screen, run: &Run, daily_end: 
         for (&node, target) in choices.iter().zip(&mut offers) {
             *target = map.target(next, node, &rows[next]);
         }
-        return Layout { action: None, rest: None, offers, card_count: choices.len(), card: map.board };
+        return Layout { action: None, rest: None, rung_buttons: None, offers, card_count: choices.len(), card: map.board };
     }
     let count = match screen {
-        Screen::Caddie => run.caddies().len(),
         Screen::Offer => run.offers().len(),
         Screen::Route => run.routes().len(),
         Screen::Clubhouse => 3,
@@ -274,7 +284,7 @@ const DAILY_BEST_HEIGHT: i32 = 24;
 
 fn layout_menu(w: usize, h: usize, screen: Screen, card_count: usize, daily_best: bool, intro_goal: bool) -> Layout {
     if screen == Screen::Caddie {
-        return caddie::layout(w as i32, h as i32, card_count);
+        return caddie::layout(w as i32, h as i32, card_count, false);
     }
     if screen == Screen::Clubhouse {
         return clubhouse::layout(w as i32, h as i32);
@@ -325,6 +335,7 @@ fn layout_menu(w: usize, h: usize, screen: Screen, card_count: usize, daily_best
         return Layout {
             action: None,
             rest: None,
+            rung_buttons: None,
             offers,
             card_count,
             card,
@@ -393,6 +404,7 @@ fn layout_menu(w: usize, h: usize, screen: Screen, card_count: usize, daily_best
     Layout {
         action: (screen != Screen::Offer).then_some(action),
         rest: None,
+        rung_buttons: None,
         offers,
         card_count: if screen == Screen::Offer { card_count } else { 0 },
         card,
@@ -442,7 +454,7 @@ fn bonus_label(bonus: u32) -> String {
 pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
     c.rect_blend(0, 0, c.w as i32, c.h as i32, SHADOW, 0.42);
     if menu.screen == Screen::Caddie {
-        caddie::draw(c, &menu.caddies, menu.touch);
+        caddie::draw(c, &menu.caddies, menu.touch, menu.rung_menu.as_ref());
         return;
     }
     let acorns = menu.fx.acorns.map_or(menu.acorns, |frame| frame.count);
@@ -485,7 +497,7 @@ pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
                 c,
                 r,
                 row(51),
-                &format!("{HOLES} HOLES  /  {START_ACORNS} ACORNS"),
+                &format!("{HOLES} HOLES  /  {acorns} ACORNS"),
                 2,
             );
             line(c, r, row(67));
@@ -503,7 +515,7 @@ pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
             let refill = if r.w < 156 {
                 "UNDER PAR EARNS ONE.".into()
             } else {
-                format!("UNDER PAR EARNS ONE, UP TO {MAX_ACORNS}.")
+                format!("UNDER PAR EARNS ONE, UP TO {}.", menu.acorn_cap)
             };
             copy(c, r, row(91), &refill, 1);
             copy(
@@ -623,6 +635,11 @@ pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
         Screen::End => {
             if let Some(id) = &menu.caddie {
                 caddie::mini(c, id, r.x + 15, row(15));
+            }
+            if let Some(rung) = menu.rung_badge {
+                let badge = Rect { x: r.x + r.w - 41, y: row(9), w: 34, h: 12 };
+                c.rect(badge.x, badge.y, badge.w, badge.h, SAND[4]);
+                copy(c, badge, badge.y + 4, &format!("RUNG {rung}"), 1);
             }
             let complete = menu.complete;
             let bounce = menu.fx.grove.map_or(0, |(_, age)| fx::grove_bounce(age));
@@ -891,6 +908,7 @@ fn goal_label(rule: GoalRule, par: u32) -> String {
         GoalRule::TeeTarget if par == 3 => "TEE TO GREEN".into(),
         GoalRule::TeeTarget => "TEE TO FAIRWAY".into(),
         GoalRule::TwoPutts => "2 PUTTS OR FEWER".into(),
+        GoalRule::OnePutt => "1 PUTT ON GREEN MAX".into(),
         GoalRule::CleanPar => "CLEAN PAR OR BETTER".into(),
         GoalRule::TeeCarry { .. } => format!("TEE CARRY {}+ YD", rule.target_yards(par).unwrap()),
     }
