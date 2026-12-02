@@ -2,7 +2,7 @@
 //! mapping, textures, sound and files. Game logic lives in golf-app, rules in
 //! golf-sim and drawing in golf-view, so the driver runs what you play.
 
-use golf_app::{App, Content, Input, Key, MOUSE, Request};
+use golf_app::{App, Content, DailyDate, Input, Key, MOUSE, Request};
 use golf_view::display::Layer;
 use golf_view::raster::Canvas;
 use macroquad::prelude::*;
@@ -195,10 +195,34 @@ fn frame_material() -> Material {
     .expect("frame texture material")
 }
 
+/// Convert whole days since the Unix epoch to a Gregorian UTC date.
+fn utc_date(days: u64) -> Option<DailyDate> {
+    // Any 400 consecutive years have 146,097 days.
+    let mut year = u16::try_from(1970 + 400 * (days / 146_097)).ok()?;
+    let mut day = days % 146_097;
+    loop {
+        let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+        let year_days = 365 + u64::from(leap);
+        if day < year_days {
+            for (month, days) in [31, 28 + u64::from(leap), 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+                .into_iter().enumerate()
+            {
+                if day < days {
+                    return DailyDate::new(year, month as u8 + 1, day as u8 + 1);
+                }
+                day -= days;
+            }
+        }
+        day -= year_days;
+        year = year.checked_add(1)?;
+    }
+}
+
 struct Host {
     app: App,
     audio: audio::Audio,
     records: records::Records,
+    utc_day: Option<u64>,
     dpi: f32,
     world_texture: Option<Texture2D>,
     ui_texture: Option<Texture2D>,
@@ -212,7 +236,16 @@ impl Host {
         let w = (screen_width() * self.dpi).round().max(1.0) as usize;
         let h = (screen_height() * self.dpi).round().max(1.0) as usize;
         self.app.input(Input::Resize { w, h, dpi: self.dpi });
-        self.app.set_run_seed((macroquad::miniquad::date::now() * 1_000_000.0) as u64);
+        // Miniquad uses SystemTime on native and JavaScript Date.now() on web.
+        let now = macroquad::miniquad::date::now();
+        self.app.set_run_seed((now * 1_000_000.0) as u64);
+        let day = now as u64 / 86_400;
+        if self.utc_day != Some(day) {
+            self.utc_day = Some(day);
+            if let Some(date) = utc_date(day) {
+                self.app.set_daily_date(date);
+            }
+        }
 
         #[cfg(not(target_arch = "wasm32"))]
         if is_key_pressed(KeyCode::F5) {
@@ -266,6 +299,16 @@ impl Host {
         self.audio.play(&self.app.drain_sounds());
         for request in self.app.drain_requests() {
             match request {
+                Request::LoadDailyBest(date) => {
+                    if let Some(best) = records::load_daily_best(date) {
+                        self.app.merge_daily_best(date, best);
+                    }
+                }
+                Request::SaveDailyBest(date, result) => {
+                    if let Some(best) = records::save_daily_best(date, result) {
+                        self.app.merge_daily_best(date, best);
+                    }
+                }
                 Request::LoadStampBook => self.app.merge_stamp_book(records::load_stamps()),
                 Request::SaveStampBook(book) => {
                     if let Some(stored) = records::save_stamps(&book) {
@@ -362,6 +405,7 @@ async fn main() {
         app,
         audio,
         records,
+        utc_day: None,
         dpi: 1.0,
         world_texture: None,
         ui_texture: None,
@@ -374,5 +418,23 @@ async fn main() {
         host.serve();
         host.draw();
         next_frame().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::utc_date;
+
+    #[test]
+    fn utc_day_conversion_handles_leap_days_and_year_boundaries() {
+        for (days, date) in [
+            (0, "1970-01-01"),
+            (11016, "2000-02-29"),
+            (20789, "2026-12-02"),
+            (47541, "2100-03-01"),
+            (146097, "2370-01-01"),
+        ] {
+            assert_eq!(utc_date(days), Some(date.parse().unwrap()));
+        }
     }
 }

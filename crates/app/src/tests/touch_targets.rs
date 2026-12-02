@@ -291,6 +291,7 @@ fn phone_touch_targets() {
                     best_holes: Cow::Borrowed(&[]),
                     page,
                     muted: false,
+                    daily_date: Some("2026-12-02".into()),
                 },
             );
             let mut targets = vec![
@@ -300,6 +301,7 @@ fn phone_touch_targets() {
             for (name, rect) in [
                 ("play_run", lay.play_run),
                 ("stamps", lay.stamps),
+                ("daily", lay.daily),
                 ("previous", lay.previous),
                 ("next", lay.next),
             ] {

@@ -259,7 +259,7 @@ fn zoom_keeps_run_overlay_pixels_and_hit_targets_fixed() {
                 scene.set_display(&display);
                 let mut course = Canvas::new(display.world.w, display.world.h, Rgba(0, 0, 0, 255));
                 let changed = match screen {
-                    Some(screen) => scene.render_run(&run, screen, false, &mut course, display.ui),
+                    Some(screen) => scene.render_run(&run, screen, false, None, &mut course, display.ui),
                     None => scene.render_run_play(&run, &ui, &mut course, display.ui),
                 };
                 (changed, scene.ui_canvas().px.clone())

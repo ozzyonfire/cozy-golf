@@ -9,13 +9,14 @@ use golf_view::round::{self, Screen as RoundScreen};
 use golf_view::run::{self, Screen as RunScreen};
 use golf_view::sfx::UiTransition;
 
-use crate::{App, DT, Gesture, HOLED_SECS, Key, Play, Request};
+use crate::{App, DailyDate, DailyResult, DailyRun, DT, Gesture, HOLED_SECS, Key, Play, Request};
 
 /// A menu press, from a tap or a key.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MenuPress {
     Sound,
     PlayRun,
+    PlayDaily,
     Stamps,
     Action,
     Rest,
@@ -27,6 +28,7 @@ pub(crate) enum MenuPress {
 
 impl App {
     pub(crate) fn reset_round(&mut self, screen: RoundScreen) {
+        self.daily_run = None;
         self.play = Play::Round(self.content.round());
         self.run_screen = None;
         self.reset_hole();
@@ -63,6 +65,7 @@ impl App {
             best_holes: Cow::Owned(best_holes),
             page: self.score_page,
             muted: self.muted,
+            daily_date: self.today.filter(|_| screen == RoundScreen::Title).map(|date| date.to_string()),
         }
     }
 
@@ -73,9 +76,21 @@ impl App {
     pub(crate) fn run_layout(&self, screen: RunScreen) -> run::Layout {
         let (w, h) = (self.display.ui.w, self.display.ui.h);
         match self.run() {
-            Some(run) => run::layout_for_run(w, h, screen, run),
+            Some(run) => run::layout_for_run(w, h, screen, run, self.daily_end(run, screen).as_ref()),
             None => run::layout(w, h, screen, 0),
         }
+    }
+
+    pub(crate) fn daily_end(&self, run: &Run, screen: RunScreen) -> Option<run::DailyEnd> {
+        (screen == RunScreen::End).then_some(())?;
+        let daily = self.daily_run.as_ref()?;
+        let best = self.daily_bests.get(&daily.date)?;
+        Some(run::DailyEnd {
+            label: if self.today == Some(daily.date) { "TODAY'S BEST" } else { "DAILY BEST" },
+            result: format!("HOLE {}  {} VS PAR  {} ACORNS",
+                best.holes_reached, round::par_label(best.vs_par), best.acorns),
+            new_stamps: run.new_stamps().filter(|stamp| !daily.starting_stamps.earned.contains(stamp)).collect(),
+        })
     }
 
     /// A pointer press (UI native px) on a round screen.
@@ -93,6 +108,8 @@ impl App {
             MenuPress::Sound
         } else if layout.play_run.is_some_and(hit) {
             MenuPress::PlayRun
+        } else if layout.daily.is_some_and(hit) {
+            MenuPress::PlayDaily
         } else if layout.stamps.is_some_and(hit) {
             MenuPress::Stamps
         } else if hit(layout.action) {
@@ -111,6 +128,7 @@ impl App {
         let layout = self.round_layout(screen);
         self.score_page = layout.page;
         let press = match key {
+            Key::D if layout.daily.is_some() => MenuPress::PlayDaily,
             Key::G if screen == RoundScreen::Title => MenuPress::PlayRun,
             Key::B if screen == RoundScreen::Title => MenuPress::Stamps,
             Key::B | Key::Escape if screen == RoundScreen::Stamps => MenuPress::Action,
@@ -125,7 +143,12 @@ impl App {
     fn round_press(&mut self, screen: RoundScreen, press: MenuPress) {
         match press {
             MenuPress::Sound => self.toggle_mute(),
-            MenuPress::PlayRun => self.start_run(),
+            MenuPress::PlayRun => self.start_run(None),
+            MenuPress::PlayDaily => {
+                if let Some(date) = self.today {
+                    self.start_run(Some(date));
+                }
+            }
             MenuPress::Stamps => {
                 self.emit(&[], &[UiTransition::RoundAction]);
                 self.show(RoundScreen::Stamps);
@@ -220,13 +243,18 @@ impl App {
         self.muted = !self.muted;
     }
 
-    pub(crate) fn start_run(&mut self) {
+    fn start_run(&mut self, daily: Option<DailyDate>) {
         let Some(rules) = self.content.run.clone() else {
             self.requests.push(Request::Log("no Acorn Trail content loaded".into()));
             return;
         };
-        match Run::with_stamp_book(self.run_seed, &self.content.clubs, rules, self.stamp_book.clone()) {
+        let (seed, stamps) = match daily {
+            Some(date) => (date.seed(), Default::default()),
+            None => (self.run_seed, self.stamp_book.clone()),
+        };
+        match Run::with_stamp_book(seed, &self.content.clubs, rules, stamps) {
             Ok(run) => {
+                self.daily_run = daily.map(|date| DailyRun { date, starting_stamps: self.stamp_book.clone() });
                 self.play = Play::Run(Box::new(run));
                 self.round_screen = None;
                 self.run_screen = Some(RunScreen::Start);
@@ -248,6 +276,11 @@ impl App {
             RunPhase::Offer => RunScreen::Offer,
             RunPhase::AcornsSpent | RunPhase::Complete => {
                 let replay = run.replay();
+                if let Some(date) = self.daily_run.as_ref().map(|daily| daily.date) {
+                    let result = DailyResult::from_run(run);
+                    let best = self.merge_daily_best(date, result);
+                    self.requests.push(Request::SaveDailyBest(date, best));
+                }
                 self.emit(&[], &[UiTransition::SummaryShown]);
                 self.requests.push(Request::SaveRunReplay(replay));
                 RunScreen::End

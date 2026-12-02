@@ -48,8 +48,9 @@ request that keeps `scripts/verify.sh` green and the whole run replayable
    eagle, a penalty-free finish and finishing with 13 acorns. The app saves
    the collection through file requests. Three stamps unlock relics in later
    runs, and replay v10 records the starting collection; v12 combines it with clubhouses.
-6. **Daily trail.** The host passes the date; the seed derives from it.
-   Same trail for everyone that day.
+6. **Daily trail (done).** Everyone shares the UTC date's seed and starting
+   upgrade pool. Players still earn stamps and keep a personal best for
+   each date. Daily runs replay with the usual seed and starting pool.
 7. **Balance pass.** Use `runsim` batches to hit the pillar 1 targets.
 
 Physical courses (holes laid out on one map, walked between) are parked:

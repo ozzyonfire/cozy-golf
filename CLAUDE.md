@@ -14,7 +14,7 @@ in `docs/ENGINE.md`; read it before changing architecture.
 | `crates/view` (`golf-view`) | `Scene` → pixels, all software at the native size (phone portrait 195×422 reference, adapts per device): cached terrain layer (per-pixel materials, animated water + cloud shadows), depth-sorted sprites, fx, in-canvas HUD | sim, serde |
 | `crates/app` (`golf-app`) | everything the player interacts with, headless: `App::input(Input)`, `App::tick(dt)`, `App::render()`/`ui()`; target, AUTO club, spin, shot type, meter taps, pointer/pinch/key gestures, relief panel, menus, preview cache, camera; queues sound cues and file `Request`s for the host | sim, view, serde |
 | `crates/driver` (`golf-driver`) | headless CLI: validate / run / play / best / autoplay, JSON out, PNG screenshots; stages every screen through `App` | sim, view, app |
-| `crates/game` (`golf`) | thin macroquad host: maps window/touch/mouse/keys to `golf_app::Input`, ticks the app, uploads its canvases, plays sounds, reads and writes records, replays and stamp books | sim, view, app, macroquad |
+| `crates/game` (`golf`) | thin macroquad host: maps window/touch/mouse/keys to `golf_app::Input`, ticks the app, uploads its canvases, plays sounds, reads and writes records, replays, stamp books and daily bests | sim, view, app, macroquad |
 | `content/` | holes (`holes/*.json`), clubs, hand-drawn sprites (`art/sprites.txt`), example shot scripts | n/a |
 
 ## Hard rules
@@ -24,7 +24,7 @@ in `docs/ENGINE.md`; read it before changing architecture.
    by the world seed. Use `math::{sin,cos,sqrt,atan2}` (libm), never `f32::sin`,
    so native and wasm produce identical results and replays stay valid.
    `crates/app` follows the same rules: the host passes `dt`, the Acorn Trail
-   seed and file contents in, and serves the app's `Request`s. Interaction
+   seed, UTC date and file contents in, and serves the app's `Request`s. Interaction
    logic goes in `golf-app`, never in `crates/game`, so the driver runs it.
 2. **Only `Swing` goes into hole physics.** The round wraps swings in
    `RoundInput::Swing` and takes an explicit `RoundInput::Advance` between
@@ -518,6 +518,24 @@ cargo drive run --hole content/holes/03_lily_pond.json \
 - `runsim` reports `stamps_earned` for each seed. Use `--stamps ID,ID` or
   `--stamp-book FILE` to start with a collection, or to stage the book screen.
   A replay supplies its own starting collection.
+
+### Daily Trail
+
+- Tap **Daily Trail** or press D on the title screen. The host takes today's
+  UTC date from Miniquad's clock (system time on native, JavaScript
+  `Date.now()` on web). The run keeps its start date across midnight.
+- The app derives the seed with 64-bit FNV-1a over ASCII
+  `cozy-golf/daily/YYYY-MM-DD`. Daily runs start with a shared upgrade pool
+  that excludes stamp unlocks and still earn stamps for the stamp book.
+  Their replays store the seed and starting pool in the usual run format.
+- The end screen shows the best for the run's date. Results rank by holes
+  reached, then lower score vs par, then more acorns. The host saves one
+  `daily-YYYY-MM-DD.json` per date beside native records or one entry per date
+  in browser local storage. Missing or corrupt data starts empty.
+- `cargo drive run --screen title --date 2026-12-02 --png out/daily-title.png`
+  stages the title with the date. Use `--screen runend` for a daily end
+  screen. `cargo drive runsim --date 2026-12-02` runs the same seed.
+  A `play` script can start the daily with `{"tap":"daily"}` or `{"key":"d"}`.
 
 ### Consumable pouch
 

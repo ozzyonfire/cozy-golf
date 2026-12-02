@@ -4,7 +4,7 @@ use golf_sim::aim::{Target, auto_club};
 use golf_sim::{Hole, Phase, RoundInput, ShotType, Spin, Swing, World, parse_clubs};
 
 use crate::script::Step;
-use crate::{App, Content};
+use crate::{App, Content, DailyDate, DT, Request, RunScreen};
 
 fn clubs() -> Vec<golf_sim::Club> {
     parse_clubs("clubs.json", include_str!("../../../content/clubs.json")).unwrap()
@@ -167,16 +167,20 @@ fn title_menu_starts_the_round_by_tap() {
     assert_eq!(app.target(), target);
 }
 
+fn trail_content() -> Content {
+    let holes = vec![(
+        "01_willow_bend.json".to_string(),
+        include_str!("../../../content/holes/01_willow_bend.json").to_string(),
+    )];
+    Content::parse(&holes, include_str!("../../../content/clubs.json"), include_str!("../../../content/run.json")).unwrap()
+}
+
 #[test]
 fn stamp_book_opens_from_title_and_saves_earned_stamps() {
     use crate::{Request, RoundScreen};
     use golf_sim::stamps::{Stamp, StampBook};
 
-    let holes = vec![(
-        "01_willow_bend.json".to_string(),
-        include_str!("../../../content/holes/01_willow_bend.json").to_string(),
-    )];
-    let content = Content::parse(&holes, include_str!("../../../content/clubs.json"), include_str!("../../../content/run.json")).unwrap();
+    let content = trail_content();
     let mut app = App::new(content);
     assert!(matches!(app.drain_requests().as_slice(), [Request::LoadStampBook]));
     let book = StampBook { earned: [Stamp::ChipIn].into_iter().collect() };
@@ -210,6 +214,55 @@ fn stamp_book_opens_from_title_and_saves_earned_stamps() {
     assert!(matches!(app.drain_requests().as_slice(), [Request::SaveStampBook(saved)] if saved == &updated));
     assert_eq!(app.stamp_book(), &updated);
     assert_eq!(app.run().unwrap().replay().starting_stamps, book);
+}
+
+
+#[test]
+fn daily_run_uses_its_start_date_and_saves_the_result_with_the_replay() {
+    use golf_sim::stamps::{Stamp, StampBook};
+
+    let mut app = App::new(trail_content());
+    let date: DailyDate = "2026-12-02".parse().unwrap();
+    let next: DailyDate = "2026-12-03".parse().unwrap();
+    let book = StampBook { earned: [Stamp::ChipIn].into_iter().collect() };
+    app.merge_stamp_book(book.clone());
+    app.set_daily_date(date);
+    app.set_daily_date(date);
+    assert!(matches!(app.drain_requests().as_slice(), [Request::LoadStampBook, Request::LoadDailyBest(day)] if *day == date));
+
+    script(&mut app, r#"[{"tap":"daily"},{"key":"enter"}]"#);
+    let replay = app.run().unwrap().replay();
+    assert_eq!(replay.seed, date.seed());
+    assert!(replay.starting_stamps.is_empty());
+    assert_eq!(app.stamp_book(), &book);
+    app.set_daily_date(next);
+    assert!(matches!(app.drain_requests().as_slice(), [Request::LoadDailyBest(day)] if *day == next));
+    app = round_trip(&mut app);
+
+    for shot_type in ShotType::ALL.into_iter().chain(std::iter::repeat_n(ShotType::Normal, 20)) {
+        if app.run_screen().is_some() {
+            break;
+        }
+        app.submit(RoundInput::Swing(Swing {
+            club: "wedge".into(), aim_deg: 0.0, power: 0.0, accuracy: 0.0,
+            spin: Spin::NONE, shot_type,
+        }));
+        app.tick(DT);
+        while app.world().phase == Phase::Moving {
+            app.tick(DT);
+        }
+    }
+    assert_eq!(app.run_screen(), Some(RunScreen::End));
+    let best = app.daily_bests[&date];
+    assert_eq!(best.holes_reached, 1);
+    let requests = app.drain_requests();
+    assert!(requests.iter().any(|req| matches!(req, Request::SaveDailyBest(day, result) if *day == date && *result == best)));
+    assert!(requests.iter().any(|req| matches!(req, Request::SaveRunReplay(replay) if replay.seed == date.seed())));
+    assert!(requests.iter().any(|req| matches!(req, Request::SaveStampBook(book) if book.earned.contains(&Stamp::ShotSampler))));
+    round_trip(&mut app);
+
+    script(&mut app, r#"[{"key":"enter"},{"key":"d"}]"#);
+    assert_eq!(app.run().unwrap().replay().seed, next.seed());
 }
 
 fn round_trip(app: &mut App) -> App {

@@ -11,7 +11,7 @@ use golf_sim::{RoundInput, ShotType, Spin, V3, World};
 use golf_view::{camera::Rig, fx::Fx};
 use serde::{Deserialize, Serialize};
 
-use crate::{App, Bests, Content, Play, Request, RoundScreen, RunScreen, ScoreStage, Viewport};
+use crate::{App, Bests, Content, DailyDate, DailyResult, DailyRun, Play, Request, RoundScreen, RunScreen, ScoreStage, Viewport};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct State {
@@ -36,6 +36,12 @@ pub struct State {
     bests: Bests,
     #[serde(default, skip_serializing_if = "StampBook::is_empty")]
     stamp_book: StampBook,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    today: Option<DailyDate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    daily_run: Option<DailyRun>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    daily_bests: std::collections::BTreeMap<DailyDate, DailyResult>,
     run_seed: u64,
     viewport: Viewport,
     touch: bool,
@@ -120,6 +126,9 @@ impl App {
             pending: self.pending.clone(),
             bests: self.bests.clone(),
             stamp_book: self.stamp_book.clone(),
+            today: self.today,
+            daily_run: self.daily_run.clone(),
+            daily_bests: self.daily_bests.clone(),
             run_seed: self.run_seed,
             viewport: self.viewport,
             touch: self.touch_mode,
@@ -225,6 +234,9 @@ impl App {
         app.bests = state.bests;
         app.stamp_book = state.stamp_book;
         app.bests.holes.resize(app.content.holes.len(), None);
+        app.today = state.today;
+        app.daily_run = state.daily_run;
+        app.daily_bests = state.daily_bests;
         app.run_seed = state.run_seed;
         app.viewport = state.viewport;
         app.touch_mode = state.touch;

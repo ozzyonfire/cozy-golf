@@ -4,7 +4,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 use std::collections::BTreeMap;
 
-use golf_app::Bests;
+use golf_app::{Bests, DailyDate, DailyResult};
 use golf_sim::{Hole, stamps::StampBook};
 #[cfg(not(target_arch = "wasm32"))]
 use serde::{Deserialize, Serialize};
@@ -131,17 +131,53 @@ pub fn save_stamps(book: &StampBook) -> Option<StampBook> {
     None
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub fn load_daily_best(date: DailyDate) -> Option<DailyResult> {
+    disk::load_daily_best(date).unwrap_or_else(|e| {
+        eprintln!("daily best could not be loaded: {e}");
+        None
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn save_daily_best(date: DailyDate, result: DailyResult) -> Option<DailyResult> {
+    match disk::save_daily_best(date, result) {
+        Ok(best) => best,
+        Err(e) => {
+            eprintln!("daily best could not be saved: {e}");
+            None
+        }
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
-pub use browser::{load_stamps, save_stamps};
+pub use browser::{load_daily_best, load_stamps, save_daily_best, save_stamps};
 
 #[cfg(target_arch = "wasm32")]
 mod browser {
-    use super::StampBook;
+    use super::{DailyDate, DailyResult, StampBook};
 
     #[link(wasm_import_module = "env")]
     unsafe extern "C" {
         fn cozy_golf_load_stamps(bytes: *mut u8, capacity: usize) -> usize;
         fn cozy_golf_save_stamps(bytes: *const u8, len: usize) -> i32;
+        fn cozy_golf_load_daily(date: u32, bytes: *mut u8, capacity: usize) -> usize;
+        fn cozy_golf_save_daily(date: u32, bytes: *const u8, len: usize) -> i32;
+    }
+
+    pub fn load_daily_best(date: DailyDate) -> Option<DailyResult> {
+        let mut bytes = [0; 128];
+        let result = unsafe { cozy_golf_load_daily(date.yyyymmdd(), bytes.as_mut_ptr(), bytes.len()) };
+        serde_json::from_slice(bytes.get(..result)?).ok()
+    }
+
+    pub fn save_daily_best(date: DailyDate, result: DailyResult) -> Option<DailyResult> {
+        if let Some(best) = load_daily_best(date).filter(|&best| !result.beats(best)) {
+            return Some(best);
+        }
+        let bytes = serde_json::to_vec(&result).ok()?;
+        let saved = unsafe { cozy_golf_save_daily(date.yyyymmdd(), bytes.as_ptr(), bytes.len()) };
+        (saved != 0).then_some(result)
     }
 
     pub fn load_stamps() -> StampBook {
@@ -166,7 +202,7 @@ mod disk {
     use std::io::{self, Write};
     use std::path::{Path, PathBuf};
 
-    use super::{Scores, StampBook};
+    use super::{DailyDate, DailyResult, Scores, StampBook};
     use serde::Serialize;
 
     fn data_dir() -> io::Result<PathBuf> {
@@ -211,13 +247,45 @@ mod disk {
         read_stamps(&data_dir()?.join("stamps.json"))
     }
 
+    pub(super) fn load_daily_best(date: DailyDate) -> io::Result<Option<DailyResult>> {
+        read_daily_best(&data_dir()?.join(format!("daily-{date}.json")))
+    }
+
+    fn read_daily_best(path: &Path) -> io::Result<Option<DailyResult>> {
+        match fs::read(path) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes).ok()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub(super) fn save_daily_best(date: DailyDate, result: DailyResult) -> io::Result<Option<DailyResult>> {
+        update_daily_best(&data_dir()?, date, result)
+    }
+
+    fn update_daily_best(dir: &Path, date: DailyDate, result: DailyResult) -> io::Result<Option<DailyResult>> {
+        update_in(dir, &format!("daily-{date}"), read_daily_best, |best| {
+            if best.is_none_or(|best| result.beats(best)) {
+                *best = Some(result);
+            }
+        })
+    }
+
     pub(super) fn update<T: Serialize>(
         name: &str,
         read: impl FnOnce(&Path) -> io::Result<T>,
         change: impl FnOnce(&mut T),
     ) -> io::Result<T> {
-        let dir = data_dir()?;
-        fs::create_dir_all(&dir)?;
+        update_in(&data_dir()?, name, read, change)
+    }
+
+    fn update_in<T: Serialize>(
+        dir: &Path,
+        name: &str,
+        read: impl FnOnce(&Path) -> io::Result<T>,
+        change: impl FnOnce(&mut T),
+    ) -> io::Result<T> {
+        fs::create_dir_all(dir)?;
         let lock = OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -237,5 +305,48 @@ mod disk {
         drop(file);
         fs::rename(temp, path)?;
         Ok(data)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn daily_best_persists_and_keeps_one_result_per_date() {
+            let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../out");
+            fs::create_dir_all(&root).unwrap();
+            let dir = root.join(format!("daily-record-test-{}", std::process::id()));
+            fs::create_dir(&dir).unwrap();
+            let date = "2026-12-02".parse().unwrap();
+            let next = "2026-12-03".parse().unwrap();
+            let path = dir.join(format!("daily-{date}.json"));
+            let result = DailyResult { holes_reached: 4, vs_par: 3, acorns: 2 };
+            assert_eq!(read_daily_best(&path).unwrap(), None);
+            fs::write(&path, b"{ broken").unwrap();
+            assert_eq!(read_daily_best(&path).unwrap(), None);
+            assert_eq!(update_daily_best(&dir, date, result).unwrap(), Some(result));
+            assert_eq!(read_daily_best(&path).unwrap(), Some(result));
+
+            for worse in [
+                DailyResult { holes_reached: 3, vs_par: -1, acorns: 7 },
+                DailyResult { vs_par: 4, acorns: 12, ..result },
+                DailyResult { acorns: 1, ..result },
+            ] {
+                assert_eq!(update_daily_best(&dir, date, worse).unwrap(), Some(result));
+            }
+            let better = DailyResult { acorns: 3, ..result };
+            assert_eq!(update_daily_best(&dir, date, better).unwrap(), Some(better));
+            let next_path = dir.join(format!("daily-{next}.json"));
+            assert_eq!(read_daily_best(&next_path).unwrap(), None);
+            assert_eq!(update_daily_best(&dir, next, result).unwrap(), Some(result));
+            assert_eq!(read_daily_best(&path).unwrap(), Some(better));
+            assert_eq!(read_daily_best(&next_path).unwrap(), Some(result));
+
+            for date in [date, next] {
+                fs::remove_file(dir.join(format!("daily-{date}.json"))).unwrap();
+                fs::remove_file(dir.join(format!("daily-{date}.lock"))).unwrap();
+            }
+            fs::remove_dir(dir).unwrap();
+        }
     }
 }
