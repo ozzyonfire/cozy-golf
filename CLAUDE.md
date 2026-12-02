@@ -31,7 +31,8 @@ in `docs/ENGINE.md`; read it before changing architecture.
    holes. `RoundInput::DeclareUnplayable` and `RoundInput::Relief` (and their
    run equivalents) carry relief decisions. `RunInput::ChooseCaddie`,
    `RunInput::Choose` and `RunInput::ChooseNode` record caddie, upgrade and trail choices. `Buy`, `Rest`, and
-   `Leave` record clubhouse actions. All gameplay decisions must be
+   `Leave` record clubhouse actions. `RunInput::ChooseEvent` records a
+   meadow choice. All gameplay decisions must be
    reproducible by the driver.
 3. **One renderer.** Everything on screen, HUD included, is drawn by
    `golf_view::Scene` into canvases. Never draw with macroquad, or driver
@@ -75,6 +76,7 @@ cargo drive run --screen title --png out/title.png      # also intro, holed, sco
 cargo drive run --screen offer --screen-size 1170x2532 --zoom max --png out/offer.png
 cargo drive run --screen map --seed 1 --size 195x422 --touch true --png out/trail.png
 cargo drive run --screen clubhouse --seed 1 --png out/clubhouse.png
+cargo drive run --screen meadow --seed 1 --event meadow_fox --png out/meadow.png
 cargo drive run --screen runintro --seed 1 --png out/runintro.png
 cargo drive run --screen runintro --seed 1 --hole-index 8 --png out/grove.png
 cargo drive run --screen runstatus --seed 2 --hole-index 8 --strokes 2 --png out/grove-approach.png
@@ -496,6 +498,28 @@ cargo drive run --hole content/holes/03_lily_pond.json \
   Batch mode summarizes that score across all seeds with mean and linearly
   interpolated p10, p50, and p90. Upgrade pick rates divide picks by offers
   and are null for cards never offered.
+
+### Meadow events
+
+- One or two flower-marked stops sit in the middle of the trail, between
+  regular hole rows. The seed determines placement and encounters on a
+  separate stream. Each event has a vignette and two or three choices.
+  Tap a choice or press 1/2/3. Walk On returns to the map without a reward.
+- The fox trades the first pouch item for a seeded, eligible relic. The picnic
+  restores up to two acorns. The passing shower makes every path in the next
+  hole row Soggy and pays two bonus acorns at par or better. The lost golfer
+  gives up to two acorns in exchange for skipping the next clubhouse rest.
+  The groundskeeper rolls fresh modifiers for the next row while keeping
+  the hole seeds and connections.
+- Encounters and choices are in `content/run.json`, with matching sprite IDs
+  in `content/art/sprites.txt`. Replay v16 adds the meadow rows and stores
+  `{"type":"choose_event","choice":0}` with a zero-based choice index.
+  Replays v2–v15 keep their original trail layouts. `runsim` records each
+  encounter choice in `events` and counts choices by event and index in
+  the batch summary. Random picks from available choices on its own stream.
+- Use `cargo drive run --screen meadow --seed 1 --png out/meadow.png` to
+  stage the first encounter. Add `--event ID` to stage a particular vignette.
+  Use the seeded encounter when saving a snapshot or staging a replay.
 
 ### Caddies
 

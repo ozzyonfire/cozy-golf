@@ -43,5 +43,92 @@
     {"id":"laser_line","name":"Laser Line","description":"See the full flight and roll","reward":{"type":"item","effect":"laser_line"}},
     {"id":"sand_rake","name":"Sand Rake","description":"Play sand like fairway once","reward":{"type":"item","effect":"sand_rake"}},
     {"id":"lucky_tee","name":"Lucky Tee","description":"Play rough like fairway once","reward":{"type":"item","effect":"lucky_tee"}}
+  ],
+  "events": [
+    {
+      "id": "meadow_fox",
+      "name": "Fox at the stile",
+      "description": "A fox with a full satchel waits by the old stile.",
+      "choices": [
+        {
+          "label": "Make a trade",
+          "description": "Swap your first pouch item for a random relic.",
+          "effect": "trade_item_for_relic"
+        },
+        {
+          "label": "Walk on",
+          "description": "Continue along the trail.",
+          "effect": "walk_on"
+        }
+      ]
+    },
+    {
+      "id": "meadow_picnic",
+      "name": "A shady picnic",
+      "description": "Someone set out a blanket and a little pot of tea.",
+      "choices": [
+        {
+          "label": "Share the picnic",
+          "description": "Recover up to 2 acorns.",
+          "effect": "picnic"
+        },
+        {
+          "label": "Walk on",
+          "description": "Continue along the trail.",
+          "effect": "walk_on"
+        }
+      ]
+    },
+    {
+      "id": "meadow_rain",
+      "name": "Passing shower",
+      "description": "Rain taps the leaves. The paths ahead darken.",
+      "choices": [
+        {
+          "label": "Play in the rain",
+          "description": "Next hole is Soggy. Earn +2 at par or better.",
+          "effect": "soggy_next_hole"
+        },
+        {
+          "label": "Walk on",
+          "description": "Continue along the trail.",
+          "effect": "walk_on"
+        }
+      ]
+    },
+    {
+      "id": "meadow_golfer",
+      "name": "The lost golfer",
+      "description": "A golfer in a big hat asks you to show them the trail.",
+      "choices": [
+        {
+          "label": "Show the way",
+          "description": "Gain up to 2 acorns. Skip your next clubhouse rest.",
+          "effect": "skip_next_rest"
+        },
+        {
+          "label": "Walk on",
+          "description": "Continue along the trail.",
+          "effect": "walk_on"
+        }
+      ]
+    },
+    {
+      "id": "meadow_keeper",
+      "name": "The groundskeeper",
+      "description": "The groundskeeper offers to change the paths ahead.",
+      "choices": [
+        {
+          "label": "Take their advice",
+          "description": "Roll new modifiers for the next hole row.",
+          "effect": "reroll_modifiers"
+        },
+        {
+          "label": "Walk on",
+          "description": "Continue along the trail.",
+          "effect": "walk_on"
+        }
+      ]
+    }
   ]
 }

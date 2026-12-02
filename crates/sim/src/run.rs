@@ -2,7 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::content::{Caddie, CaddieQuirk, ClubTuning, Relic, Reward, RunContent, STARTER_CLUBS, Upgrade};
+mod meadow;
+pub use meadow::EventCard;
+
+use crate::content::{Caddie, CaddieQuirk, ClubTuning, MeadowEffect, Relic, Reward, RunContent, STARTER_CLUBS, Upgrade};
 use crate::r#gen::{self, GroveTwist, Params};
 use crate::rng::Rng;
 use crate::round::RoundPosition;
@@ -31,6 +34,7 @@ pub enum RunInput {
     UseItem { slot: usize },
     ChooseRoute { index: usize },
     ChooseNode { node: usize },
+    ChooseEvent { choice: usize },
     Buy { slot: usize },
     Rest,
     Leave,
@@ -74,7 +78,9 @@ impl RunReplay {
     pub const BALANCE_VERSION: u32 = 14;
     /// Records the opening caddie choice.
     pub const CADDIE_VERSION: u32 = 15;
-    pub const VERSION: u32 = Self::CADDIE_VERSION;
+    /// Adds meadow rows and their encounter choices.
+    pub const MEADOW_VERSION: u32 = 16;
+    pub const VERSION: u32 = Self::MEADOW_VERSION;
 
     /// Whether recordings of this version play on the trail map.
     pub fn has_trail(version: u32) -> bool {
@@ -107,6 +113,7 @@ impl RunReplay {
                 | Self::GROVE_VERSION
                 | Self::BALANCE_VERSION
                 | Self::CADDIE_VERSION
+                | Self::MEADOW_VERSION
         )
     }
 }
@@ -186,6 +193,7 @@ pub enum TrailNodeKind {
     Hole(RoutePreview),
     Grove { route: RoutePreview, twist: GroveTwist },
     Clubhouse,
+    Meadow { event: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -199,7 +207,7 @@ impl TrailNode {
     pub fn hole(&self) -> Option<&RoutePreview> {
         match &self.kind {
             TrailNodeKind::Hole(route) | TrailNodeKind::Grove { route, .. } => Some(route),
-            TrailNodeKind::Clubhouse => None,
+            TrailNodeKind::Clubhouse | TrailNodeKind::Meadow { .. } => None,
         }
     }
 }
@@ -212,6 +220,7 @@ pub enum RunPhase {
     Offer,
     Route,
     Clubhouse,
+    Meadow,
     Ready,
     Complete,
     AcornsSpent,
@@ -260,6 +269,7 @@ pub struct Run {
     trail: Option<Trail>,
     trail_path: Vec<usize>,
     clubhouse: Clubhouse,
+    skip_rest: bool,
     route_picks: Vec<RoutePick>,
     acorns: u32,
     phase: RunPhase,
@@ -346,7 +356,7 @@ impl Run {
         run.feats = position.feats;
         let index = position.round.index;
         if index >= HOLES
-            || (matches!(position.phase, RunPhase::Offer | RunPhase::Route | RunPhase::Clubhouse | RunPhase::Ready)
+            || (matches!(position.phase, RunPhase::Offer | RunPhase::Route | RunPhase::Clubhouse | RunPhase::Meadow | RunPhase::Ready)
                 && index + 1 >= HOLES)
             || position.acorns > MAX_ACORNS || position.pouch.len() > POUCH_CAPACITY
             || position.applied_upgrades > position.acquired.len()
@@ -370,24 +380,48 @@ impl Run {
             return Err("too few upgrades remain to deal the next offer".into());
         }
 
-        if let Some(trail) = &run.trail {
+        if let Some(trail) = &mut run.trail {
             if position.route_picks.len() != index {
                 return Err("invalid trail path length in state".into());
             }
-            // The hole history omits clubhouse rows. Every earlier stop on
-            // the way to a played hole was visited, as was any active stop.
+            // Stop visits are omitted from the hole history. The last input
+            // identifies a stop that has been entered but not yet left on the map.
+            let pending_stop = matches!(position.phase, RunPhase::Clubhouse | RunPhase::Meadow)
+                || (position.phase == RunPhase::Route && matches!(
+                    position.inputs.last(), Some(RunInput::Leave | RunInput::ChooseEvent { .. })
+                ));
             let mut picks = position.route_picks.iter().enumerate();
-            let pending_stop = position.phase == RunPhase::Clubhouse
-                || (position.phase == RunPhase::Route && position.inputs.last() == Some(&RunInput::Leave));
-            let mut visits = 0;
+            let mut event_choices = position.inputs.iter().filter_map(|input| match input {
+                RunInput::ChooseEvent { choice } => Some(*choice),
+                _ => None,
+            });
+            let mut extra_rewards = 0;
+            let mut blocked_rest = false;
             for row in 1..trail.len() {
                 let from = *run.trail_path.last().unwrap();
-                let is_stop = trail[row][0].kind == TrailNodeKind::Clubhouse;
-                let node = if is_stop {
+                let node = if trail[row][0].hole().is_none() {
                     if picks.len() == 0 && !pending_stop {
                         break;
                     }
-                    visits += 1;
+                    let active = picks.len() == 0;
+                    match &trail[row][0].kind {
+                        TrailNodeKind::Clubhouse => {
+                            extra_rewards += 2;
+                            if !active || position.phase != RunPhase::Clubhouse {
+                                blocked_rest = false;
+                            }
+                        }
+                        TrailNodeKind::Meadow { event } if !active || position.phase != RunPhase::Meadow => {
+                            let effect = event_choices.next().and_then(|choice| {
+                                run.content.events.iter().find(|card| card.id == *event)?.choices.get(choice)
+                            }).ok_or("invalid meadow choice in state")?.effect;
+                            extra_rewards += usize::from(effect == MeadowEffect::TradeItemForRelic);
+                            blocked_rest |= effect == MeadowEffect::SkipNextRest;
+                            meadow::modify_next_row(trail, run.seed, row, index + 1 - picks.len(), effect)
+                                .map_err(diagnostics)?;
+                        }
+                        _ => {}
+                    }
                     0
                 } else if let Some((hole, pick)) = picks.next() {
                     if pick.hole != hole + 2
@@ -405,12 +439,20 @@ impl Run {
                 run.trail_path.push(node);
             }
             let current = &trail[run.trail_path.len() - 1][*run.trail_path.last().unwrap()];
-            if picks.len() != 0 || pending_stop != (current.kind == TrailNodeKind::Clubhouse)
-                || run.acquired.len() > index + 1 + visits * 2
+            let valid_stop = match position.phase {
+                RunPhase::Clubhouse => current.kind == TrailNodeKind::Clubhouse,
+                RunPhase::Meadow => matches!(current.kind, TrailNodeKind::Meadow { .. }),
+                _ => pending_stop == current.hole().is_none(),
+            };
+            if picks.len() != 0 || event_choices.next().is_some() || !valid_stop
+                || run.acquired.len() > index + 1 + extra_rewards
             {
-                return Err("invalid clubhouse or trail history in state".into());
+                return Err("invalid stop or trail history in state".into());
             }
-        } else if position.phase == RunPhase::Clubhouse || run.acquired.len() > index + 1 {
+            run.skip_rest = blocked_rest;
+        } else if matches!(position.phase, RunPhase::Clubhouse | RunPhase::Meadow)
+            || run.acquired.len() > index + 1
+        {
             return Err("invalid Acorn Trail position".into());
         }
         if position.phase == RunPhase::Clubhouse {
@@ -445,7 +487,7 @@ impl Run {
         world.set_caddie_perk(run.caddie().map(|caddie| caddie.perk));
         world.restore_rest(rest)?;
         if run.trail.is_some()
-            && matches!(position.phase, RunPhase::Offer | RunPhase::Route | RunPhase::Clubhouse)
+            && matches!(position.phase, RunPhase::Offer | RunPhase::Route | RunPhase::Clubhouse | RunPhase::Meadow)
             && world.phase != Phase::Holed
         {
             return Err("finish the current hole before choosing a trail node".into());
@@ -523,6 +565,9 @@ impl Run {
             if version >= RunReplay::CLUBHOUSE_VERSION {
                 insert_clubhouses(seed, &mut trail);
             }
+            if version >= RunReplay::MEADOW_VERSION {
+                meadow::insert_meadows(seed, &mut trail, &content.events);
+            }
             (Some(trail), holes)
         } else {
             let holes = hole_seeds.iter().enumerate()
@@ -571,6 +616,7 @@ impl Run {
             trail,
             trail_path: vec![0],
             clubhouse: Clubhouse::default(),
+            skip_rest: false,
             route_picks: Vec::new(),
             acorns: START_ACORNS,
             phase: if version >= RunReplay::CADDIE_VERSION { RunPhase::Caddie } else { RunPhase::Playing },
@@ -664,10 +710,17 @@ impl Run {
         &self.route_picks
     }
 
+    fn played_route(&self) -> Option<&RoutePreview> {
+        self.route_picks.last().map(|pick| &pick.route)
+            .or_else(|| self.trail.as_ref().and_then(|trail| trail[0][0].hole()))
+    }
+
+    pub fn route_bonus(&self) -> u32 {
+        self.played_route().map_or(0, |route| route.bonus_acorns)
+    }
+
     pub fn modifier(&self) -> Option<Modifier> {
-        self.route_picks.last().map(|pick| pick.route.modifier).or_else(|| {
-            self.trail.as_ref().and_then(|trail| trail[0][0].hole()).map(|hole| hole.modifier)
-        })
+        self.played_route().map(|route| route.modifier)
     }
 
     /// Show the running cost on the current hole before the score is posted.
@@ -726,6 +779,10 @@ impl Run {
 
     pub fn clubhouse_rested(&self) -> bool {
         self.clubhouse.rested
+    }
+
+    pub fn clubhouse_rest_blocked(&self) -> bool {
+        self.skip_rest
     }
 
     pub fn pouch(&self) -> impl ExactSizeIterator<Item = &Upgrade> {
@@ -871,9 +928,14 @@ impl Run {
                 let next = self.index() + 1;
                 let chosen = &self.trail.as_ref().unwrap()[self.trail_row() + 1][*node];
                 let Some(route) = chosen.hole().cloned() else {
+                    let clubhouse = chosen.kind == TrailNodeKind::Clubhouse;
                     self.trail_path.push(*node);
-                    self.open_clubhouse();
-                    self.phase = RunPhase::Clubhouse;
+                    self.phase = if clubhouse {
+                        self.open_clubhouse();
+                        RunPhase::Clubhouse
+                    } else {
+                        RunPhase::Meadow
+                    };
                     self.input.push(RunInput::ChooseNode { node: *node });
                     return Vec::new();
                 };
@@ -893,6 +955,20 @@ impl Run {
                 self.trail_path.push(*node);
                 return self.advance(RunInput::ChooseNode { node: *node });
             }
+            Some(RunInput::ChooseEvent { choice }) => {
+                let Some(card) = self.event_card(*choice) else {
+                    return rejected("choose one of the current meadow options");
+                };
+                if let Some(reason) = card.unavailable {
+                    return rejected(reason);
+                }
+                if let Err(reason) = self.resolve_meadow(card.choice.effect) {
+                    return rejected(&reason);
+                }
+                self.phase = RunPhase::Route;
+                self.input.push(RunInput::ChooseEvent { choice: *choice });
+                return Vec::new();
+            }
             Some(RunInput::Buy { slot }) if self.phase == RunPhase::Clubhouse => {
                 let Some(card) = self.shop_card(*slot) else { return rejected("no card for sale in that slot") };
                 if let Some(reason) = card.unavailable {
@@ -905,6 +981,9 @@ impl Run {
                 return Vec::new();
             }
             Some(RunInput::Rest) if self.phase == RunPhase::Clubhouse => {
+                if self.skip_rest {
+                    return rejected("you promised to skip this rest");
+                }
                 if self.clubhouse.rested || self.acorns == MAX_ACORNS {
                     return rejected("rest only once, with room for acorns");
                 }
@@ -915,6 +994,7 @@ impl Run {
             }
             Some(RunInput::Leave) if self.phase == RunPhase::Clubhouse => {
                 self.clubhouse = Clubhouse::default();
+                self.skip_rest = false;
                 self.phase = RunPhase::Route;
                 self.input.push(RunInput::Leave);
                 return Vec::new();
@@ -992,7 +1072,7 @@ impl Run {
         let world = self.world();
         if world.phase == Phase::Holed {
             self.acorns = score_acorns(
-                self.acorns, world.strokes, world.hole.par, self.modifier(),
+                self.acorns, world.strokes, world.hole.par, self.route_bonus(),
                 world.relic_available(Relic::BirdieBonus),
             );
             self.feats.hole(
@@ -1270,12 +1350,16 @@ fn insert_clubhouses(seed: u64, trail: &mut Trail) {
     let count = 1 + (rng.next_u64() % 2) as usize;
     // Insert from back to front so each gap refers to the original hole rows.
     for before in [late, early].into_iter().skip(2 - count) {
-        let next = (0..trail[before].len()).collect();
-        for node in &mut trail[before - 1] {
-            node.next = vec![0];
-        }
-        trail.insert(before, vec![TrailNode { kind: TrailNodeKind::Clubhouse, next }]);
+        insert_stop(trail, before, TrailNodeKind::Clubhouse);
     }
+}
+
+fn insert_stop(trail: &mut Trail, before: usize, kind: TrailNodeKind) {
+    let next = (0..trail[before].len()).collect();
+    for node in &mut trail[before - 1] {
+        node.next = vec![0];
+    }
+    trail.insert(before, vec![TrailNode { kind, next }]);
 }
 
 fn generate_route_hole(seed: u64, index: usize, modifier: Modifier) -> Result<Hole, Vec<Diagnostic>> {
@@ -1324,10 +1408,10 @@ fn route_options(hole_seed: u64, index: usize) -> Result<Vec<Route>, Vec<Diagnos
     Ok(routes)
 }
 
-fn score_acorns(acorns: u32, strokes: u32, par: u32, modifier: Option<Modifier>, birdie_bonus: bool) -> u32 {
+fn score_acorns(acorns: u32, strokes: u32, par: u32, bonus: u32, birdie_bonus: bool) -> u32 {
     if strokes <= par {
         let under_par = u32::from(strokes < par);
-        (acorns + under_par * (1 + u32::from(birdie_bonus)) + modifier.map_or(0, Modifier::bonus))
+        (acorns + under_par * (1 + u32::from(birdie_bonus)) + bonus)
             .min(MAX_ACORNS)
     } else {
         acorns.saturating_sub(strokes - par)
@@ -1670,17 +1754,17 @@ mod tests {
 
     #[test]
     fn acorns_pay_overage_and_refill_one_below_par() {
-        assert_eq!(score_acorns(8, 4, 4, None, false), 8);
-        assert_eq!(score_acorns(8, 6, 4, None, false), 6);
-        assert_eq!(score_acorns(6, 3, 4, None, false), 7);
-        assert_eq!(score_acorns(8, 1, 4, None, false), 9);
-        assert_eq!(score_acorns(MAX_ACORNS, 2, 4, None, false), MAX_ACORNS);
-        assert_eq!(score_acorns(1, 6, 4, None, false), 0);
-        assert_eq!(score_acorns(8, 4, 4, Some(Modifier::GoldenHour), false), 10);
-        assert_eq!(score_acorns(8, 3, 4, Some(Modifier::Wooded), false), 12);
-        assert_eq!(score_acorns(8, 5, 4, Some(Modifier::Wooded), false), 7);
+        assert_eq!(score_acorns(8, 4, 4, 0, false), 8);
+        assert_eq!(score_acorns(8, 6, 4, 0, false), 6);
+        assert_eq!(score_acorns(6, 3, 4, 0, false), 7);
+        assert_eq!(score_acorns(8, 1, 4, 0, false), 9);
+        assert_eq!(score_acorns(MAX_ACORNS, 2, 4, 0, false), MAX_ACORNS);
+        assert_eq!(score_acorns(1, 6, 4, 0, false), 0);
+        assert_eq!(score_acorns(8, 4, 4, Modifier::GoldenHour.bonus(), false), 10);
+        assert_eq!(score_acorns(8, 3, 4, Modifier::Wooded.bonus(), false), 12);
+        assert_eq!(score_acorns(8, 5, 4, Modifier::Wooded.bonus(), false), 7);
         assert_eq!(
-            score_acorns(MAX_ACORNS, 4, 4, Some(Modifier::GoldenHour), false),
+            score_acorns(MAX_ACORNS, 4, 4, Modifier::GoldenHour.bonus(), false),
             MAX_ACORNS
         );
     }
@@ -1700,11 +1784,11 @@ mod tests {
         run.apply(putt(power)).unwrap();
         assert_eq!(run.scores()[0].strokes, Some(1));
         assert_eq!(run.acorns(), START_ACORNS + 2);
-        assert_eq!(score_acorns(8, 3, 4, None, true), 10);
-        assert_eq!(score_acorns(8, 2, 4, Some(Modifier::GoldenHour), true), 12);
-        assert_eq!(score_acorns(8, 4, 4, None, true), 8);
-        assert_eq!(score_acorns(8, 5, 4, None, true), 7);
-        assert_eq!(score_acorns(12, 3, 4, Some(Modifier::GoldenHour), true), MAX_ACORNS);
+        assert_eq!(score_acorns(8, 3, 4, 0, true), 10);
+        assert_eq!(score_acorns(8, 2, 4, Modifier::GoldenHour.bonus(), true), 12);
+        assert_eq!(score_acorns(8, 4, 4, 0, true), 8);
+        assert_eq!(score_acorns(8, 5, 4, 0, true), 7);
+        assert_eq!(score_acorns(12, 3, 4, Modifier::GoldenHour.bonus(), true), MAX_ACORNS);
     }
 
     #[test]
@@ -1969,7 +2053,7 @@ mod tests {
         for seed in 1..=16 {
             let v12 = RunReplay::CLUBHOUSE_STAMP_VERSION;
             let old = Run::with_version(seed, &clubs, data.clone(), v12).unwrap();
-            let run = Run::new(seed, &clubs, data.clone()).unwrap();
+            let run = Run::with_version(seed, &clubs, data.clone(), RunReplay::GROVE_VERSION).unwrap();
             let trail = run.trail().unwrap();
             let previous = old.trail().unwrap();
             let last = trail.len() - 1;

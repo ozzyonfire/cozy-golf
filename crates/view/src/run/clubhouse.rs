@@ -11,6 +11,7 @@ use crate::{Canvas, round};
 pub(super) struct Menu {
     stock: [Option<(Card, Option<&'static str>)>; 3],
     rested: bool,
+    rest_blocked: bool,
 }
 
 impl Menu {
@@ -21,6 +22,7 @@ impl Menu {
                     .map(|card| (Card::from(card.upgrade), card.unavailable))
             }),
             rested: run.clubhouse_rested(),
+            rest_blocked: run.clubhouse_rest_blocked(),
         }
     }
 }
@@ -145,13 +147,15 @@ pub(super) fn draw(c: &mut Canvas, menu: &Menu, acorns: u32, touch: bool) {
         }
     }
     let rest = lay.rest.unwrap();
-    if menu.rested || acorns == MAX_ACORNS {
+    if menu.rested || menu.rest_blocked || acorns == MAX_ACORNS {
         panel(c, rest.x, rest.y, rest.w, rest.h);
         copy(
             c,
             rest,
             rest.y + 10,
-            if menu.rested { "RESTED" } else { "ACORNS FULL" },
+            if menu.rest_blocked {
+                "REST SKIPPED"
+            } else if menu.rested { "RESTED" } else { "ACORNS FULL" },
             1,
         );
     } else {

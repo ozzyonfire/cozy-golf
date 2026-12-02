@@ -97,6 +97,7 @@ pub fn stage_screen(app: &mut App, name: &str) -> Result<(), String> {
                 "offer" => Some(Run::Offer),
                 "route" | "map" => Some(Run::Route),
                 "clubhouse" => Some(Run::Clubhouse),
+                "meadow" => Some(Run::Meadow),
                 "caddie" => Some(Run::Caddie),
                 "runintro" => Some(Run::Intro),
                 "runend" => Some(Run::End),
