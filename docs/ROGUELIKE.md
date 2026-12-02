@@ -10,7 +10,8 @@ request that keeps `scripts/verify.sh` green and the whole run replayable
   signature Grove finale.
 - Acorns are health and money. Start with 10, lose one per stroke over par,
   gain one under par, and carry up to 13. Zero ends the run. One or two
-  clubhouses sell upgrades and offer a rest between holes.
+  clubhouses sell upgrades and offer a rest between holes. Meadows offer
+  a seeded encounter with a choice.
 - Start by choosing a caddie, each with a perk and a quirk.
 - After each hole, pick one of three rewards (club variant, relic or pouch
   item), then follow a connection on the trail map. Hole rows show upcoming
@@ -69,9 +70,10 @@ balance. Phase 2 adds variety between runs and inside a run.
 8. **Caddies (done).** Pick Heron, Badger or Rabbit at the start of a run.
    Each has a perk and a quirk. The Birdie stamp unlocks Rabbit, and Daily
    Trail offers all three. Replay v15 records the pick as a `RunInput`.
-9. **Meadow events.** A third map node type: a short cozy encounter with a
-   choice (a fox offers a trade, a picnic restores acorns, a rainstorm makes
-   the next hole Soggy for a bonus). Seeded, recorded, with a runsim policy.
+9. **Meadow events (done).** One or two seeded stops bring five possible
+   encounters. Choices trade a pouch item, restore acorns, change the
+   next hole row, or continue along the trail. Replay v16 records each
+   choice, and runsim reports picks for every policy.
 10. **Hole goals.** Optional side goals on some holes (hit every fairway,
     no putts over two, land in the Golden Hour zone) that pay an acorn or a
     clubhouse discount. Shown on the hole card.

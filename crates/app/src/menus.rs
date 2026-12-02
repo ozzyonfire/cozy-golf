@@ -330,7 +330,7 @@ impl App {
             (RunScreen::Start | RunScreen::Intro, MenuPress::Action) => self.run_screen = None,
             (RunScreen::Caddie, MenuPress::Previous) => self.reset_round(RoundScreen::Title),
             (RunScreen::End, MenuPress::Action) => self.reset_round(RoundScreen::Title),
-            (RunScreen::Clubhouse, _) | (RunScreen::Caddie | RunScreen::Offer | RunScreen::Route, MenuPress::Card(_)) => {
+            (RunScreen::Clubhouse, _) | (RunScreen::Caddie | RunScreen::Offer | RunScreen::Route | RunScreen::Meadow, MenuPress::Card(_)) => {
                 let Play::Run(run) = &mut self.play else { return };
                 let input = match (screen, press) {
                     (RunScreen::Caddie, MenuPress::Card(index)) => {
@@ -346,6 +346,12 @@ impl App {
                         let Some(input) = run.route_input(index) else { return };
                         input
                     }
+                    (RunScreen::Meadow, MenuPress::Card(choice)) => {
+                        if !run.event_card(choice).is_some_and(|card| card.unavailable.is_none()) {
+                            return;
+                        }
+                        RunInput::ChooseEvent { choice }
+                    }
                     (RunScreen::Clubhouse, MenuPress::Card(slot)) => RunInput::Buy { slot },
                     (RunScreen::Clubhouse, MenuPress::Rest) => RunInput::Rest,
                     (RunScreen::Clubhouse, MenuPress::Action) => RunInput::Leave,
@@ -357,6 +363,7 @@ impl App {
                 }
                 self.run_screen = match run.phase() {
                     RunPhase::Clubhouse => Some(RunScreen::Clubhouse),
+                    RunPhase::Meadow => Some(RunScreen::Meadow),
                     RunPhase::Route => Some(RunScreen::Route),
                     RunPhase::Playing => {
                         self.reset_hole();

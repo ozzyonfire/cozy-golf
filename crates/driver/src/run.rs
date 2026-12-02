@@ -3,9 +3,9 @@ use std::path::{Path, PathBuf};
 
 use golf_app::{App, Content, DailyDate, DailyResult, Play};
 use golf_driver::evaluation::{Bot, Skill};
-use golf_sim::content::{ItemEffect, Reward, RunContent, Upgrade, parse_run_content};
+use golf_sim::content::{ItemEffect, MeadowEffect, Reward, RunContent, Upgrade, parse_run_content};
 use golf_sim::rng::Rng;
-use golf_sim::run::{CLUBHOUSE_PRICES, HOLES, MAX_ACORNS, Run, RunInput, RunPhase, RunReplay};
+use golf_sim::run::{CLUBHOUSE_PRICES, HOLES, MAX_ACORNS, Modifier, Run, RunInput, RunPhase, RunReplay};
 use golf_sim::stamps::{Stamp, StampBook};
 use golf_sim::{Club, Surface, Swing};
 use golf_view::art::Art;
@@ -36,6 +36,15 @@ pub fn load_content(args: &Args, clubs: &[Club]) -> Result<RunContent, String> {
             if art.get_sprite(&id).is_none() {
                 return Err(format!("content/art/sprites.txt: missing caddie sprite '{id}'"));
             }
+        }
+    }
+    for (i, event) in data.events().iter().enumerate() {
+        if art.get_sprite(&event.id).is_none() {
+            return Err(format!(
+                "{}:events[{i}].id: error: no sprite named '{}'\n    hint: add this id to content/art/sprites.txt",
+                path.display(),
+                event.id
+            ));
         }
     }
     for stamp in Stamp::ALL {
@@ -110,6 +119,18 @@ struct Rest {
     acorns: u32,
 }
 
+#[derive(Serialize)]
+struct EventPick {
+    after_hole: usize,
+    event: String,
+    choice: usize,
+    label: String,
+    effect: MeadowEffect,
+    acorns_gained: u32,
+    traded_item: Option<String>,
+    relic_gained: Option<String>,
+}
+
 struct RunLog {
     picks: Vec<Pick>,
     opening_acorns: Vec<u32>,
@@ -117,6 +138,7 @@ struct RunLog {
     purchases: Vec<Purchase>,
     rests: Vec<Rest>,
     clubhouse_visits: usize,
+    events: Vec<EventPick>,
 }
 
 impl RunLog {
@@ -128,6 +150,7 @@ impl RunLog {
             purchases: Vec::new(),
             rests: Vec::new(),
             clubhouse_visits: 0,
+            events: Vec::new(),
         }
     }
 
@@ -148,6 +171,22 @@ impl RunLog {
                     picked: offers[index].clone(),
                     offers,
                     index,
+                });
+            }
+            RunInput::ChooseEvent { choice } => {
+                let event = run.meadow_event().ok_or("no meadow encounter is active")?.id.clone();
+                let card = run.event_card(choice).ok_or("no meadow choice at that index")?;
+                let label = card.choice.label.clone();
+                let effect = card.choice.effect;
+                let trade = effect == MeadowEffect::TradeItemForRelic;
+                let traded_item = if trade { run.pouch().next().map(|item| item.id.clone()) } else { None };
+                run.apply(input)?;
+                self.events.push(EventPick {
+                    after_hole: hole + 1,
+                    event, choice, label, effect,
+                    acorns_gained: run.acorns() - before,
+                    traded_item,
+                    relic_gained: if trade { run.acquired().last().map(|relic| relic.id.clone()) } else { None },
                 });
             }
             RunInput::Buy { slot } => {
@@ -203,7 +242,15 @@ fn setup(args: &Args) -> Result<(Run, RunLog), String> {
         })
         .transpose()?;
     let clubs = load_clubs(args)?;
-    let content = load_content(args, &clubs)?;
+    let mut content = load_content(args, &clubs)?;
+    if let Some(id) = args.get("event") {
+        if args.get("screen") != Some("meadow") || replay.is_some() || args.get("dump-state").is_some() {
+            return Err("--event requires --screen meadow without --replay or --dump-state".into());
+        }
+        if !content.retain_event(id) {
+            return Err(format!("--event: unknown meadow event '{id}'"));
+        }
+    }
     let mut run = if let Some(replay) = &replay {
         if ["stamps", "stamp-book", "caddie"].iter().any(|key| args.get(key).is_some()) {
             return Err("the replay already supplies the starting stamp book and caddie choice".into());
@@ -295,10 +342,44 @@ fn shop(run: &mut Run, policy: &str, log: &mut RunLog, rng: &mut Rng) -> Result<
     };
     if let Some(slot) = slot {
         log.apply(run, RunInput::Buy { slot })?;
-    } else if run.acorns() < MAX_ACORNS {
+    } else if run.acorns() < MAX_ACORNS && !run.clubhouse_rest_blocked() {
         log.apply(run, RunInput::Rest)?;
     }
     log.apply(run, RunInput::Leave)
+}
+
+fn choose_event(run: &mut Run, policy: &str, log: &mut RunLog, rng: &mut Rng) -> Result<(), String> {
+    let event = run.meadow_event().ok_or("no meadow encounter is active")?;
+    let available: Vec<_> = event.choices.iter().enumerate().filter_map(|(index, choice)| {
+        run.event_card(index).filter(|card| card.unavailable.is_none()).map(|_| (index, choice.effect))
+    }).collect();
+    let next_modifier = || {
+        run.trail().and_then(|trail| trail[run.trail_row() + 1][0].hole()).map(|route| route.modifier)
+    };
+    let choice = if policy == "random" {
+        available[(rng.next_u64() % available.len() as u64) as usize].0
+    } else {
+        available.iter().find(|(_, effect)| match effect {
+            MeadowEffect::TradeItemForRelic => policy != "item",
+            MeadowEffect::Picnic => true,
+            MeadowEffect::SkipNextRest => run.acorns() <= 9,
+            MeadowEffect::SoggyNextHole => next_modifier() != Some(Modifier::GoldenHour),
+            MeadowEffect::RerollModifiers => {
+                matches!(next_modifier(), Some(Modifier::Breezy | Modifier::Wooded | Modifier::NarrowFairway))
+                    || (policy == "club" && next_modifier() == Some(Modifier::Soggy))
+            }
+            MeadowEffect::WalkOn => false,
+        }).or_else(|| available.iter().find(|(_, effect)| *effect == MeadowEffect::WalkOn))
+            .ok_or("meadow has no walk-on choice")?.0
+    };
+    log.apply(run, RunInput::ChooseEvent { choice })
+}
+
+fn walk_on(run: &mut Run, log: &mut RunLog) -> Result<(), String> {
+    let choice = run.meadow_event().and_then(|event| {
+        event.choices.iter().position(|choice| choice.effect == MeadowEffect::WalkOn)
+    }).ok_or("meadow has no walk-on choice")?;
+    log.apply(run, RunInput::ChooseEvent { choice })
 }
 
 fn play_hole(run: &mut Run, skill: Skill) -> Result<(), String> {
@@ -366,12 +447,14 @@ fn play_run(run: &mut Run, log: &mut RunLog, skill: Skill, policy: &str, caddie:
     choose_caddie(run, log, policy, caddie)?;
     let mut rng = Rng::new(run.world().seed ^ 0x524F_5554_4550_4943);
     let mut shop_rng = Rng::new(run.world().seed ^ 0x5348_4F50_5049_434B);
+    let mut event_rng = Rng::new(run.world().seed ^ 0x4D45_4144_4F57_424F);
     while !run.is_finished() {
         match run.phase() {
             RunPhase::Playing => play_hole(run, skill)?,
             RunPhase::Offer => choose(run, policy, log, &mut rng)?,
             RunPhase::Route => choose_route(run, policy, log, &mut rng)?,
             RunPhase::Clubhouse => shop(run, policy, log, &mut shop_rng)?,
+            RunPhase::Meadow => choose_event(run, policy, log, &mut event_rng)?,
             _ => return Err("unexpected phase in automated run".into()),
         }
     }
@@ -422,6 +505,7 @@ struct SeedResult {
     purchases: Vec<Purchase>,
     rests: usize,
     clubhouse_visits: usize,
+    events: Vec<EventPick>,
 }
 
 fn play_seed(
@@ -448,6 +532,7 @@ fn play_seed(
         purchases: log.purchases,
         rests: log.rests.len(),
         clubhouse_visits: log.clubhouse_visits,
+        events: log.events,
     })
 }
 
@@ -483,6 +568,7 @@ fn batch(args: &Args, seeds: &str, skill: Skill, policy: &str) -> Result<(), Str
     let mut acorns_spent = 0;
     let mut rests = 0;
     let mut visits = 0;
+    let mut event_choices = BTreeMap::<String, BTreeMap<usize, usize>>::new();
     let mut upgrades: BTreeMap<_, _> = content
         .upgrades()
         .iter()
@@ -518,6 +604,9 @@ fn batch(args: &Args, seeds: &str, skill: Skill, policy: &str) -> Result<(), Str
                 acorns += f64::from(result.acorns);
                 rests += result.rests;
                 visits += result.clubhouse_visits;
+                for pick in result.events {
+                    *event_choices.entry(pick.event).or_default().entry(pick.choice).or_default() += 1;
+                }
                 for purchase in result.purchases {
                     acorns_spent += purchase.price;
                     *purchases.entry(purchase.id).or_insert(0) += 1;
@@ -574,6 +663,7 @@ fn batch(args: &Args, seeds: &str, skill: Skill, policy: &str) -> Result<(), Str
             },
             "mean_acorns": acorns / n,
             "upgrade_pick_rates": upgrade_pick_rates,
+            "event_choices": event_choices,
             "clubhouse": { "visits": visits, "rests": rests, "acorns_spent": acorns_spent, "purchases": purchases },
         })
     );
@@ -646,6 +736,7 @@ fn report(run: &Run, log: &RunLog, seed: u64) -> serde_json::Value {
         "stamps_earned": run.new_stamps().collect::<Vec<_>>(),
         "routes": run.route_picks(),
         "clubhouse_visits": log.clubhouse_visits,
+        "events": log.events,
         "purchases": log.purchases,
         "rests": log.rests,
         "relief": run.relief_taken(),
@@ -665,6 +756,7 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
         "offer" => Some(Screen::Offer),
         "route" | "map" => Some(Screen::Route),
         "clubhouse" => Some(Screen::Clubhouse),
+        "meadow" => Some(Screen::Meadow),
         "runintro" => Some(Screen::Intro),
         "runend" => Some(Screen::End),
         _ => None,
@@ -695,6 +787,7 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
                 RunPhase::Playing => play_hole(&mut run, Skill::Good)?,
                 RunPhase::Offer => choose(&mut run, "relic", &mut log, &mut rng)?,
                 RunPhase::Route => choose_route(&mut run, "first", &mut log, &mut rng)?,
+                RunPhase::Meadow => walk_on(&mut run, &mut log)?,
                 RunPhase::Clubhouse => {
                     if run.acorns() < MAX_ACORNS {
                         log.apply(&mut run, RunInput::Rest)?;
@@ -712,13 +805,17 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
         } else if screen.is_none() {
             play_hole_until(&mut run, Skill::Perfect, args.num("strokes", 0u32)?)?;
         }
-    } else if args.get("replay").is_none() && screen == Some(Screen::Clubhouse) {
+    } else if args.get("replay").is_none() && matches!(screen, Some(Screen::Clubhouse | Screen::Meadow)) {
+        let destination = if screen == Some(Screen::Meadow) { RunPhase::Meadow } else { RunPhase::Clubhouse };
         let mut rng = Rng::new(0);
-        while !run.is_finished() && run.phase() != RunPhase::Clubhouse {
-            play_hole(&mut run, Skill::Perfect)?;
-            if run.phase() == RunPhase::Offer {
-                choose(&mut run, "relic", &mut log, &mut rng)?;
-                choose_route(&mut run, "first", &mut log, &mut rng)?;
+        while !run.is_finished() && run.phase() != destination {
+            match run.phase() {
+                RunPhase::Playing => play_hole(&mut run, Skill::Perfect)?,
+                RunPhase::Offer => choose(&mut run, "relic", &mut log, &mut rng)?,
+                RunPhase::Route => choose_route(&mut run, "first", &mut log, &mut rng)?,
+                RunPhase::Clubhouse => log.apply(&mut run, RunInput::Leave)?,
+                RunPhase::Meadow => walk_on(&mut run, &mut log)?,
+                _ => return Err("unexpected phase while staging a trail stop".into()),
             }
         }
     } else if args.get("replay").is_none() && !show_opening {
@@ -749,6 +846,7 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
         Some(Screen::Offer) => run.phase() == RunPhase::Offer,
         Some(Screen::Route) => run.phase() == RunPhase::Route,
         Some(Screen::Clubhouse) => run.phase() == RunPhase::Clubhouse,
+        Some(Screen::Meadow) => run.phase() == RunPhase::Meadow,
         Some(Screen::Intro) => run.phase() == RunPhase::Playing && run.world().strokes == 0,
         Some(Screen::End) => run.is_finished(),
         None => run.phase() == RunPhase::Playing,
@@ -774,6 +872,14 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
         summary["caddie_choices"] = json!(run.caddies().map(|(card, lock)| {
             json!({ "id": card.id, "requires_stamp": lock })
         }).collect::<Vec<_>>());
+    }
+    if let Some(event) = run.meadow_event() {
+        summary["meadow"] = json!({
+            "event": event,
+            "unavailable": (0..event.choices.len()).map(|i| {
+                run.event_card(i).and_then(|card| card.unavailable)
+            }).collect::<Vec<_>>()
+        });
     }
     summary["offers"] = json!(run.offers().map(|u| &u.id).collect::<Vec<_>>());
     summary["route_options"] = json!(run.routes().collect::<Vec<_>>());

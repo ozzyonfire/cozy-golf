@@ -657,10 +657,40 @@ pub enum CaddieQuirk {
     DriverCarry { scale: f32 },
 }
 
+/// The id also names the encounter vignette sprite.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MeadowEvent {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub choices: Vec<MeadowChoice>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MeadowChoice {
+    pub label: String,
+    pub description: String,
+    pub effect: MeadowEffect,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MeadowEffect {
+    TradeItemForRelic,
+    Picnic,
+    SoggyNextHole,
+    SkipNextRest,
+    RerollModifiers,
+    WalkOn,
+}
+
 #[derive(Clone, Debug)]
 pub struct RunContent {
     pub(crate) upgrades: Vec<Upgrade>,
     pub(crate) caddies: Vec<Caddie>,
+    pub(crate) events: Vec<MeadowEvent>,
 }
 
 #[derive(Deserialize)]
@@ -668,11 +698,23 @@ pub struct RunContent {
 struct RunFile {
     upgrades: Vec<Upgrade>,
     caddies: Vec<Caddie>,
+    #[serde(default)]
+    events: Vec<MeadowEvent>,
 }
 
 impl RunContent {
     pub fn caddies(&self) -> &[Caddie] {
         &self.caddies
+    }
+
+    pub fn events(&self) -> &[MeadowEvent] {
+        &self.events
+    }
+
+    /// Narrow the event pool for driver staging.
+    pub fn retain_event(&mut self, id: &str) -> bool {
+        self.events.retain(|event| event.id == id);
+        !self.events.is_empty()
     }
 
     pub fn upgrades(&self) -> &[Upgrade] {
@@ -773,5 +815,36 @@ pub fn parse_run_content(
             d.push(&at, "caddie effect is out of range", None);
         }
     }
-    d.finish(|| RunContent { upgrades: data.upgrades, caddies: data.caddies })
+    for (i, event) in data.events.iter().enumerate() {
+        let at = format!("events[{i}]");
+        if event.id.is_empty()
+            || !event.id.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+            || data.events[..i].iter().any(|other| other.id == event.id)
+            || data.caddies.iter().any(|other| other.id == event.id)
+            || data.upgrades.iter().any(|other| other.id == event.id)
+        {
+            d.push(&at, "invalid or duplicate meadow event id", Some("use a unique lowercase sprite id"));
+        }
+        if !meadow_copy(&event.name, 18) || !meadow_copy(&event.description, 96) {
+            d.push(&at, "invalid meadow event copy", Some("use a name of 1–18 characters and a description of 1–96 characters"));
+        }
+        if !(2..=3).contains(&event.choices.len())
+            || event.choices.iter().filter(|choice| choice.effect == MeadowEffect::WalkOn).count() != 1
+        {
+            d.push(&at, "expected two or three choices, including exactly one walk_on effect", None);
+        }
+        for (j, choice) in event.choices.iter().enumerate() {
+            if !meadow_copy(&choice.label, 18) || !meadow_copy(&choice.description, 58) {
+                d.push(&format!("{at}.choices[{j}]"), "invalid meadow choice copy",
+                    Some("use a label of 1–18 characters and a description of 1–58 characters"));
+            }
+        }
+    }
+    d.finish(|| RunContent { upgrades: data.upgrades, caddies: data.caddies, events: data.events })
+}
+
+fn meadow_copy(text: &str, max: usize) -> bool {
+    !text.trim().is_empty() && text.len() <= max
+        && text.bytes().all(|c| c == b' ' || c.is_ascii_graphic())
+        && text.split_whitespace().all(|word| word.len() <= 18)
 }

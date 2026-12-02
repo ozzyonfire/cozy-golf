@@ -72,6 +72,7 @@ impl Layout {
         let h = ((self.bottom - self.top) / (self.rows as i32 - 1) - 1).clamp(12, 22);
         let w = match &nodes[column].kind {
             TrailNodeKind::Clubhouse => 55,
+            TrailNodeKind::Meadow { .. } => 46,
             TrailNodeKind::Grove { route, .. } if self.compact => 66 + font::width(&route.name, 1),
             TrailNodeKind::Grove { route, .. } => (20 + font::width(&route.name, 1)).max(63),
             TrailNodeKind::Hole(_) => (self.lane - 1).min(if self.compact { 60 } else { 47 }),
@@ -242,6 +243,7 @@ fn draw_node(c: &mut Canvas, r: Rect, node: &TrailNode, stop: Stop, compact: boo
         TrailNodeKind::Hole(_) => ("trail_flag", None),
         TrailNodeKind::Grove { route, .. } => ("grove", Some(route.name.as_str())),
         TrailNodeKind::Clubhouse => ("clubhouse", Some("CLUBHOUSE")),
+        TrailNodeKind::Meadow { .. } => ("trail_meadow", Some("MEADOW")),
     };
     let plate = matches!(stop, Stop::Choice(_) | Stop::Here);
     if plate {
@@ -449,6 +451,10 @@ fn paper(c: &mut Canvas, layout: &Layout, menu: &Menu) {
                 flowers(c, flower_x, y);
                 thicket(c, tree_x, y - 1, clubhouses % 2 != 0);
                 clubhouses += 1;
+            }
+            TrailNodeKind::Meadow { .. } => {
+                flowers(c, left, y);
+                flowers(c, right_bank, y + 1);
             }
             TrailNodeKind::Hole(_) if row == 0 => {
                 flowers(c, left, y + 1);

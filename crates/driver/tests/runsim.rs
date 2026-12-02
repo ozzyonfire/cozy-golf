@@ -91,6 +91,11 @@ fn run_end_and_hole_ledger_match_the_final_state() {
             for rest in rests.iter().filter(|r| r["after_hole"] == index + 1) {
                 acorns += rest["acorns"].as_i64().unwrap();
             }
+            for event in report["events"].as_array().unwrap().iter()
+                .filter(|event| event["after_hole"] == index + 1)
+            {
+                acorns += event["acorns_gained"].as_i64().unwrap();
+            }
             assert!((0..=i64::from(golf_sim::run::MAX_ACORNS)).contains(&acorns));
         }
         assert_eq!(report["total_vs_par"], vs_par);
@@ -126,6 +131,8 @@ fn run_end_and_hole_ledger_match_the_final_state() {
                     .iter()
                     .map(|purchase| purchase["id"].as_str().unwrap()),
             )
+            .chain(report["events"].as_array().unwrap().iter()
+                .filter_map(|event| event["relic_gained"].as_str()))
             .collect();
         rewards.sort_unstable();
         picks.sort_unstable();
@@ -229,6 +236,7 @@ fn batch_matches_single_runs_and_is_byte_deterministic() {
         let mut offers = BTreeMap::new();
         let mut picks = BTreeMap::new();
         let mut scores = Vec::new();
+        let mut events = BTreeMap::<String, BTreeMap<u64, usize>>::new();
         let mut completed = 0;
         let mut acorns = 0;
         for seed in 1..=5 {
@@ -239,6 +247,11 @@ fn batch_matches_single_runs_and_is_byte_deterministic() {
                 .entry(run["end"]["hole"].as_u64().unwrap())
                 .or_insert(0) += 1;
             scores.push(run["total_vs_par"].as_f64().unwrap());
+            for event in run["events"].as_array().unwrap() {
+                let id = event["event"].as_str().unwrap().to_owned();
+                let choice = event["choice"].as_u64().unwrap();
+                *events.entry(id).or_default().entry(choice).or_default() += 1;
+            }
             for choice in run["picks"].as_array().unwrap() {
                 *picks
                     .entry(choice["picked"].as_str().unwrap().to_owned())
@@ -250,6 +263,7 @@ fn batch_matches_single_runs_and_is_byte_deterministic() {
                 }
             }
         }
+        assert_eq!(batch["event_choices"], serde_json::to_value(events).unwrap());
         assert_eq!(batch["completed"], completed);
         assert_eq!(batch["completion_rate"], completed as f64 / 5.0);
         assert_eq!(batch["end_holes"], serde_json::to_value(ends).unwrap());
@@ -281,4 +295,81 @@ fn batch_matches_single_runs_and_is_byte_deterministic() {
             }
         }
     }
+}
+
+#[test]
+fn meadow_choices_survive_replay_and_snapshots() {
+    use golf_app::{App, Content, Input, Key, Play};
+    use golf_sim::run::{Run, RunInput, RunPhase, RunReplay, TrailNodeKind};
+    use golf_view::run::Screen;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    std::fs::create_dir_all(root.join("out")).unwrap();
+    let path = root.join("out").join(format!("meadow-test-{}.json", std::process::id()));
+    let path_arg = path.to_str().unwrap();
+    let drive = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_golf-driver"))
+            .current_dir(&root).args(args).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        output.stdout
+    };
+    let clubs = golf_sim::parse_clubs("clubs.json", include_str!("../../../content/clubs.json")).unwrap();
+    let content = golf_sim::content::parse_run_content("run.json", include_str!("../../../content/run.json"), &clubs).unwrap();
+    let mut effects = std::collections::BTreeSet::new();
+    for seed in ["1", "46", "55"] {
+        let original = drive(&["runsim", "--seed", seed, "--skill", "casual", "--picks", "random", "--out", path_arg]);
+        let replay: RunReplay = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(replay.version, 16);
+        assert_eq!(original, drive(&["runsim", "--replay", path_arg]));
+        let report: Value = serde_json::from_slice(&original).unwrap();
+        for event in report["events"].as_array().unwrap() {
+            effects.insert(event["effect"].as_str().unwrap().to_owned());
+        }
+
+        let mut run = Run::from_replay_start(&replay, &clubs, content.clone()).unwrap();
+        let restore = |run: &Run| {
+            let position = serde_json::to_vec(&run.position()).unwrap();
+            let rest = run.world().rest_state().unwrap();
+            let restored = Run::from_position(
+                serde_json::from_slice(&position).unwrap(), rest, &clubs, content.clone(),
+            ).unwrap();
+            assert_eq!(restored.trail(), run.trail());
+            assert_eq!(restored.trail_path(), run.trail_path());
+            assert_eq!(restored.clubhouse_rest_blocked(), run.clubhouse_rest_blocked());
+            assert_eq!(restored.world().hole.fingerprint(), run.world().hole.fingerprint());
+            assert_eq!(serde_json::to_vec(&restored.position()).unwrap(), position);
+            restored
+        };
+        let mut app = None;
+        for input in replay.inputs {
+            let entering_meadow = seed == "1" && matches!(input, RunInput::ChooseNode { .. })
+                && matches!(run.trail().unwrap()[run.trail_row() + 1][0].kind, TrailNodeKind::Meadow { .. });
+            if entering_meadow {
+                let content = Content { holes: Vec::new(), clubs: clubs.clone(), run: Some(content.clone()) };
+                let mut player = App::with_play(content, Play::Run(Box::new(restore(&run))));
+                player.show_run(Screen::Route);
+                player.input(Input::KeyDown { key: Key::Digit1 });
+                assert_eq!(player.run_screen(), Some(Screen::Meadow));
+                app = Some(player);
+            }
+            let replaying_choice = matches!(input, RunInput::ChooseEvent { .. });
+            run.apply(input).unwrap();
+            if replaying_choice && let Some(mut player) = app.take() {
+                let (x, y) = player.named_target("card1").unwrap();
+                player.input(Input::PointerDown { id: 1, x, y });
+                player.input(Input::PointerUp { id: 1, x, y });
+                assert_eq!(player.run_screen(), Some(Screen::Route));
+                assert_eq!(player.run().unwrap().replay(), run.replay());
+                assert_eq!(player.run().unwrap().trail(), run.trail());
+            }
+            if replaying_choice || matches!(run.phase(), RunPhase::Meadow | RunPhase::Clubhouse) {
+                run = restore(&run);
+            }
+        }
+        assert_eq!(run.phase(), RunPhase::Complete);
+    }
+    for effect in ["soggy_next_hole", "reroll_modifiers", "skip_next_rest", "picnic", "trade_item_for_relic"] {
+        assert!(effects.contains(effect), "missing recorded effect {effect}");
+    }
+    std::fs::remove_file(path).unwrap();
 }

@@ -15,6 +15,7 @@ use crate::{Canvas, font, round, yards};
 
 mod caddie;
 mod clubhouse;
+mod meadow;
 mod trail;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,6 +59,7 @@ pub enum Screen {
     Offer,
     Route,
     Clubhouse,
+    Meadow,
     Intro,
     End,
 }
@@ -79,6 +81,8 @@ pub(crate) struct Menu {
     routes: Vec<RoutePreview>,
     trail: Option<trail::Menu>,
     clubhouse: Option<clubhouse::Menu>,
+    meadow: Option<meadow::Menu>,
+    route_bonus: u32,
     modifier: Option<Modifier>,
     grove_twist: Option<GroveTwist>,
     hole_name: String,
@@ -148,6 +152,8 @@ impl Menu {
             trail: if screen == Screen::Route { trail::Menu::new(run) } else { None },
             clubhouse: (screen == Screen::Clubhouse).then(|| clubhouse::Menu::new(run)),
             modifier: run.modifier(),
+            route_bonus: run.route_bonus(),
+            meadow: (screen == Screen::Meadow).then(|| meadow::Menu::new(run)).flatten(),
             grove_twist: run.grove_twist(),
             hole_name: hole.name.to_uppercase(),
             par: hole.par,
@@ -230,6 +236,7 @@ pub fn layout_for_run(w: usize, h: usize, screen: Screen, run: &Run, daily_end: 
         Screen::Offer => run.offers().len(),
         Screen::Route => run.routes().len(),
         Screen::Clubhouse => 3,
+        Screen::Meadow => run.meadow_event().map_or(0, |event| event.choices.len()),
         Screen::End => daily_end.map_or_else(|| run.new_stamps().count(), |end| end.new_stamps.len()),
         _ => 0,
     };
@@ -248,6 +255,9 @@ fn layout_menu(w: usize, h: usize, screen: Screen, card_count: usize, daily_best
     }
     if screen == Screen::Clubhouse {
         return clubhouse::layout(w as i32, h as i32);
+    }
+    if screen == Screen::Meadow {
+        return meadow::layout(w as i32, h as i32, card_count);
     }
     let (w, h) = (w as i32, h as i32);
     let wide = w >= 380 && h >= 150;
@@ -306,7 +316,7 @@ fn layout_menu(w: usize, h: usize, screen: Screen, card_count: usize, daily_best
         Screen::Offer => 205,
         Screen::Start | Screen::Intro | Screen::End if short => 88,
         Screen::Start | Screen::Intro | Screen::End => 134,
-        Screen::Caddie | Screen::Route | Screen::Clubhouse => unreachable!(),
+        Screen::Caddie | Screen::Route | Screen::Clubhouse | Screen::Meadow => unreachable!(),
     };
     let body_h = body_h + if screen == Screen::End && card_count > 0 { 27 } else { 0 };
     let body_h = body_h + if daily_best { DAILY_BEST_HEIGHT } else { 0 };
@@ -417,6 +427,12 @@ pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
     }
     if let Some(clubhouse) = &menu.clubhouse {
         clubhouse::draw(c, clubhouse, menu.acorns, menu.touch);
+        return;
+    }
+    if menu.screen == Screen::Meadow {
+        if let Some(meadow) = &menu.meadow {
+            meadow::draw(c, meadow, menu.acorns, menu.touch);
+        }
         return;
     }
     let new_stamps = menu.daily_end.as_ref().map_or(&menu.new_stamps, |end| &end.new_stamps);
@@ -533,7 +549,7 @@ pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
             }
         }
         Screen::Route => draw_routes(c, &lay, menu),
-        Screen::Caddie | Screen::Clubhouse => unreachable!(),
+        Screen::Caddie | Screen::Clubhouse | Screen::Meadow => unreachable!(),
         Screen::Intro => {
             if let Some(id) = &menu.caddie {
                 caddie::mini(c, id, r.x + 15, row(13) + 4);
@@ -560,7 +576,7 @@ pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
             } else if let Some(modifier) = menu.modifier {
                 line(c, r, row(76));
                 copy(c, r, row(85), &modifier.name().to_uppercase(), 2);
-                copy(c, r, row(107), &bonus_label(modifier.bonus()), 1);
+                copy(c, r, row(107), &bonus_label(menu.route_bonus), 1);
             }
             round::action(c, lay.action.unwrap(), "TEE OFF");
         }

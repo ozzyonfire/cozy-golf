@@ -339,6 +339,8 @@ fn phone_touch_targets() {
         (run::Screen::Route, 2),
         (run::Screen::Route, 3),
         (run::Screen::Clubhouse, 3),
+        (run::Screen::Meadow, 2),
+        (run::Screen::Meadow, 3),
         (run::Screen::Intro, 0),
         (run::Screen::End, 0),
         (run::Screen::End, 8),
