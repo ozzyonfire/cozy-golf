@@ -240,7 +240,8 @@ mod tests {
             let earlier =
                 Run::with_version(seed, &clubs, content.clone(), RunReplay::CADDIE_VERSION)
                     .unwrap();
-            let run = Run::new(seed, &clubs, content.clone()).unwrap();
+            let make = || Run::with_version(seed, &clubs, content.clone(), RunReplay::MEADOW_VERSION).unwrap();
+            let run = make();
             let trail = run.trail().unwrap();
             let mut hole = 0;
             let mut seen = Vec::new();
@@ -275,7 +276,7 @@ mod tests {
                     .map(|row| row.iter().map(|node| &node.kind).collect::<Vec<_>>()))
             );
             assert_eq!(
-                Run::new(seed, &clubs, content.clone()).unwrap().trail(),
+                make().trail(),
                 Some(trail)
             );
         }

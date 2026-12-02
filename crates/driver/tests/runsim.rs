@@ -184,7 +184,9 @@ fn clubhouse_purchases_and_rests_replay_with_the_same_stock_and_scores() {
     assert!(replay.inputs.contains(&RunInput::Rest));
     assert_eq!(original, drive(&["runsim", "--replay", path]));
     let report: Value = serde_json::from_slice(&original).unwrap();
-    assert_eq!(report["purchases"][0]["price"], 4);
+    assert_eq!(report["purchases"][0]["price"], 3);
+    assert!(report["goals_offered"].as_u64().unwrap() > 0);
+    assert!(report["goals_met"].as_u64().unwrap() > 0);
     assert!(report["purchases"][0]["id"].is_string());
 
     let clubs =
@@ -237,6 +239,7 @@ fn batch_matches_single_runs_and_is_byte_deterministic() {
         let mut picks = BTreeMap::new();
         let mut scores = Vec::new();
         let mut events = BTreeMap::<String, BTreeMap<u64, usize>>::new();
+        let mut goals = BTreeMap::<String, (usize, usize)>::new();
         let mut completed = 0;
         let mut acorns = 0;
         for seed in 1..=5 {
@@ -247,6 +250,15 @@ fn batch_matches_single_runs_and_is_byte_deterministic() {
                 .entry(run["end"]["hole"].as_u64().unwrap())
                 .or_insert(0) += 1;
             scores.push(run["total_vs_par"].as_f64().unwrap());
+            let offered = run["goals"].as_array().unwrap();
+            assert_eq!(run["goals_offered"], offered.len());
+            assert_eq!(run["goals_met"], offered.iter().filter(|goal| goal["met"] == true).count());
+            for goal in offered {
+                assert!(goal["hole"].as_u64().unwrap() > 1);
+                let (offers, met) = goals.entry(goal["id"].as_str().unwrap().to_owned()).or_default();
+                *offers += 1;
+                *met += usize::from(goal["met"].as_bool().unwrap());
+            }
             for event in run["events"].as_array().unwrap() {
                 let id = event["event"].as_str().unwrap().to_owned();
                 let choice = event["choice"].as_u64().unwrap();
@@ -280,6 +292,17 @@ fn batch_matches_single_runs_and_is_byte_deterministic() {
             (distribution["p90"].as_f64().unwrap() - (0.4 * scores[3] + 0.6 * scores[4])).abs()
                 < 1e-9
         );
+        for (id, report) in batch["goal_met_rates"].as_object().unwrap() {
+            let (offered, met) = goals.remove(id).unwrap_or_default();
+            assert_eq!(report["offered"], offered);
+            assert_eq!(report["met"], met);
+            if offered == 0 {
+                assert!(report["rate"].is_null());
+            } else {
+                assert!((report["rate"].as_f64().unwrap() - met as f64 / offered as f64).abs() < 1e-12);
+            }
+        }
+        assert!(goals.is_empty());
         let rates = batch["upgrade_pick_rates"].as_object().unwrap();
         assert!(offers.keys().all(|id| rates.contains_key(id)));
         for (id, rate) in rates {
@@ -319,7 +342,7 @@ fn meadow_choices_survive_replay_and_snapshots() {
     for seed in ["1", "46", "55"] {
         let original = drive(&["runsim", "--seed", seed, "--skill", "casual", "--picks", "random", "--out", path_arg]);
         let replay: RunReplay = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(replay.version, 16);
+        assert_eq!(replay.version, RunReplay::VERSION);
         assert_eq!(original, drive(&["runsim", "--replay", path_arg]));
         let report: Value = serde_json::from_slice(&original).unwrap();
         for event in report["events"].as_array().unwrap() {

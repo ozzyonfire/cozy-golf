@@ -5,7 +5,7 @@ use golf_app::{App, Content, DailyDate, DailyResult, Play};
 use golf_driver::evaluation::{Bot, Skill};
 use golf_sim::content::{ItemEffect, MeadowEffect, Reward, RunContent, Upgrade, parse_run_content};
 use golf_sim::rng::Rng;
-use golf_sim::run::{CLUBHOUSE_PRICES, HOLES, MAX_ACORNS, Modifier, Run, RunInput, RunPhase, RunReplay};
+use golf_sim::run::{CLUBHOUSE_PRICES, GoalResult, HOLES, MAX_ACORNS, Modifier, Run, RunInput, RunPhase, RunReplay};
 use golf_sim::stamps::{Stamp, StampBook};
 use golf_sim::{Club, Surface, Swing};
 use golf_view::art::Art;
@@ -383,10 +383,10 @@ fn walk_on(run: &mut Run, log: &mut RunLog) -> Result<(), String> {
 }
 
 fn play_hole(run: &mut Run, skill: Skill) -> Result<(), String> {
-    play_hole_until(run, skill, u32::MAX)
+    play_hole_until(run, skill, u32::MAX, false)
 }
 
-fn play_hole_until(run: &mut Run, skill: Skill, strokes: u32) -> Result<(), String> {
+fn play_hole_until(run: &mut Run, skill: Skill, strokes: u32, stop_at_goal: bool) -> Result<(), String> {
     let mut bot = Bot::new(skill, run.world().seed).with_trail_shots();
     while run.phase() == RunPhase::Playing {
         if let Some(choice) = bot.relief_choice(run.world()) {
@@ -418,6 +418,9 @@ fn play_hole_until(run: &mut Run, skill: Skill, strokes: u32) -> Result<(), Stri
             .next_swing(run.world())
             .ok_or("autoplay found no shot")?;
         run.apply(RunInput::Swing(swing))?;
+        if stop_at_goal && run.goal_met() {
+            break;
+        }
     }
     Ok(())
 }
@@ -506,6 +509,7 @@ struct SeedResult {
     rests: usize,
     clubhouse_visits: usize,
     events: Vec<EventPick>,
+    goals: Vec<GoalResult>,
 }
 
 fn play_seed(
@@ -533,6 +537,7 @@ fn play_seed(
         rests: log.rests.len(),
         clubhouse_visits: log.clubhouse_visits,
         events: log.events,
+        goals: run.goals().to_vec(),
     })
 }
 
@@ -568,6 +573,9 @@ fn batch(args: &Args, seeds: &str, skill: Skill, policy: &str) -> Result<(), Str
     let mut acorns_spent = 0;
     let mut rests = 0;
     let mut visits = 0;
+    let mut goal_counts: BTreeMap<_, _> = content.goals().iter()
+        .map(|goal| (goal.id.as_str(), (0usize, 0usize)))
+        .collect();
     let mut event_choices = BTreeMap::<String, BTreeMap<usize, usize>>::new();
     let mut upgrades: BTreeMap<_, _> = content
         .upgrades()
@@ -604,6 +612,11 @@ fn batch(args: &Args, seeds: &str, skill: Skill, policy: &str) -> Result<(), Str
                 acorns += f64::from(result.acorns);
                 rests += result.rests;
                 visits += result.clubhouse_visits;
+                for goal in result.goals {
+                    let (offered, met) = goal_counts.get_mut(goal.id.as_str()).unwrap();
+                    *offered += 1;
+                    *met += usize::from(goal.met);
+                }
                 for pick in result.events {
                     *event_choices.entry(pick.event).or_default().entry(pick.choice).or_default() += 1;
                 }
@@ -643,9 +656,14 @@ fn batch(args: &Args, seeds: &str, skill: Skill, policy: &str) -> Result<(), Str
         let rate = (runs > 0).then(|| completed as f64 / runs as f64);
         (id, json!({ "runs": runs, "completed": completed, "completion_rate": rate }))
     }).collect();
+    let goal_met_rates: BTreeMap<_, _> = goal_counts.into_iter().map(|(id, (offered, met))| {
+        let rate = (offered > 0).then(|| met as f64 / offered as f64);
+        (id, json!({ "offered": offered, "met": met, "rate": rate }))
+    }).collect();
     println!(
         "{}",
         json!({
+            "goal_met_rates": goal_met_rates,
             "caddies": caddies,
             "seeds": { "first": first, "last": last },
             "skill": skill,
@@ -717,6 +735,9 @@ fn report(run: &Run, log: &RunLog, seed: u64) -> serde_json::Value {
     json!({
         "seed": seed,
         "caddie": run.caddie().map(|card| &card.id),
+        "goals_offered": run.goals().len(),
+        "goals_met": run.goals().iter().filter(|goal| goal.met).count(),
+        "goals": run.goals(),
         "end": reason.map(|reason| json!({
             "hole": run.index() + 1,
             "name": run.world().hole.name,
@@ -761,6 +782,10 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
         "runend" => Some(Screen::End),
         _ => None,
     };
+    let goal_toast = args.get("goal-toast") == Some("true");
+    if goal_toast && (name != "runstatus" || args.get("hole-index").is_none()) {
+        return Err("--goal-toast requires --screen runstatus and --hole-index".into());
+    }
     let (mut run, mut log) = setup(args)?;
     if screen == Some(Screen::Caddie) && args.get("caddie").is_some() {
         return Err("--screen caddie shows the choice before selection; omit --caddie".into());
@@ -803,7 +828,14 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
         if screen == Some(Screen::End) {
             play_hole(&mut run, Skill::Perfect)?;
         } else if screen.is_none() {
-            play_hole_until(&mut run, Skill::Perfect, args.num("strokes", 0u32)?)?;
+            if goal_toast && run.goal().is_none() {
+                return Err("this hole has no goal; try another seed or hole index".into());
+            }
+            let default_strokes = if goal_toast { u32::MAX } else { 0 };
+            play_hole_until(&mut run, Skill::Perfect, args.num("strokes", default_strokes)?, goal_toast)?;
+            if goal_toast && !run.goal_met() {
+                return Err("the staged shots did not meet this goal".into());
+            }
         }
     } else if args.get("replay").is_none() && matches!(screen, Some(Screen::Clubhouse | Screen::Meadow)) {
         let destination = if screen == Some(Screen::Meadow) { RunPhase::Meadow } else { RunPhase::Clubhouse };
@@ -849,7 +881,7 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
         Some(Screen::Meadow) => run.phase() == RunPhase::Meadow,
         Some(Screen::Intro) => run.phase() == RunPhase::Playing && run.world().strokes == 0,
         Some(Screen::End) => run.is_finished(),
-        None => run.phase() == RunPhase::Playing,
+        None => run.phase() == RunPhase::Playing || goal_toast,
     };
     if !valid {
         return Err(format!(
@@ -859,6 +891,7 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
     }
     let staged = staged_items(args, &run.world().clubs)?;
     let mut summary = report(&run, &log, run.replay().seed);
+    summary["current_goal"] = json!(run.goal());
     if let Some(twist) = run.grove_twist() {
         summary["grove_twist"] = json!(twist);
     }
@@ -898,12 +931,24 @@ pub fn stage(args: &Args, name: &str) -> Result<(), String> {
         } else {
             Content { holes: Vec::new(), clubs: run.world().clubs.clone(), run: None }
         };
+        let goal_screen = if goal_toast {
+            match run.phase() {
+                RunPhase::Offer => Some(Screen::Offer),
+                RunPhase::Complete | RunPhase::AcornsSpent => Some(Screen::End),
+                _ => None,
+            }
+        } else {
+            None
+        };
         let mut app = App::with_play(content, Play::Run(Box::new(run)));
         configure(&mut app, args)?;
         if let Some(date) = date(args)? {
             app.stage_daily_run(date);
         }
-        match screen {
+        if goal_toast {
+            app.stage_toast(golf_view::run::GOAL_TOAST);
+        }
+        match screen.or(goal_screen) {
             Some(screen) => app.show_run(screen),
             None => {
                 stage_preview(&mut app, args)?;

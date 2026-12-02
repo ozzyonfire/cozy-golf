@@ -74,9 +74,10 @@ balance. Phase 2 adds variety between runs and inside a run.
    encounters. Choices trade a pouch item, restore acorns, change the
    next hole row, or continue along the trail. Replay v16 records each
    choice, and runsim reports picks for every policy.
-10. **Hole goals.** Optional side goals on some holes (hit every fairway,
-    no putts over two, land in the Golden Hour zone) that pay an acorn or a
-    clubhouse discount. Shown on the hole card.
+10. **Hole goals (done).** Seeded tee targets, tee carry marks, clean par
+    and two-putt goals appear on routes and hole cards after the opening
+    hole. Earn an acorn or a discount at the next clubhouse. Replay v17
+    derives goals from the seed and existing inputs.
 11. **Trail rungs.** After a first finish, harder trail tiers unlock one by
     one (fewer starting acorns, pricier shop, harsher modifiers). The
     stamp book shows the highest rung finished.

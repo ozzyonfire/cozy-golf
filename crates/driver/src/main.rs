@@ -65,6 +65,7 @@ commands:
   run --screen runstart|caddie|offer|route|map|clubhouse|meadow|runintro|runstatus|runend [--seed N | --date YYYY-MM-DD] [--replay FILE] [--png FILE]
   run --screen runintro|runstatus|runend --hole-index 0..8 [--seed N | --date YYYY-MM-DD] [--png FILE]
       --strokes N plays up to N strokes on a staged runstatus hole.
+      --goal-toast true plays until the staged hole goal is met.
       [--size WxH | --screen-size WxH] [--zoom min|max|OFFSET]
       Stage a run screen with optional --caddie ID or a saved replay. --screen meadow accepts --event ID.
       For runstatus, --items ID[,ID]
@@ -91,7 +92,7 @@ commands:
 
   runsim [--seed N | --date YYYY-MM-DD] [--skill novice|casual|good|perfect] [--picks first|random|relic|club|item] [--caddie ID] [--stamps ID,ID | --stamp-book FILE] [--out FILE]
   runsim --replay FILE
-      Autoplay or replay Acorn Trail and report scores, picks and item activity.
+      Autoplay or replay Acorn Trail and report scores, goals, picks and items.
 
   round --replay FILE [--png FILE] [--size WxH | --screen-size WxH] [--zoom min|max|OFFSET]
       Play a round replay and report per-hole scores and the total.
@@ -567,7 +568,7 @@ fn cmd_validate(args: &Args) -> Result<(), String> {
         Ok(c) => {
             ok.push(format!("clubs.json ({} clubs)", c.len()));
             match run::load_content(args, &c) {
-                Ok(data) => ok.push(format!("run.json ({} rewards, {} caddies, {} meadow events)", data.upgrades().len(), data.caddies().len(), data.events().len())),
+                Ok(data) => ok.push(format!("run.json ({} rewards, {} caddies, {} meadow events, {} hole goals)", data.upgrades().len(), data.caddies().len(), data.events().len(), data.goals().len())),
                 Err(e) => {
                     eprintln!("{e}");
                     errors += 1;

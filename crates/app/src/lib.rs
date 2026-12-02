@@ -488,6 +488,9 @@ impl App {
     pub fn tick(&mut self, dt: f32) -> Vec<Event> {
         self.clock += f64::from(dt);
         if self.run_screen.is_some() {
+            if self.toast_text() == Some(view::run::GOAL_TOAST) {
+                self.tick_toast(dt);
+            }
             return Vec::new();
         }
         if let Some(screen) = self.round_screen {
@@ -516,13 +519,17 @@ impl App {
             self.acc = 0.0;
         }
 
+        self.tick_toast(dt);
+        all
+    }
+
+    fn tick_toast(&mut self, dt: f32) {
         if let Some((_, t)) = &mut self.toast {
             *t -= dt;
             if *t <= 0.0 {
                 self.toast = None;
             }
         }
-        all
     }
 
     /// One sim tick in play, applying the pending input.
@@ -841,6 +848,7 @@ impl App {
                     _ => {}
                 }
             }
+            Event::GoalAchieved => self.toast(view::run::GOAL_TOAST),
             Event::Tree { .. } | Event::Bounce { .. } => {}
         }
     }
@@ -1016,7 +1024,8 @@ impl App {
         let layer = self.display.ui;
         if let (Play::Run(run), Some(screen)) = (&self.play, self.run_screen) {
             let daily_end = self.daily_end(run, screen);
-            return self.scene.render_run(run, screen, self.touch_mode, daily_end, &mut self.course, layer);
+            let goal_toast = self.toast_text() == Some(view::run::GOAL_TOAST);
+            return self.scene.render_run(run, screen, self.touch_mode, daily_end, goal_toast, &mut self.course, layer);
         }
         if self.round_screen == Some(RoundScreen::Stamps) {
             let world = world_of(&self.play);

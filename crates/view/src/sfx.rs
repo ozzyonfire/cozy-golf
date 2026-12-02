@@ -72,7 +72,7 @@ pub fn cues<'a>(events: &'a [Event], ui: &'a [UiTransition]) -> impl Iterator<It
                 score: i64::from(strokes) - i64::from(par),
             }),
         ],
-        Event::Rest { .. } | Event::Relief(_) | Event::Rejected { .. } | Event::Relic { .. } => [None, None],
+        Event::GoalAchieved | Event::Rest { .. } | Event::Relief(_) | Event::Rejected { .. } | Event::Relic { .. } => [None, None],
     });
     ui.chain(shot.flatten())
 }

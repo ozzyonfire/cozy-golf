@@ -147,6 +147,7 @@ pub enum Event {
     Relief(ReliefTaken),
     Rest { at: V3, surface: Surface },
     Holed { strokes: u32, par: u32 },
+    GoalAchieved,
 }
 
 #[derive(Clone, Debug)]

@@ -1,8 +1,8 @@
 //! The illustrated Acorn Trail board and its shared drawing and touch geometry.
 
-use golf_sim::run::{HOLES, Modifier, Run, TrailNode, TrailNodeKind};
+use golf_sim::run::{Goal, HOLES, Modifier, Run, TrailNode, TrailNodeKind};
 
-use super::icon;
+use super::{goal_label, icon, short_reward};
 use crate::art::Art;
 use crate::hud::Rect;
 use crate::palette::{CREAM, DIRT, FOREST, GRASS, PUTTING, SAND, WATER, YELLOW};
@@ -36,7 +36,7 @@ pub(super) struct Layout {
 }
 
 impl Layout {
-    pub(super) fn new(w: usize, h: usize, rows: usize) -> Self {
+    pub(super) fn new(w: usize, h: usize, rows: usize, goal_lines: usize) -> Self {
         let (w, h) = (w as i32, h as i32);
         let width = (w - 8).min(if w > h { 344 } else { 224 });
         let board = Rect {
@@ -51,7 +51,7 @@ impl Layout {
             board,
             rows,
             top: board.y + if compact { 23 } else { 37 },
-            bottom: board.y + board.h - if wide { 49 } else { 58 },
+            bottom: board.y + board.h - if wide { 49 } else { 58 } - 9 * goal_lines as i32,
             lane: (width - if wide { 36 } else { 8 }) / 3,
             compact,
             wide,
@@ -122,8 +122,21 @@ impl Menu {
     }
 }
 
+pub(super) fn choice_goals<'a>(
+    rows: &'a [Vec<TrailNode>],
+    row: usize,
+    choices: &'a [usize],
+) -> impl Iterator<Item = (usize, u32, &'a Goal)> {
+    choices.iter().enumerate().filter_map(move |(i, &column)| {
+        let route = rows.get(row)?.get(column)?.hole()?;
+        Some((i, route.par, route.goal.as_ref()?))
+    })
+}
+
 pub(super) fn draw(c: &mut Canvas, menu: &Menu, index: usize, acorns: u32, touch: bool) {
-    let layout = Layout::new(c.w, c.h, menu.rows.len());
+    let goals = choice_goals(&menu.rows, menu.path.len(), &menu.choices);
+    let goal_lines = choice_goals(&menu.rows, menu.path.len(), &menu.choices).count();
+    let layout = Layout::new(c.w, c.h, menu.rows.len(), goal_lines);
     let b = layout.board;
     paper(c, &layout, menu);
     let status = format!("HOLE {}/{HOLES}", index + 1);
@@ -179,8 +192,16 @@ pub(super) fn draw(c: &mut Canvas, menu: &Menu, index: usize, acorns: u32, touch
         "PRESS A NUMBER TO CHOOSE"
     };
     let footer = b.y + b.h - if layout.wide { 37 } else { 45 };
+    let first_line = footer - 9 * goal_lines as i32;
     if !menu.choices.is_empty() {
-        round::centered(c, b, footer, hint, FOREST[1], 1);
+        round::centered(c, b, first_line, hint, FOREST[1], 1);
+    }
+    for (line, (choice, par, goal)) in goals.enumerate() {
+        let label = format!("{}  {}  {}", choice + 1, goal_label(goal.rule, par), short_reward(goal.reward));
+        let y = first_line + 8 + 9 * line as i32;
+        let w = font::width(&label, 1) + 10;
+        c.rect(center - w / 2, y - 1, w, 8, SAND[3]);
+        round::centered(c, b, y, &label, FOREST[1], 1);
     }
     round::centered(
         c,
