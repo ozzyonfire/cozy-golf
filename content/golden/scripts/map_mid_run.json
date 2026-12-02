@@ -1,0 +1,147 @@
+{
+  "version": 13,
+  "seed": 1,
+  "inputs": [
+    {
+      "type": "swing",
+      "club": "3_wood",
+      "aim_deg": -103.0,
+      "power": 0.95442194
+    },
+    {
+      "type": "swing",
+      "club": "driver",
+      "aim_deg": -74.14542,
+      "power": 0.75543886
+    },
+    {
+      "type": "swing",
+      "club": "putter",
+      "aim_deg": 51.7342,
+      "power": 0.53306043
+    },
+    {
+      "type": "swing",
+      "club": "putter",
+      "aim_deg": 39.521374,
+      "power": 0.23348841
+    },
+    {
+      "type": "choose",
+      "index": 0
+    },
+    {
+      "type": "choose_node",
+      "node": 0
+    },
+    {
+      "type": "swing",
+      "club": "3_wood",
+      "aim_deg": -79.20259,
+      "power": 0.9659767,
+      "accuracy": 0.6719369
+    },
+    {
+      "type": "swing",
+      "club": "driver",
+      "aim_deg": -79.20259,
+      "power": 0.94472134
+    },
+    {
+      "type": "relief",
+      "choice": "drop_beside"
+    },
+    {
+      "type": "swing",
+      "club": "wedge",
+      "aim_deg": -123.592186,
+      "power": 0.99981457
+    },
+    {
+      "type": "choose",
+      "index": 0
+    },
+    {
+      "type": "choose_node",
+      "node": 0
+    },
+    {
+      "type": "buy",
+      "slot": 0
+    },
+    {
+      "type": "leave"
+    },
+    {
+      "type": "choose_node",
+      "node": 0
+    },
+    {
+      "type": "swing",
+      "club": "driver",
+      "aim_deg": -74.510445,
+      "power": 0.98336685,
+      "accuracy": 0.38702428
+    },
+    {
+      "type": "swing",
+      "club": "driver",
+      "aim_deg": -97.52933,
+      "power": 0.98422
+    },
+    {
+      "type": "swing",
+      "club": "mid_iron",
+      "aim_deg": -83.30862,
+      "power": 0.84190136
+    },
+    {
+      "type": "swing",
+      "club": "putter",
+      "aim_deg": 95.93871,
+      "power": 0.32026407
+    },
+    {
+      "type": "swing",
+      "club": "putter",
+      "aim_deg": -78.721344,
+      "power": 0.22466698
+    },
+    {
+      "type": "choose",
+      "index": 0
+    },
+    {
+      "type": "choose_node",
+      "node": 0
+    },
+    {
+      "type": "swing",
+      "club": "iron",
+      "aim_deg": -97.805565,
+      "power": 0.8675438
+    },
+    {
+      "type": "swing",
+      "club": "wedge",
+      "aim_deg": -63.354618,
+      "power": 0.96673477
+    },
+    {
+      "type": "swing",
+      "club": "putter",
+      "aim_deg": -53.090706,
+      "power": 0.3816394
+    },
+    {
+      "type": "swing",
+      "club": "putter",
+      "aim_deg": 108.88796,
+      "power": 0.1387978
+    },
+    {
+      "type": "choose",
+      "index": 0
+    }
+  ]
+}

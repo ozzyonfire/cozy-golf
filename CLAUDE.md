@@ -443,11 +443,13 @@ cargo drive run --hole content/holes/03_lily_pond.json \
 
 ## Acorn Trail
 
-- After each completed hole with another hole ahead and acorns left, pick an
-  reward, then tap a green node on the trail map or press its displayed number.
-  The golden node marks the current stop. The board runs from the start at the
-  bottom to hole nine at the top. Each hole node shows par, tee-to-cup distance
-  and modifier. The next hole intro and the in-play hole card show the modifier.
+- After each completed hole with another hole ahead and acorns left, pick a
+  reward, then tap a highlighted stop on the trail map or press its displayed
+  number. The golfer marks the current stop, and stamped badges mark the
+  route already taken. The board runs from the start at the bottom to the
+  Grove at the top. Each hole shows par, tee-to-cup distance, bonus acorns and
+  a modifier icon. The key below the map names the modifiers. The next hole
+  intro and the in-play hole card also show the modifier.
 - The run seed sets all nine hole rows and paths at the start, with separate
   seeded draws for upgrades. The opening hole is a single node with a gentle
   modifier. Intermediate hole rows hold two or three holes, and each preceding hole
@@ -483,7 +485,10 @@ cargo drive run --hole content/holes/03_lily_pond.json \
   it skips a purchase and has room. The item policy skips Laser Line because
   the bot already uses full shot previews. The JSON reports purchases and
   rest gains separately from hole scoring. Use `--screen clubhouse` to stage
-  the first shop or `--screen map` to stage a route choice.
+  the first shop or `--screen map` to stage a route choice. Add
+  `--replay content/golden/scripts/map_mid_run.json` to stage the map after
+  hole four. The fixture is a seed 1 casual `runsim --picks first` v13
+  replay stopped before the fifth `choose_node` input.
 - `runsim` reports the ending hole (one-based), reason and acorns in `end`.
   An in-progress replay has `end: null`. Each reached hole reports its score
   vs par and actual acorns credited or deducted, including the balance cap.

@@ -355,10 +355,26 @@ fn snapshot_restores_acorn_trail_with_an_earned_pouch_item() {
     let mut app = App::with_play(content, crate::Play::Run(Box::new(run)));
     app.show_run(golf_view::run::Screen::Route);
     let mut loaded_map = round_trip(&mut app);
+    for (w, h) in [(195, 422), (146, 316), (480, 270), (422, 195)] {
+        app.set_viewport(crate::Viewport::native(w, h));
+        let targets = app.run_layout(golf_view::run::Screen::Route);
+        let [left, right] = targets.cards() else {
+            panic!("seed 1 should offer two routes after the opening hole");
+        };
+        for r in [left, right] {
+            assert!(r.w >= 22 && r.h >= 22);
+            assert!(r.x >= 0 && r.x + r.w <= w as i32);
+            assert!(r.y >= 0 && r.y + r.h <= h as i32);
+        }
+        assert!(left.x + left.w <= right.x);
+    }
+    app.set_viewport(crate::Viewport::native(146, 316));
+    app.stage_touch(true);
     let targets = app.run_layout(golf_view::run::Screen::Route);
-    assert_eq!(targets.cards().len(), 2);
-    assert!(targets.cards().iter().all(|r| r.w >= 22 && r.h >= 22));
-    script(&mut app, r#"[{"tap":"card2"}]"#);
+    let right = targets.cards()[1];
+    // Touch the label side of the highlighted stop, away from its flag badge.
+    let (x, y) = (right.x + right.w - 2, right.y + right.h / 2);
+    script(&mut app, &format!(r#"[{{"tap":[{x},{y}]}}]"#));
     script(&mut loaded_map, r#"[{"key":"2"}]"#);
     let run = app.run().unwrap();
     assert_eq!(run.index(), 1);

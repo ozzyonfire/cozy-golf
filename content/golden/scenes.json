@@ -37,6 +37,8 @@
    "args": ["run", "--screen", "map", "--seed", "1", "--size", "195x422", "--touch", "true"]},
   {"name": "map_480x270", "about": "Acorn Trail map on desktop with numbered choices",
    "args": ["run", "--screen", "map", "--seed", "1", "--size", "480x270"]},
+  {"name": "map_mid_run", "about": "Acorn Trail after hole four with stamped stops and two reachable paths",
+   "args": ["run", "--screen", "map", "--replay", "content/golden/scripts/map_mid_run.json", "--size", "195x422", "--touch", "true"]},
   {"name": "grove_intro_146x316", "about": "The final hole introduces its split fairway on a small phone",
    "args": ["run", "--screen", "runintro", "--seed", "3", "--hole-index", "8", "--size", "146x316", "--touch", "true"]},
   {"name": "grove_creek_195x422", "about": "The Grove's approach across the creek",
