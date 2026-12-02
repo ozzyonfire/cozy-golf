@@ -21,8 +21,8 @@ request that keeps `scripts/verify.sh` green and the whole run replayable
 
 1. **Gentle but real stakes.** Cozy tone, but acorns should feel scarce
    enough that rewards, routes and spending matter. Target for casual
-   `random` picks: 75–85% completion; `relic`/`club` picks should beat
-   `random` measurably.
+   `random` picks: 75–85% completion. The `relic`, `club`, and `item`
+   policies should each beat `random` measurably.
 2. **Acorns are health and money.** Spending acorns on a reward is a real
    choice against surviving the next hole.
 3. **See the trail ahead.** Plan routes over several holes, not one at a time.
@@ -53,7 +53,12 @@ request that keeps `scripts/verify.sh` green and the whole run replayable
 6. **Daily trail (done).** Everyone shares the UTC date's seed and starting
    upgrade pool. Players still earn stamps and keep a personal best for
    each date. Daily runs replay with the usual seed and starting pool.
-7. **Balance pass.** Use `runsim` batches to hit the pillar 1 targets.
+7. **Balance pass (done).** On casual seeds 1–100, completion went from 76%
+   to 80% for `first`, 81% to 84% for `random`, 96% to 96% for `relic`,
+   90% to 94% for `club`, and 95% to 94% for `item`. Across all five
+   policies, one of 500 runs ended in the opening three holes, down from
+   three. The policies keep an early shopping reserve, and replay v14
+   gives Raincap a backspin bonus on dry turf.
 
 Physical courses (holes laid out on one map, walked between) are parked:
 the trail map gives the sense of place without changing the renderer.

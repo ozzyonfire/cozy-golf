@@ -167,6 +167,7 @@ pub struct World {
     flight_gravity: f32,
     tuning: Vec<(String, ClubTuning)>,
     relics: Vec<Relic>,
+    dry_raincap: bool,
     water_skip_used: bool,
     mulligan_used: bool,
     soft_bounce_used: bool,
@@ -329,6 +330,7 @@ impl World {
             flight_gravity: GRAVITY,
             tuning: Vec::new(),
             relics: Vec::new(),
+            dry_raincap: false,
             water_skip_used: false,
             mulligan_used: false,
             soft_bounce_used: false,
@@ -364,6 +366,11 @@ impl World {
         self
     }
 
+    pub(crate) fn with_dry_raincap(mut self, enabled: bool) -> Self {
+        self.dry_raincap = enabled;
+        self
+    }
+
     pub fn relic_available(&self, rule: Relic) -> bool {
         self.relics.contains(&rule)
             && match rule {
@@ -379,6 +386,11 @@ impl World {
 
     pub fn surface(&self) -> Surface {
         self.hole.surface_at(self.ball.pos.x, self.ball.pos.y)
+    }
+
+    /// Height available for a shot under the branches at the current lie.
+    pub fn branch_clearance(&self) -> Option<f32> {
+        self.hole.trees.ceiling(self.ball.pos)
     }
 
     pub fn shot_item(&self) -> Option<ItemEffect> {
@@ -671,10 +683,12 @@ impl World {
             let pace = club.speed / SHAPE_REFERENCE_SPEED;
             let side_grip = lie.spin_grip * shaping * pace * pace;
             self.spin = Spin { top: spin.top * grip, side: spin.side * side_grip };
-            if self.spin.top < 0.0 && self.relic_available(Relic::WetBackspin)
-                && self.hole.friction_scale(Surface::Fairway) > 1.0
-            {
-                self.spin.top = (self.spin.top * 1.35).max(-1.15);
+            if self.spin.top < 0.0 && self.relic_available(Relic::WetBackspin) {
+                if self.hole.friction_scale(Surface::Fairway) > 1.0 {
+                    self.spin.top = (self.spin.top * 1.35).max(-1.15);
+                } else if self.dry_raincap {
+                    self.spin.top = (self.spin.top * 1.25).max(-1.15);
+                }
             }
             // Model lift from backspin and downward force from topspin.
             self.flight_gravity = GRAVITY * (1.0 + 0.10 * self.spin.top);
@@ -685,7 +699,7 @@ impl World {
         // Lofted swings can catch the branches directly overhead. Low-loft
         // swings keep their normal launch and can escape underneath the crown.
         let branches = if self.shot_type != ShotType::Punch && club.launch_deg >= 23.0 {
-            self.hole.trees.ceiling(self.ball.pos)
+            self.branch_clearance()
         } else {
             None
         };
@@ -1440,7 +1454,7 @@ mod tests {
     }
 
     #[test]
-    fn raincap_strengthens_backspin_only_on_wet_holes() {
+    fn raincap_keeps_legacy_backspin_and_strengthens_it_on_dry_trails() {
         let row = "FTFFFFFFFFFFFFFFFFFFFFG";
         let mut swing = shot("wedge", 0.85);
         swing.spin = Spin { top: -0.8, side: 0.0 };
@@ -1454,8 +1468,13 @@ mod tests {
         assert!(stronger.contact().unwrap().x > normal.contact().unwrap().x);
         let rollout = |sim: &ShotSim| sim.end.ball.pos.x - sim.contact().unwrap().x;
         assert!(rollout(&stronger) < rollout(&normal));
+        let dry_trail_cap = dry_cap.with_dry_raincap(true);
+        let wet_trail_cap = wet_cap.clone().with_dry_raincap(true);
+        assert!(rollout(&dry_trail_cap.simulate(&swing)) < rollout(&dry.simulate(&swing)));
+        assert_eq!(wet_trail_cap.simulate(&swing).end.ball.pos, stronger.end.ball.pos);
         swing.spin.top = 0.8;
         assert_eq!(wet.simulate(&swing).end.ball.pos, wet_cap.simulate(&swing).end.ball.pos);
+        assert_eq!(dry.simulate(&swing).end.ball.pos, dry_trail_cap.simulate(&swing).end.ball.pos);
     }
 
     #[test]

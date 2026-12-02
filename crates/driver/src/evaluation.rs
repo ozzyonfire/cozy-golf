@@ -2,11 +2,12 @@
 //! previews, then strikes once with timing error from the swing meter (two taps for putts).
 
 use crate::search::search;
+use golf_sim::content::Relic;
 use golf_sim::math::{self, V3};
 use golf_sim::meter::{FALL_SECS, Meter, Outcome, RISE_SECS};
 use golf_sim::rng::Rng;
 use golf_sim::world::GRAVITY;
-use golf_sim::{Event, Phase, ReliefChoice, ReliefTaken, ShotSim, Surface, Swing, World};
+use golf_sim::{Event, Phase, ReliefChoice, ReliefTaken, ShotSim, ShotType, Spin, Surface, Swing, World};
 use serde::Serialize;
 use std::num::NonZeroUsize;
 
@@ -165,6 +166,8 @@ pub struct Bot {
     skill: Skill,
     timing: Rng,
     last_plan: Option<(V3, Swing)>,
+    trail_shots: bool,
+    same_lie_retries: u32,
 }
 
 impl Bot {
@@ -173,7 +176,14 @@ impl Bot {
             skill,
             timing: Rng::new(seed ^ 0xC02E_601F),
             last_plan: None,
+            trail_shots: false,
+            same_lie_retries: 0,
         }
+    }
+
+    pub fn with_trail_shots(mut self) -> Self {
+        self.trail_shots = true;
+        self
     }
 
     pub fn relief_choice(&self, world: &World) -> Option<ReliefChoice> {
@@ -199,7 +209,13 @@ impl Bot {
             let retry = self.last_plan.as_ref()
                 .filter(|(origin, _)| *origin == position)
                 .map(|(_, swing)| swing);
-            let swing = plan(world, retry, self.skill.timing_sigma().0)?;
+            self.same_lie_retries = if retry.is_some() { self.same_lie_retries + 1 } else { 0 };
+            let power_margin = self.skill.timing_sigma().0;
+            let recovery = (self.trail_shots && self.same_lie_retries >= 2
+                && world.surface() != Surface::Green)
+                .then(|| plan_recovery(world, power_margin))
+                .flatten();
+            let swing = recovery.or_else(|| plan(world, retry, power_margin, self.trail_shots))?;
             self.last_plan = Some((position, swing.clone()));
             let meter = world.swing_meter(world.club(&swing.club)?, swing.aim_deg, swing.shot_type);
             Some(strike(swing, meter, self.skill, &mut self.timing))
@@ -272,7 +288,7 @@ fn strike(mut swing: Swing, mut meter: Meter, skill: Skill, rng: &mut Rng) -> Sw
     swing
 }
 
-fn plan(world: &World, retry: Option<&Swing>, power_margin: f32) -> Option<Swing> {
+fn plan(world: &World, retry: Option<&Swing>, power_margin: f32, trail_shots: bool) -> Option<Swing> {
     let position = world.ball.pos;
     let base = world.aim_to_cup_deg();
     let distance = position.dist_xy(world.hole.cup);
@@ -283,6 +299,8 @@ fn plan(world: &World, retry: Option<&Swing>, power_margin: f32) -> Option<Swing
     // Favor a different line before committing another stroke to the old plan.
     let retry_cost = |swing: &Swing| {
         if retry.is_some_and(|last| last.club == swing.club
+            && last.shot_type == swing.shot_type
+            && last.spin == swing.spin
             && (last.aim_deg - swing.aim_deg).abs() < 6.0
             && (last.power - swing.power).abs() < 0.08)
         {
@@ -342,30 +360,82 @@ fn plan(world: &World, retry: Option<&Swing>, power_margin: f32) -> Option<Swing
     // Take a look toward the pin and at nearby layup lines. The club's flat-ground
     // carry plus expected rollout gives an initial power for the intended target.
     // A slightly shorter or longer preview checks for terrain and wind effects.
-    for club in world.clubs.iter().filter(|club| club.launch_deg > 0.0) {
-        for offset in [0.0, -13.0, 13.0, -26.0, 26.0] {
-            let aim_deg = base + offset;
-            let lie = world.stance(club.launch_deg, aim_deg, golf_sim::ShotType::Normal).lie;
-            let loft = lie.launch_angle(club.launch_deg);
-            let speed = lie.launch_speed(club.speed);
-            let range = speed * speed * math::sin(2.0 * math::rad(loft)) / GRAVITY;
-            let power = math::sqrt(distance / range).min(1.0);
-            for scale in [1.0, 0.87, 1.12] {
-                let swing = Swing {
-                    club: club.id.clone(),
-                    aim_deg,
-                    power: (power * scale).min(1.0),
-                    accuracy: 0.0,
-                    spin: golf_sim::Spin::NONE,
-                    shot_type: golf_sim::ShotType::Normal,
-                };
-                let risk = retry_cost(&swing) + if on_green { 0.9 } else { offset.abs() * 0.012 };
-                let preview = world.simulate(&swing);
-                consider(&mut best, swing, &preview, risk, world, power_margin);
+    let try_synergies = trail_shots && !on_green;
+    let approach = try_synergies && (2.0..=12.0).contains(&distance);
+    let variants = [
+        (true, ShotType::Normal, Spin::NONE),
+        (
+            try_synergies && world.relic_available(Relic::PunchRoll)
+                && world.branch_clearance().is_some(),
+            ShotType::Punch,
+            Spin::NONE,
+        ),
+        (approach && world.relic_available(Relic::FlopStop), ShotType::Flop, Spin::NONE),
+        (
+            approach && world.relic_available(Relic::WetBackspin),
+            ShotType::Normal,
+            Spin { top: -1.0, side: 0.0 },
+        ),
+    ];
+    for (_, shot_type, spin) in variants.into_iter().filter(|(enabled, ..)| *enabled) {
+        let standard = shot_type == ShotType::Normal && spin.is_zero();
+        let offsets: &[f32] = if standard { &[0.0, -13.0, 13.0, -26.0, 26.0] } else { &[0.0, -13.0, 13.0] };
+        for club in world.clubs.iter().filter(|club| {
+            club.launch_deg > 0.0 && shot_type.for_loft(club.launch_deg) == shot_type
+                && (standard || club.launch_deg >= 23.0)
+        }) {
+            for &offset in offsets {
+                let aim_deg = base + offset;
+                let lie = world.stance(club.launch_deg, aim_deg, shot_type).lie;
+                let loft = lie.launch_angle(club.launch_deg);
+                let speed = lie.launch_speed(club.speed);
+                let range = speed * speed * math::sin(2.0 * math::rad(loft)) / GRAVITY;
+                let power = math::sqrt(distance / range).min(1.0);
+                for scale in [1.0, 0.87, 1.12] {
+                    let swing = Swing {
+                        club: club.id.clone(),
+                        aim_deg,
+                        power: (power * scale).min(1.0),
+                        accuracy: 0.0,
+                        spin,
+                        shot_type,
+                    };
+                    let risk = retry_cost(&swing) + if on_green { 0.9 } else { offset.abs() * 0.012 };
+                    let preview = world.simulate(&swing);
+                    consider(&mut best, swing, &preview, risk, world, power_margin);
+                }
             }
         }
     }
     best.map(|(_, swing)| swing)
+}
+
+fn plan_recovery(world: &World, power_margin: f32) -> Option<Swing> {
+    // After repeated returns to the same lie, look for a short bailout in
+    // any direction. The regular search is centered on the pin.
+    let wedge = world.club("wedge")?;
+    let mut best = None;
+    for offset in [0.0, -45.0, 45.0, -90.0, 90.0, -135.0, 135.0, 180.0] {
+        for power in [0.3, 0.5, 0.7] {
+            let swing = Swing {
+                club: wedge.id.clone(),
+                aim_deg: world.aim_to_cup_deg() + offset,
+                power,
+                accuracy: 0.0,
+                spin: Spin::NONE,
+                shot_type: ShotType::Punch,
+            };
+            let preview = world.simulate(&swing);
+            if preview.end.ball.pos.dist_xy(world.ball.pos) > 1.0 && !penalized(&preview) {
+                consider(&mut best, swing, &preview, 0.0, world, power_margin);
+            }
+        }
+    }
+    best.map(|(_, swing)| swing)
+}
+
+fn penalized(shot: &ShotSim) -> bool {
+    shot.events.iter().any(|event| matches!(event, Event::Penalty { .. }))
 }
 
 fn consider(
@@ -389,7 +459,6 @@ fn consider(
         Surface::Sand => 2.0,
         _ => 5.0,
     };
-    let penalized = |shot: &ShotSim| shot.events.iter().any(|event| matches!(event, Event::Penalty { .. }));
     let mut score = rest.dist_xy(end.hole.cup) + lie_cost + risk + if penalized(preview) { 100.0 } else { 0.0 };
     if power_margin > 0.0 && best.as_ref().is_none_or(|(lowest, _)| score < *lowest) {
         // Prefer a little clearance over water and OB when a normal power

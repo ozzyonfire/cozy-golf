@@ -466,7 +466,7 @@ cargo drive run --hole content/holes/03_lily_pond.json \
   one acorn, and make room in the pouch before buying an item. Rest once per
   visit for up to two acorns (R), and tap Leave or press Esc/Enter to go back
   to the map.
-- Run replay v7 and v9 through v13 store map picks as `{"type":"choose_node","node":0}`, where
+- Run replay v7 and v9 onward store map picks as `{"type":"choose_node","node":0}`, where
   `node` is the zero-based column in the next row. v11 and later have clubhouse stops
   and `buy` with a zero-based `slot`, plus `rest` and `leave`. v4–v6 and v8
   use their original route cards and `{"type":"choose_route","index":0}`.
@@ -476,11 +476,14 @@ cargo drive run --hole content/holes/03_lily_pond.json \
   `first`, `relic`, `club`, and `item` take the leftmost connected node. The
   JSON includes selected routes in `routes` and the modifier on each reached
   hole. Random and first shop with six or more acorns. The relic, club,
-  and item policies buy their preferred category at 11, 9, and 7 acorns
-  respectively. Random can choose to rest, and any policy rests when it skips
-  a purchase and has room. The JSON reports purchases and rest gains
-  separately from hole scoring. Use `--screen clubhouse` to stage the first
-  shop or `--screen map` to stage a route choice.
+  and item policies buy their preferred category at 11, 10, and 7 acorns
+  respectively. After hole two, all policies keep at least six acorns in
+  reserve when buying, and the club policy buys only at the cap.
+  Random can choose to rest, and any policy rests when
+  it skips a purchase and has room. The item policy skips Laser Line because
+  the bot already uses full shot previews. The JSON reports purchases and
+  rest gains separately from hole scoring. Use `--screen clubhouse` to stage
+  the first shop or `--screen map` to stage a route choice.
 - `runsim` reports the ending hole (one-based), reason and acorns in `end`.
   An in-progress replay has `end: null`. Each reached hole reports its score
   vs par and actual acorns credited or deducted, including the balance cap.
@@ -510,7 +513,11 @@ cargo drive run --hole content/holes/03_lily_pond.json \
 - Pine Runner cuts PUNCH rolling friction by 45%. Moss Cushion makes FLOP
   shots stop when they land on playable ground.
 - Raincap makes backspin 35% stronger on Soggy routes and on authored holes
-  with above-normal fairway friction. Strong backspin caps at 1.15.
+  with above-normal fairway friction. Run replay v14 also gives it a 25%
+  boost on dry turf. Backspin caps at 1.15. In `runsim`, the bot can preview
+  backspin approaches with Raincap, flops with Moss Cushion, and punches
+  from under branches with Pine Runner. After two shots return the bot to
+  the same off-green lie, it looks for a short punch clear of hazards.
 - Maple Seed gives lofted clubs 15% more nominal carry and makes the green
   speed 25% faster. The green speed bonus stacks with Fast Greens.
 - Run replay v8 adds the six synergy relics to route cards, and v9

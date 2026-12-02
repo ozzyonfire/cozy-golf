@@ -67,7 +67,9 @@ impl RunReplay {
     pub const CLUBHOUSE_STAMP_VERSION: u32 = 12;
     /// Replaces the final trail row with a single signature Grove.
     pub const GROVE_VERSION: u32 = 13;
-    pub const VERSION: u32 = Self::GROVE_VERSION;
+    /// Extends Raincap's backspin bonus to dry turf.
+    pub const BALANCE_VERSION: u32 = 14;
+    pub const VERSION: u32 = Self::BALANCE_VERSION;
 
     /// Whether recordings of this version play on the trail map.
     pub fn has_trail(version: u32) -> bool {
@@ -98,6 +100,7 @@ impl RunReplay {
                 | Self::CLUBHOUSE_VERSION
                 | Self::CLUBHOUSE_STAMP_VERSION
                 | Self::GROVE_VERSION
+                | Self::BALANCE_VERSION
         )
     }
 }
@@ -415,7 +418,9 @@ impl Run {
             run.round.hole_at(index).clone()
         };
         let (clubs, tuning, relics) = run.loadout();
-        let mut world = World::new(hole, clubs, rest.seed).with_upgrades(tuning, relics);
+        let mut world = World::new(hole, clubs, rest.seed)
+            .with_upgrades(tuning, relics)
+            .with_dry_raincap(run.version >= RunReplay::BALANCE_VERSION);
         world.restore_rest(rest)?;
         if run.trail.is_some()
             && matches!(position.phase, RunPhase::Offer | RunPhase::Route | RunPhase::Clubhouse)
@@ -979,9 +984,12 @@ impl Run {
         let seed = self.hole_seeds[self.index() + 1];
         self.applied_upgrades = self.acquired.len();
         let (clubs, tuning, relics) = self.loadout();
-        let events = self
-            .round
-            .advance_with(|hole: Hole| World::new(hole, clubs, seed).with_upgrades(tuning, relics));
+        let dry_raincap = self.version >= RunReplay::BALANCE_VERSION;
+        let events = self.round.advance_with(|hole: Hole| {
+            World::new(hole, clubs, seed)
+                .with_upgrades(tuning, relics)
+                .with_dry_raincap(dry_raincap)
+        });
         self.phase = RunPhase::Playing;
         self.feats.next_hole();
         self.input.push(input);
