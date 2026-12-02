@@ -422,6 +422,29 @@ mod tests {
     }
 
     #[test]
+    fn generated_groves_pass_the_casual_finishability_gate() {
+        use golf_sim::r#gen::{GroveTwist, generate_grove};
+        use golf_sim::run::HOLES;
+
+        let clubs = parse_clubs("clubs.json", include_str!("../../../content/clubs.json")).unwrap();
+        let mut twists = Vec::new();
+        for run_seed in 1..=32 {
+            let mut rng = Rng::new(run_seed);
+            let seed = (0..HOLES).map(|_| rng.next_u64()).last().unwrap();
+            let (hole, twist) = generate_grove(seed).unwrap();
+            assert!((4..=5).contains(&hole.par));
+            assert!(hole.name.ends_with(" Grove"));
+            let world = World::new(hole, clubs.clone(), seed);
+            let verdict = evaluate_casual(&world).verdict(world.hole.par);
+            assert!(!verdict.starts_with("TOO HARD"), "run seed {run_seed}, {twist:?}: {verdict}");
+            twists.push(twist);
+        }
+        for twist in [GroveTwist::SplitFairway, GroveTwist::CreekCarry, GroveTwist::Amphitheatre] {
+            assert!(twists.contains(&twist));
+        }
+    }
+
+    #[test]
     fn same_seed_repeats_the_distribution_and_first_trial() {
         let world = fixture(42);
         // Independent evaluations: run them side by side to keep the suite quick.

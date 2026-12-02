@@ -76,6 +76,9 @@ cargo drive run --screen offer --screen-size 1170x2532 --zoom max --png out/offe
 cargo drive run --screen map --seed 1 --size 195x422 --touch true --png out/trail.png
 cargo drive run --screen clubhouse --seed 1 --png out/clubhouse.png
 cargo drive run --screen runintro --seed 1 --png out/runintro.png
+cargo drive run --screen runintro --seed 1 --hole-index 8 --png out/grove.png
+cargo drive run --screen runstatus --seed 2 --hole-index 8 --strokes 2 --png out/grove-approach.png
+cargo drive run --screen runend --seed 1 --hole-index 8 --png out/grove-finish.png
 cargo drive run --screen stamps --stamps birdie,trail,chip_in --size 146x316 --png out/stamps.png
 cargo drive run --screen runend --seed 5 --png out/run-end.png
 cargo drive runsim --seed 1 --skill casual --picks first --out out/trail.json
@@ -447,7 +450,7 @@ cargo drive run --hole content/holes/03_lily_pond.json \
   and modifier. The next hole intro and the in-play hole card show the modifier.
 - The run seed sets all nine hole rows and paths at the start, with separate
   seeded draws for upgrades. The opening hole is a single node with a gentle
-  modifier. Later rows hold two or three holes, and each preceding hole
+  modifier. Intermediate hole rows hold two or three holes, and each preceding hole
   leads to one or two of them. The left node in each row uses the original
   hole seed and a gentler modifier. Other nodes use alternate seeds.
 - Fast Greens sets green speed to 11.5 and Soggy sets fairway rolling friction
@@ -463,8 +466,8 @@ cargo drive run --hole content/holes/03_lily_pond.json \
   one acorn, and make room in the pouch before buying an item. Rest once per
   visit for up to two acorns (R), and tap Leave or press Esc/Enter to go back
   to the map.
-- Run replay v7 and v9 through v12 store map picks as `{"type":"choose_node","node":0}`, where
-  `node` is the zero-based column in the next row. v11 and v12 add clubhouse stops
+- Run replay v7 and v9 through v13 store map picks as `{"type":"choose_node","node":0}`, where
+  `node` is the zero-based column in the next row. v11 and later have clubhouse stops
   and `buy` with a zero-based `slot`, plus `rest` and `leave`. v4–v6 and v8
   use their original route cards and `{"type":"choose_route","index":0}`.
   v2 and v3 play the original unmodified holes through their recorded
@@ -485,6 +488,18 @@ cargo drive run --hole content/holes/03_lily_pond.json \
   Batch mode summarizes that score across all seeds with mean and linearly
   interpolated p10, p50, and p90. Upgrade pick rates divide picks by offers
   and are null for cards never offered.
+
+### Signature finale
+
+- Every path converges on a single par-five Grove. Its seed picks a split
+  fairway, a creek carry, or a terraced amphitheatre green. The intro describes
+  the twist, and completing the Grove earns a featured Trail Complete banner.
+  The Grove carries the Golden Hour bonus of two acorns at par or better.
+- Replay v13 introduces the Grove. Versions 2–12 keep their original courses
+  and route choices. The driver tests the Grove generator with the same
+  content validator and casual autoplay as other generated holes.
+- Use `--hole-index 8` on `runintro`, `runstatus`, or `runend` to stage the
+  final hole, play up to `--strokes N` in the status scene, or stage the finish.
 
 ### Synergy relics
 
@@ -513,7 +528,7 @@ cargo drive run --hole content/holes/03_lily_pond.json \
   A missing or corrupt book starts empty.
 - Shot Sampler unlocks Swallow Feather, Clean Trail unlocks River Pebble, and
   Golden Hour unlocks Maple Seed. Eligibility comes from `starting_stamps` in
-  run replay v10 and v12 (v12 also has clubhouses). Stamps earned during play affect later runs. Replays v2–v9 and v11
+  run replay v10 and v12 onward. Stamps earned during play affect later runs. Replays v2–v9 and v11
   deal their original pools.
 - `runsim` reports `stamps_earned` for each seed. Use `--stamps ID,ID` or
   `--stamp-book FILE` to start with a collection, or to stage the book screen.

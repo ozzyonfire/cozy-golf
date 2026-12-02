@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::content::{ClubTuning, Relic, Reward, RunContent, STARTER_CLUBS, Upgrade};
-use crate::r#gen::{self, Params};
+use crate::r#gen::{self, GroveTwist, Params};
 use crate::rng::Rng;
 use crate::round::RoundPosition;
 use crate::stamps::{Stamp, StampBook, TrailFeats};
@@ -65,7 +65,9 @@ impl RunReplay {
     pub const CLUBHOUSE_VERSION: u32 = 11;
     /// Clubhouse stops and the stamp book together.
     pub const CLUBHOUSE_STAMP_VERSION: u32 = 12;
-    pub const VERSION: u32 = Self::CLUBHOUSE_STAMP_VERSION;
+    /// Replaces the final trail row with a single signature Grove.
+    pub const GROVE_VERSION: u32 = 13;
+    pub const VERSION: u32 = Self::GROVE_VERSION;
 
     /// Whether recordings of this version play on the trail map.
     pub fn has_trail(version: u32) -> bool {
@@ -75,6 +77,10 @@ impl RunReplay {
     /// Whether recordings of this version carry a starting stamp book.
     pub fn has_stamps(version: u32) -> bool {
         version == Self::STAMP_VERSION || version >= Self::CLUBHOUSE_STAMP_VERSION
+    }
+
+    pub fn has_grove(version: u32) -> bool {
+        version >= Self::GROVE_VERSION
     }
 
     pub fn supports(version: u32) -> bool {
@@ -91,6 +97,7 @@ impl RunReplay {
                 | Self::STAMP_VERSION
                 | Self::CLUBHOUSE_VERSION
                 | Self::CLUBHOUSE_STAMP_VERSION
+                | Self::GROVE_VERSION
         )
     }
 }
@@ -168,6 +175,7 @@ struct Route {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TrailNodeKind {
     Hole(RoutePreview),
+    Grove { route: RoutePreview, twist: GroveTwist },
     Clubhouse,
 }
 
@@ -181,7 +189,7 @@ pub struct TrailNode {
 impl TrailNode {
     pub fn hole(&self) -> Option<&RoutePreview> {
         match &self.kind {
-            TrailNodeKind::Hole(route) => Some(route),
+            TrailNodeKind::Hole(route) | TrailNodeKind::Grove { route, .. } => Some(route),
             TrailNodeKind::Clubhouse => None,
         }
     }
@@ -400,7 +408,8 @@ impl Run {
                 .ok_or("invalid route history in state")?;
             run.hole_seeds[played] = pick.route.seed;
         }
-        let hole = if let Some(pick) = position.route_picks.last().filter(|pick| pick.hole == index + 1) {
+        let picked_route = position.route_picks.last().filter(|pick| pick.hole == index + 1);
+        let hole = if let Some(pick) = picked_route && run.grove_twist().is_none() {
             generate_route_hole(pick.route.seed, index, pick.route.modifier).map_err(diagnostics)?
         } else {
             run.round.hole_at(index).clone()
@@ -476,7 +485,7 @@ impl Run {
             hole_seeds.push(rng.next_u64());
         }
         let (trail, holes) = if RunReplay::has_trail(version) {
-            let (mut trail, holes) = generate_trail(seed, &hole_seeds)?;
+            let (mut trail, holes) = generate_trail(seed, &hole_seeds, RunReplay::has_grove(version))?;
             if version >= RunReplay::CLUBHOUSE_VERSION {
                 insert_clubhouses(seed, &mut trail);
             }
@@ -571,6 +580,14 @@ impl Run {
 
     pub fn trail(&self) -> Option<&[Vec<TrailNode>]> {
         self.trail.as_deref()
+    }
+
+    pub fn grove_twist(&self) -> Option<GroveTwist> {
+        let node = &self.trail.as_ref()?[self.trail_row()][self.current_node()];
+        match node.kind {
+            TrailNodeKind::Grove { twist, .. } => Some(twist),
+            _ => None,
+        }
     }
 
     pub fn trail_path(&self) -> &[usize] {
@@ -777,15 +794,18 @@ impl Run {
                     self.input.push(RunInput::ChooseNode { node: *node });
                     return Vec::new();
                 };
-                let hole = match generate_route_hole(route.seed, next, route.modifier) {
-                    Ok(hole) => hole,
-                    Err(errors) => {
-                        return rejected(&errors.iter().map(ToString::to_string)
-                            .collect::<Vec<_>>().join("\n"));
-                    }
-                };
+                // The convergent finale is already installed in the round.
+                if !matches!(chosen.kind, TrailNodeKind::Grove { .. }) {
+                    let hole = match generate_route_hole(route.seed, next, route.modifier) {
+                        Ok(hole) => hole,
+                        Err(errors) => {
+                            return rejected(&errors.iter().map(ToString::to_string)
+                                .collect::<Vec<_>>().join("\n"));
+                        }
+                    };
+                    self.round.replace_next_hole(hole);
+                }
                 self.hole_seeds[next] = route.seed;
-                self.round.replace_next_hole(hole);
                 self.route_picks.push(RoutePick { hole: next + 1, index: *node, route });
                 self.trail_path.push(*node);
                 return self.advance(RunInput::ChooseNode { node: *node });
@@ -1065,10 +1085,25 @@ fn hole_params(index: usize) -> Params {
 
 type Trail = Vec<Vec<TrailNode>>;
 
-fn generate_trail(seed: u64, hole_seeds: &[u64]) -> Result<(Trail, Vec<Hole>), Vec<Diagnostic>> {
+fn generate_trail(seed: u64, hole_seeds: &[u64], grove: bool) -> Result<(Trail, Vec<Hole>), Vec<Diagnostic>> {
     let mut trail = Vec::with_capacity(HOLES);
     let mut holes = Vec::with_capacity(HOLES);
     for (row, &seed) in hole_seeds.iter().enumerate() {
+        if grove && row + 1 == HOLES {
+            let (hole, twist) = r#gen::generate_grove(seed)?;
+            let modifier = Modifier::GoldenHour;
+            let route = RoutePreview {
+                seed,
+                name: hole.name.clone(),
+                par: hole.par,
+                yards: (hole.tee.dist_xy(hole.cup) * 10.0).round() as i32,
+                modifier,
+                bonus_acorns: modifier.bonus(),
+            };
+            trail.push(vec![TrailNode { kind: TrailNodeKind::Grove { route, twist }, next: Vec::new() }]);
+            holes.push(hole);
+            break;
+        }
         let mut routes = route_options(seed, row)?;
         // With a single start and at most two outgoing paths, row 1 needs two nodes.
         match row {
@@ -1092,6 +1127,8 @@ fn generate_trail(seed: u64, hole_seeds: &[u64]) -> Result<(Trail, Vec<Hole>), V
         // These fan-out and merge patterns cover both rows in left-to-right
         // order. Equal-width rows keep their lanes and add one adjacent path.
         let edges: &[&[usize]] = match (from, to) {
+            (2, 1) => &[&[0], &[0]],
+            (3, 1) => &[&[0], &[0], &[0]],
             (1, 2) => &[&[0, 1]],
             (2, 3) => match roll % 3 {
                 0 => &[&[0], &[1, 2]],
@@ -1744,7 +1781,8 @@ mod tests {
         let mut counts = [false; 3];
         for seed in 1..=16 {
             let old = Run::with_version(seed, &clubs, data.clone(), RunReplay::TRAIL_SYNERGY_VERSION).unwrap();
-            let run = Run::new(seed, &clubs, data.clone()).unwrap();
+            let version = RunReplay::CLUBHOUSE_STAMP_VERSION;
+            let run = Run::with_version(seed, &clubs, data.clone(), version).unwrap();
             let trail = run.trail().unwrap();
             let count = trail.len() - HOLES;
             assert!((1..=2).contains(&count));
@@ -1760,9 +1798,31 @@ mod tests {
                     assert!(nodes[0].next.iter().copied().eq(0..trail[row + 1].len()));
                 }
             }
-            assert_eq!(Run::new(seed, &clubs, data.clone()).unwrap().trail(), Some(trail));
+            assert_eq!(Run::with_version(seed, &clubs, data.clone(), version).unwrap().trail(), Some(trail));
         }
         assert!(counts[1] && counts[2]);
+    }
+
+    #[test]
+    fn only_current_trails_converge_on_a_grove() {
+        let (clubs, data) = content();
+        for seed in 1..=16 {
+            let v12 = RunReplay::CLUBHOUSE_STAMP_VERSION;
+            let old = Run::with_version(seed, &clubs, data.clone(), v12).unwrap();
+            let run = Run::new(seed, &clubs, data.clone()).unwrap();
+            let trail = run.trail().unwrap();
+            let previous = old.trail().unwrap();
+            let last = trail.len() - 1;
+            assert_eq!(trail.len(), previous.len());
+            assert_eq!(trail[..last - 1], previous[..last - 1]);
+            assert!(previous[last].len() > 1);
+            assert_eq!(trail[last].len(), 1);
+            assert!(trail[last - 1].iter().all(|node| node.next == [0]));
+            let node = &trail[last][0];
+            assert!(node.next.is_empty());
+            assert!(matches!(node.kind, TrailNodeKind::Grove { .. }));
+            assert_eq!(node.hole().unwrap().name, run.round.hole_at(HOLES - 1).name);
+        }
     }
 
     #[test]
