@@ -1,4 +1,10 @@
 {
+  "goals": [
+    { "id": "tee_target", "rule": { "type": "tee_target" }, "reward": "acorn" },
+    { "id": "two_putts", "rule": { "type": "two_putts" }, "reward": "clubhouse_discount" },
+    { "id": "clean_par", "rule": { "type": "clean_par" }, "reward": "clubhouse_discount" },
+    { "id": "tee_carry", "rule": { "type": "tee_carry", "short_yards": 110, "long_yards": 155 }, "reward": "acorn" }
+  ],
   "caddies": [
     {
       "id": "heron", "name": "Heron",

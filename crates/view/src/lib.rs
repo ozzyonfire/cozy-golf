@@ -481,11 +481,12 @@ impl Scene {
         screen: run::Screen,
         touch: bool,
         daily_end: Option<run::DailyEnd>,
+        goal_toast: bool,
         out: &mut Canvas,
         layer: display::Layer,
     ) -> bool {
         self.render_world(run.world(), &Ui::idle(run.world()), out);
-        self.update_overlay(layer, Overlay::RunMenu(run::Menu::new(run, screen, touch, daily_end)))
+        self.update_overlay(layer, Overlay::RunMenu(run::Menu::new(run, screen, touch, daily_end, goal_toast)))
     }
 
     pub fn render_run_play(
@@ -496,10 +497,13 @@ impl Scene {
         layer: display::Layer,
     ) -> bool {
         self.render_world(run.world(), ui, out);
+        let goal_toast = ui.toast.as_deref() == Some(run::GOAL_TOAST);
         let state = if ui.hud {
             Overlay::RunHud {
-                hud: hud::State::new(run.world(), ui).with_modifier(run.modifier()),
-                status: run::Status::new(run),
+                hud: hud::State::new(run.world(), ui)
+                    .with_modifier(run.modifier())
+                    .with_toast(if goal_toast { None } else { ui.toast.as_deref() }),
+                status: run::Status::new(run, goal_toast),
             }
         } else {
             Overlay::Hidden

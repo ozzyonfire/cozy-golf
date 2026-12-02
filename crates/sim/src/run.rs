@@ -2,7 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
+mod goal;
 mod meadow;
+pub use goal::{Goal, GoalResult, GoalReward, GoalRule};
 pub use meadow::EventCard;
 
 use crate::content::{Caddie, CaddieQuirk, ClubTuning, MeadowEffect, Relic, Reward, RunContent, STARTER_CLUBS, Upgrade};
@@ -80,7 +82,9 @@ impl RunReplay {
     pub const CADDIE_VERSION: u32 = 15;
     /// Adds meadow rows and their encounter choices.
     pub const MEADOW_VERSION: u32 = 16;
-    pub const VERSION: u32 = Self::MEADOW_VERSION;
+    /// Seeded hole goals and their acorn and clubhouse rewards.
+    pub const GOAL_VERSION: u32 = 17;
+    pub const VERSION: u32 = Self::GOAL_VERSION;
 
     /// Whether recordings of this version play on the trail map.
     pub fn has_trail(version: u32) -> bool {
@@ -114,6 +118,7 @@ impl RunReplay {
                 | Self::BALANCE_VERSION
                 | Self::CADDIE_VERSION
                 | Self::MEADOW_VERSION
+                | Self::GOAL_VERSION
         )
     }
 }
@@ -172,6 +177,8 @@ pub struct RoutePreview {
     pub yards: i32,
     pub modifier: Modifier,
     pub bonus_acorns: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<Goal>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -271,6 +278,9 @@ pub struct Run {
     clubhouse: Clubhouse,
     skip_rest: bool,
     route_picks: Vec<RoutePick>,
+    goal_progress: goal::Progress,
+    goals: Vec<GoalResult>,
+    clubhouse_discounts: u32,
     acorns: u32,
     phase: RunPhase,
 }
@@ -300,6 +310,12 @@ pub struct RunPosition {
     clubhouse_stock: [Option<String>; 3],
     #[serde(default)]
     clubhouse_rested: bool,
+    #[serde(default)]
+    goal_progress: goal::Progress,
+    #[serde(default)]
+    goals: Vec<GoalResult>,
+    #[serde(default)]
+    clubhouse_discounts: u32,
     acorns: u32,
     phase: RunPhase,
 }
@@ -327,6 +343,9 @@ impl Run {
                 slot.map(|card| self.content.upgrades[card].id.clone())
             }),
             clubhouse_rested: self.clubhouse.rested,
+            goal_progress: self.goal_progress,
+            goals: self.goals.clone(),
+            clubhouse_discounts: self.clubhouse_discounts,
             acorns: self.acorns,
             phase: self.phase,
         }
@@ -360,6 +379,7 @@ impl Run {
                 && index + 1 >= HOLES)
             || position.acorns > MAX_ACORNS || position.pouch.len() > POUCH_CAPACITY
             || position.applied_upgrades > position.acquired.len()
+            || position.clubhouse_discounts > HOLES as u32
         {
             return Err("invalid Acorn Trail position".into());
         }
@@ -502,6 +522,19 @@ impl Run {
         run.items_gained = position.items_gained;
         run.items_used = position.items_used;
         run.route_picks = position.route_picks;
+        if run.version >= RunReplay::GOAL_VERSION {
+            let expected = run.route_picks.iter().filter_map(|pick| {
+                pick.route.goal.as_ref().map(|goal| (pick.hole, goal.id.as_str()))
+            });
+            let saved = position.goals.iter().map(|goal| (goal.hole, goal.id.as_str()));
+            let active_met = position.goals.last().is_some_and(|goal| goal.hole == index + 1 && goal.met);
+            if !expected.eq(saved) || active_met != position.goal_progress.met() {
+                return Err("invalid hole goal history in state".into());
+            }
+            run.goal_progress = position.goal_progress;
+            run.goals = position.goals;
+            run.clubhouse_discounts = position.clubhouse_discounts;
+        }
         run.acorns = position.acorns;
         run.phase = position.phase;
         Ok(run)
@@ -568,6 +601,9 @@ impl Run {
             if version >= RunReplay::MEADOW_VERSION {
                 meadow::insert_meadows(seed, &mut trail, &content.events);
             }
+            if version >= RunReplay::GOAL_VERSION {
+                goal::assign(seed, &mut trail, content.goals());
+            }
             (Some(trail), holes)
         } else {
             let holes = hole_seeds.iter().enumerate()
@@ -618,6 +654,9 @@ impl Run {
             clubhouse: Clubhouse::default(),
             skip_rest: false,
             route_picks: Vec::new(),
+            goal_progress: goal::Progress::default(),
+            goals: Vec::new(),
+            clubhouse_discounts: 0,
             acorns: START_ACORNS,
             phase: if version >= RunReplay::CADDIE_VERSION { RunPhase::Caddie } else { RunPhase::Playing },
         })
@@ -715,6 +754,21 @@ impl Run {
             .or_else(|| self.trail.as_ref().and_then(|trail| trail[0][0].hole()))
     }
 
+    pub fn goal(&self) -> Option<&Goal> {
+        if self.version < RunReplay::GOAL_VERSION {
+            return None;
+        }
+        self.played_route()?.goal.as_ref()
+    }
+
+    pub fn goal_met(&self) -> bool {
+        self.goal_progress.met()
+    }
+
+    pub fn goals(&self) -> &[GoalResult] {
+        &self.goals
+    }
+
     pub fn route_bonus(&self) -> u32 {
         self.played_route().map_or(0, |route| route.bonus_acorns)
     }
@@ -763,7 +817,7 @@ impl Run {
             Some(CaddieQuirk::ShopSurcharge { acorns }) => acorns,
             _ => 0,
         };
-        let price = CLUBHOUSE_PRICES[slot] + surcharge;
+        let price = CLUBHOUSE_PRICES[slot] + surcharge - u32::from(self.clubhouse_discounts > 0);
         let unavailable = if self.acorns <= price {
             Some("KEEP 1 ACORN")
         } else if matches!(upgrade.reward, Reward::Item { .. }) {
@@ -975,6 +1029,7 @@ impl Run {
                     return rejected(reason);
                 }
                 self.acorns -= card.price;
+                self.clubhouse_discounts = self.clubhouse_discounts.saturating_sub(1);
                 let card = self.clubhouse.stock[*slot].take().unwrap();
                 self.grant(card);
                 self.input.push(RunInput::Buy { slot: *slot });
@@ -994,6 +1049,7 @@ impl Run {
             }
             Some(RunInput::Leave) if self.phase == RunPhase::Clubhouse => {
                 self.clubhouse = Clubhouse::default();
+                self.clubhouse_discounts = 0;
                 self.skip_rest = false;
                 self.phase = RunPhase::Route;
                 self.input.push(RunInput::Leave);
@@ -1020,6 +1076,10 @@ impl Run {
                 if let Err(reason) = self.round.use_item(effect) {
                     return rejected(reason);
                 }
+                if effect == crate::content::ItemEffect::Mulligan && self.goal().is_some() {
+                    self.goal_progress.undo();
+                    self.goals.last_mut().unwrap().met = self.goal_progress.met();
+                }
                 self.pouch.remove(*slot);
                 self.items_used.push(ItemChange {
                     hole: self.round.index() + 1,
@@ -1044,8 +1104,10 @@ impl Run {
             }
             _ => None,
         };
+        let putter = matches!(&round_input, Some(RoundInput::Swing(swing))
+            if self.goal().is_some() && self.world().club(&swing.club).is_some_and(|club| club.launch_deg == 0.0));
         let accepted = self.round.inputs().len();
-        let events = self.round.step(round_input);
+        let mut events = self.round.step(round_input);
         if let Some(input) = input
             && self.round.inputs().len() > accepted
         {
@@ -1069,12 +1131,28 @@ impl Run {
                 Event::Relief(taken) => Some((hole, *taken)),
                 _ => None,
             }));
+        let goal = self.goal().map(|goal| (goal.rule, goal.reward));
+        if let Some((rule, _)) = goal {
+            let achieved = self.goal_progress.observe(rule, &self.round.world().hole, &events, putter);
+            self.goals.last_mut().unwrap().met = self.goal_progress.met();
+            if achieved {
+                events.push(Event::GoalAchieved);
+            }
+        }
+
         let world = self.world();
         if world.phase == Phase::Holed {
             self.acorns = score_acorns(
                 self.acorns, world.strokes, world.hole.par, self.route_bonus(),
                 world.relic_available(Relic::BirdieBonus),
             );
+            if self.goal_met() {
+                match goal.map(|(_, reward)| reward) {
+                    Some(GoalReward::Acorn) => self.acorns = (self.acorns + 1).min(MAX_ACORNS),
+                    Some(GoalReward::ClubhouseDiscount) => self.clubhouse_discounts += 1,
+                    None => {}
+                }
+            }
             self.feats.hole(
                 self.round.world().strokes,
                 self.round.world().hole.par,
@@ -1153,6 +1231,10 @@ impl Run {
         });
         self.phase = RunPhase::Playing;
         self.feats.next_hole();
+        self.goal_progress = goal::Progress::default();
+        if let Some(goal) = self.goal() {
+            self.goals.push(GoalResult { hole: self.index() + 1, id: goal.id.clone(), met: false });
+        }
         self.input.push(input);
         events
     }
@@ -1279,6 +1361,7 @@ fn generate_trail(seed: u64, hole_seeds: &[u64], grove: bool) -> Result<(Trail, 
                 yards: (hole.tee.dist_xy(hole.cup) * 10.0).round() as i32,
                 modifier,
                 bonus_acorns: modifier.bonus(),
+                goal: None,
             };
             trail.push(vec![TrailNode { kind: TrailNodeKind::Grove { route, twist }, next: Vec::new() }]);
             holes.push(hole);
@@ -1402,6 +1485,7 @@ fn route_options(hole_seed: u64, index: usize) -> Result<Vec<Route>, Vec<Diagnos
             yards: (hole.tee.dist_xy(hole.cup) * 10.0).round() as i32,
             modifier,
             bonus_acorns: modifier.bonus(),
+            goal: None,
         };
         routes.push(Route { preview, hole });
     }
@@ -2066,6 +2150,71 @@ mod tests {
             assert!(node.next.is_empty());
             assert!(matches!(node.kind, TrailNodeKind::Grove { .. }));
             assert_eq!(node.hole().unwrap().name, run.round.hole_at(HOLES - 1).name);
+        }
+    }
+
+    #[test]
+    fn meadow_v16_replays_without_goals_or_price_changes() {
+        let (clubs, data) = content();
+        let replay: RunReplay = serde_json::from_str(include_str!("../tests/fixtures/meadow-run-v16.json")).unwrap();
+        assert_eq!(replay.version, RunReplay::MEADOW_VERSION);
+        let mut run = Run::from_replay_start(&replay, &clubs, data).unwrap();
+        assert!(run.trail().unwrap().iter().flatten().filter_map(TrailNode::hole).all(|route| route.goal.is_none()));
+        for input in replay.inputs.iter().cloned() {
+            if let RunInput::Buy { slot } = input {
+                let card = run.shop_card(slot).unwrap();
+                assert_eq!((card.upgrade.id.as_str(), card.price), ("moss_marble", 4));
+            }
+            run.apply(input).unwrap();
+        }
+        assert_eq!(run.replay(), replay);
+        assert!(run.goals().is_empty());
+        assert_eq!(run.phase(), RunPhase::Complete);
+        assert_eq!(run.acorns(), 6);
+        assert!(run.scores().iter().map(|score| score.strokes.unwrap()).eq([4, 3, 5, 3, 5, 6, 8, 5, 4]));
+    }
+
+    #[test]
+    fn goal_rewards_respect_the_acorn_cap_and_discount_one_purchase() {
+        for (reward, opening, closing) in [
+            (GoalReward::Acorn, 6, 8),
+            (GoalReward::Acorn, MAX_ACORNS - 1, MAX_ACORNS),
+            (GoalReward::ClubhouseDiscount, 6, 7),
+        ] {
+            let mut run = fixture(17);
+            run.version = RunReplay::GOAL_VERSION;
+            run.acorns = opening;
+            if reward == GoalReward::ClubhouseDiscount {
+                run.clubhouse_discounts = 1;
+            }
+            let world = run.world();
+            let power = world.power_for("putter", 0.0, world.ball.pos.dist_xy(world.hole.cup), crate::Spin::NONE, crate::ShotType::Normal);
+            let route = RoutePreview {
+                seed: 17, name: "Short".into(), par: 3, yards: 10, modifier: Modifier::GoldenHour,
+                bonus_acorns: 0,
+                goal: Some(Goal { id: "two_putts".into(), rule: GoalRule::TwoPutts, reward }),
+            };
+            run.route_picks.push(RoutePick { hole: 1, index: 0, route });
+            run.goals.push(GoalResult { hole: 1, id: "two_putts".into(), met: false });
+            run.apply(putt(power)).unwrap();
+            assert!(run.goal_met());
+            assert_eq!(run.acorns(), closing);
+            if reward == GoalReward::ClubhouseDiscount {
+                run.open_clubhouse();
+                run.phase = RunPhase::Clubhouse;
+                assert_eq!(run.shop_card(1).unwrap().price, CLUBHOUSE_PRICES[1] - 1);
+                assert!(run.apply(RunInput::Buy { slot: 3 }).is_err());
+                run.apply(RunInput::Rest).unwrap();
+                assert_eq!(run.shop_card(1).unwrap().price, CLUBHOUSE_PRICES[1] - 1);
+                run.apply(RunInput::Buy { slot: 1 }).unwrap();
+                assert_eq!(run.acorns(), closing + CLUBHOUSE_REST - (CLUBHOUSE_PRICES[1] - 1));
+                assert_eq!(run.shop_card(2).unwrap().price, CLUBHOUSE_PRICES[2] - 1);
+                run.apply(RunInput::Buy { slot: 2 }).unwrap();
+                assert_eq!(run.shop_card(0).unwrap().price, CLUBHOUSE_PRICES[0]);
+                run.clubhouse_discounts = 1;
+                run.apply(RunInput::Leave).unwrap();
+                assert_eq!(run.clubhouse_discounts, 0);
+            }
         }
     }
 

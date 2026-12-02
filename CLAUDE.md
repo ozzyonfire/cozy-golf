@@ -540,6 +540,27 @@ cargo drive run --hole content/holes/03_lily_pond.json \
   `runsim` reports completion per caddie, and random picks use a separate
   seeded draw from the available cards.
 
+### Hole goals
+
+- Roughly every other hole after the opening tee has a seeded goal. Check
+  the numbered route details, tee-off intro or in-play hole card. A tick
+  and toast mark achievement. The tee target wants a green finish on
+  par threes and a fairway finish on longer holes. Tee carry measures
+  first touchdown on a shot that stays in play. Clean par requires par
+  or better without a penalty, and the two-putt goal counts putter
+  swings. A mulligan rewinds the goal progress for the undone shot.
+- Finish the hole to collect one acorn, up to 13, or earn one acorn off
+  a purchase at the next clubhouse. Apply one discount per purchase.
+  Unused discounts expire on leaving that shop. The goals and rewards are in the `goals`
+  list in `content/run.json`. Replay v17 deals goals from the seed and
+  evaluates them from the existing shot inputs. Replays v2–v16 retain
+  their original economy.
+- `runsim` reports `goals_offered` and `goals_met` per run and
+  `goal_met_rates` in batch mode. To stage a card, run
+  `cargo drive run --screen runstatus --seed 4 --hole-index 1 --png out/goal.png`.
+  To play through achievement and stage the toast, use
+  `cargo drive run --screen runstatus --seed 3 --hole-index 1 --goal-toast true --png out/goal-met.png`.
+
 ### Signature finale
 
 - Every path converges on a single par-five Grove. Its seed picks a split

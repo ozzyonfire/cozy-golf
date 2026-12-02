@@ -688,6 +688,7 @@ pub enum MeadowEffect {
 
 #[derive(Clone, Debug)]
 pub struct RunContent {
+    pub(crate) goals: Vec<crate::run::Goal>,
     pub(crate) upgrades: Vec<Upgrade>,
     pub(crate) caddies: Vec<Caddie>,
     pub(crate) events: Vec<MeadowEvent>,
@@ -696,6 +697,8 @@ pub struct RunContent {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RunFile {
+    #[serde(default)]
+    goals: Vec<crate::run::Goal>,
     upgrades: Vec<Upgrade>,
     caddies: Vec<Caddie>,
     #[serde(default)]
@@ -703,6 +706,10 @@ struct RunFile {
 }
 
 impl RunContent {
+    pub fn goals(&self) -> &[crate::run::Goal] {
+        &self.goals
+    }
+
     pub fn caddies(&self) -> &[Caddie] {
         &self.caddies
     }
@@ -840,7 +847,21 @@ pub fn parse_run_content(
             }
         }
     }
-    d.finish(|| RunContent { upgrades: data.upgrades, caddies: data.caddies, events: data.events })
+    for (i, goal) in data.goals.iter().enumerate() {
+        let at = format!("goals[{i}]");
+        if goal.id.is_empty()
+            || !goal.id.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+            || data.goals[..i].iter().any(|other| other.id == goal.id)
+        {
+            d.push(&at, "invalid or duplicate goal id", Some("use a unique lowercase id with digits or underscores"));
+        }
+        if let crate::run::GoalRule::TeeCarry { short_yards, long_yards } = goal.rule
+            && (!(1..=155).contains(&short_yards) || !(short_yards..=155).contains(&long_yards))
+        {
+            d.push(&at, "invalid tee carry distances", Some("use 1 to 155 yards, with the short mark no farther than the long mark"));
+        }
+    }
+    d.finish(|| RunContent { upgrades: data.upgrades, caddies: data.caddies, events: data.events, goals: data.goals })
 }
 
 fn meadow_copy(text: &str, max: usize) -> bool {

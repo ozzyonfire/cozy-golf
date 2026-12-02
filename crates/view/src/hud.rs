@@ -172,6 +172,11 @@ impl<'a> State<'a> {
         self.relief.is_some()
     }
 
+    pub(crate) fn with_toast(mut self, toast: Option<&'a str>) -> Self {
+        self.toast = toast.map(Cow::Borrowed);
+        self
+    }
+
     pub fn with_modifier(mut self, modifier: Option<golf_sim::run::Modifier>) -> Self {
         self.modifier = modifier;
         self

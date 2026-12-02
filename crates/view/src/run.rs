@@ -6,7 +6,7 @@ use golf_sim::World;
 use golf_sim::stamps::Stamp;
 use golf_sim::content::{ItemEffect, Reward, Upgrade};
 use golf_sim::r#gen::GroveTwist;
-use golf_sim::run::{HOLES, MAX_ACORNS, Modifier, RoutePreview, Run, RunPhase, START_ACORNS};
+use golf_sim::run::{GoalReward, GoalRule, HOLES, MAX_ACORNS, Modifier, RoutePreview, Run, RunPhase, START_ACORNS};
 
 use crate::art::Art;
 use crate::hud::{Rect, panel};
@@ -51,6 +51,8 @@ pub(crate) fn active_item_label(effect: ItemEffect) -> &'static str {
     }
 }
 
+pub const GOAL_TOAST: &str = "Goal met!";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Screen {
@@ -85,6 +87,8 @@ pub(crate) struct Menu {
     route_bonus: u32,
     modifier: Option<Modifier>,
     grove_twist: Option<GroveTwist>,
+    goal: Option<(GoalRule, GoalReward)>,
+    goal_toast: bool,
     hole_name: String,
     par: u32,
     yards: i32,
@@ -122,7 +126,7 @@ impl From<&Upgrade> for Card {
 }
 
 impl Menu {
-    pub(crate) fn new(run: &Run, screen: Screen, touch: bool, daily_end: Option<DailyEnd>) -> Self {
+    pub(crate) fn new(run: &Run, screen: Screen, touch: bool, daily_end: Option<DailyEnd>, goal_toast: bool) -> Self {
         let hole = &run.world().hole;
         Self {
             screen,
@@ -155,6 +159,8 @@ impl Menu {
             route_bonus: run.route_bonus(),
             meadow: (screen == Screen::Meadow).then(|| meadow::Menu::new(run)).flatten(),
             grove_twist: run.grove_twist(),
+            goal: run.goal().map(|goal| (goal.rule, goal.reward)),
+            goal_toast: goal_toast && matches!(screen, Screen::Offer | Screen::End),
             hole_name: hole.name.to_uppercase(),
             par: hole.par,
             yards: yards(hole.tee.dist_xy(hole.cup)),
@@ -170,15 +176,19 @@ pub(crate) struct Status<'a> {
     relics: Vec<(Cow<'a, str>, bool)>,
     modifier: Option<Modifier>,
     caddie: Option<Cow<'a, str>>,
+    goal: Option<(GoalRule, GoalReward, u32, bool)>,
+    goal_toast: bool,
 }
 
 impl<'a> Status<'a> {
-    pub(crate) fn new(run: &'a Run) -> Self {
+    pub(crate) fn new(run: &'a Run, goal_toast: bool) -> Self {
         Self {
             index: run.index(),
             acorns: run.acorns(),
             modifier: run.modifier(),
             caddie: run.caddie().map(|caddie| Cow::Borrowed(caddie.id.as_str())),
+            goal: run.goal().map(|goal| (goal.rule, goal.reward, run.world().hole.par, run.goal_met())),
+            goal_toast,
             relics: run
                 .relics()
                 .map(|(u, rule)| {
@@ -196,6 +206,8 @@ impl<'a> Status<'a> {
             index: self.index,
             acorns: self.acorns,
             modifier: self.modifier,
+            goal: self.goal,
+            goal_toast: self.goal_toast,
             caddie: self.caddie.map(|id| Cow::Owned(id.into_owned())),
             relics: self
                 .relics
@@ -222,9 +234,10 @@ impl Layout {
 
 pub fn layout_for_run(w: usize, h: usize, screen: Screen, run: &Run, daily_end: Option<&DailyEnd>) -> Layout {
     if screen == Screen::Route && let Some(rows) = run.trail() {
-        let map = trail::Layout::new(w, h, rows.len());
         let next = run.trail_row() + 1;
         let choices = run.reachable_nodes();
+        let goal_lines = trail::choice_goals(rows, next, choices).count();
+        let map = trail::Layout::new(w, h, rows.len(), goal_lines);
         let mut offers = [Rect { x: 0, y: 0, w: 0, h: 0 }; 3];
         for (&node, target) in choices.iter().zip(&mut offers) {
             *target = map.target(next, node, &rows[next]);
@@ -240,16 +253,16 @@ pub fn layout_for_run(w: usize, h: usize, screen: Screen, run: &Run, daily_end: 
         Screen::End => daily_end.map_or_else(|| run.new_stamps().count(), |end| end.new_stamps.len()),
         _ => 0,
     };
-    layout_menu(w, h, screen, count, daily_end.is_some())
+    layout_menu(w, h, screen, count, daily_end.is_some(), screen == Screen::Intro && run.goal().is_some())
 }
 
 pub fn layout(w: usize, h: usize, screen: Screen, card_count: usize) -> Layout {
-    layout_menu(w, h, screen, card_count, false)
+    layout_menu(w, h, screen, card_count, false, false)
 }
 
 const DAILY_BEST_HEIGHT: i32 = 24;
 
-fn layout_menu(w: usize, h: usize, screen: Screen, card_count: usize, daily_best: bool) -> Layout {
+fn layout_menu(w: usize, h: usize, screen: Screen, card_count: usize, daily_best: bool, intro_goal: bool) -> Layout {
     if screen == Screen::Caddie {
         return caddie::layout(w as i32, h as i32, card_count);
     }
@@ -320,6 +333,7 @@ fn layout_menu(w: usize, h: usize, screen: Screen, card_count: usize, daily_best
     };
     let body_h = body_h + if screen == Screen::End && card_count > 0 { 27 } else { 0 };
     let body_h = body_h + if daily_best { DAILY_BEST_HEIGHT } else { 0 };
+    let body_h = body_h + if intro_goal { 24 } else { 0 };
     let x = (w - card_w) / 2;
     let action_space = if short { 30 } else { 46 };
     let beneath = if screen == Screen::Offer {
@@ -442,9 +456,10 @@ pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
         Screen::End => new_stamps.len(),
         _ => 0,
     };
-    let lay = layout_menu(c.w, c.h, menu.screen, card_count, menu.daily_end.is_some());
+    let intro_goal = menu.screen == Screen::Intro && menu.goal.is_some();
+    let lay = layout_menu(c.w, c.h, menu.screen, card_count, menu.daily_end.is_some(), intro_goal);
     let r = lay.card;
-    let short = if menu.screen == Screen::End { c.h < 180 } else { r.h < 100 };
+    let short = c.h < 180 && matches!(menu.screen, Screen::Start | Screen::Intro | Screen::End);
     let row = |offset| r.y + if short { offset * 2 / 3 } else { offset };
     let badge = if short { icon } else { large_icon };
     panel(c, r.x, r.y, r.w, r.h);
@@ -578,6 +593,15 @@ pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
                 copy(c, r, row(85), &modifier.name().to_uppercase(), 2);
                 copy(c, r, row(107), &bonus_label(menu.route_bonus), 1);
             }
+            if let Some((rule, reward)) = menu.goal {
+                let y = r.y + r.h - 24;
+                line(c, r, y);
+                copy(c, r, y + 5, &format!("GOAL  {}", goal_label(rule, menu.par)), 1);
+                copy(c, r, y + 14, match reward {
+                    GoalReward::Acorn => "REWARD  +1 ACORN",
+                    GoalReward::ClubhouseDiscount => "1 ACORN OFF AT NEXT SHOP",
+                }, 1);
+            }
             round::action(c, lay.action.unwrap(), "TEE OFF");
         }
         Screen::End => {
@@ -654,6 +678,9 @@ pub(crate) fn draw(c: &mut Canvas, menu: &Menu) {
             }
             round::action(c, lay.action.unwrap(), "BACK TO TITLE");
         }
+    }
+    if menu.goal_toast {
+        goal_toast(c, 5);
     }
 }
 
@@ -786,15 +813,21 @@ pub(crate) fn status(c: &mut Canvas, status: &Status<'_>, relief: bool) {
         label = status.acorns.to_string();
     }
     let label_width = font::width(&label, 1);
-    let width = 24 + label_width + relic_width;
+    let summary_width = 24 + label_width + relic_width;
+    let goal = status.goal.map(|(rule, reward, par, met)| {
+        (format!("{}  {}", goal_label(rule, par), short_reward(reward)), met)
+    });
+    let width = goal.as_ref().map_or(summary_width, |(text, _)| {
+        summary_width.max(font::width(text, 1) + 25)
+    });
     let (x, y) = if relief {
         (6, if status.modifier.is_some() { 52 } else { 42 })
     } else if c.h < 150 {
-        (6, c.h as i32 - 55)
+        (6, c.h as i32 - if goal.is_some() { 67 } else { 55 })
     } else {
-        ((c.w as i32 - width) / 2, 79)
+        ((c.w as i32 - width) / 2, if goal.is_some() { 84 } else { 79 })
     };
-    panel(c, x, y, width, 17);
+    panel(c, x, y, width, if goal.is_some() { 29 } else { 17 });
     icon(c, "acorn", x + 9, y + 8);
     font::draw(c, x + 17, y + 5, &label, INK, 1);
     if let Some(id) = &status.caddie {
@@ -807,4 +840,49 @@ pub(crate) fn status(c: &mut Canvas, status: &Status<'_>, relief: bool) {
             c.rect_blend(ix - 5, y + 3, 11, 10, SAND[4], 0.7);
         }
     }
+    if let Some((text, met)) = goal {
+        c.rect(x + 5, y + 15, width - 10, 1, SAND[2]);
+        mark(c, x + 8, y + 19, met);
+        font::draw(c, x + 20, y + 19, &text, if met { GRASS[1] } else { INK }, 1);
+        if status.goal_toast && !relief {
+            goal_toast(c, if c.h < 150 { 48 } else { y + 32 });
+        }
+    }
+}
+
+fn goal_label(rule: GoalRule, par: u32) -> String {
+    match rule {
+        GoalRule::TeeTarget if par == 3 => "TEE TO GREEN".into(),
+        GoalRule::TeeTarget => "TEE TO FAIRWAY".into(),
+        GoalRule::TwoPutts => "2 PUTTS OR FEWER".into(),
+        GoalRule::CleanPar => "CLEAN PAR OR BETTER".into(),
+        GoalRule::TeeCarry { .. } => format!("TEE CARRY {}+ YD", rule.target_yards(par).unwrap()),
+    }
+}
+
+fn short_reward(reward: GoalReward) -> &'static str {
+    match reward {
+        GoalReward::Acorn => "+1 ACORN",
+        GoalReward::ClubhouseDiscount => "SHOP -1",
+    }
+}
+
+fn mark(c: &mut Canvas, x: i32, y: i32, met: bool) {
+    if met {
+        for (dx, dy) in [(0, 2), (1, 3), (2, 4), (3, 3), (4, 2), (5, 1), (6, 0)] {
+            c.set(x + dx, y + dy, GRASS[1]);
+        }
+    } else {
+        c.rect(x + 1, y, 5, 5, DIRT[2]);
+        c.rect(x + 2, y + 1, 3, 3, SAND[4]);
+    }
+}
+
+fn goal_toast(c: &mut Canvas, y: i32) {
+    let label = GOAL_TOAST.to_ascii_uppercase();
+    let w = font::width(&label, 1) + 29;
+    let x = (c.w as i32 - w) / 2;
+    panel(c, x, y, w, 17);
+    mark(c, x + 7, y + 5, true);
+    font::draw(c, x + 20, y + 5, &label, GRASS[1], 1);
 }
