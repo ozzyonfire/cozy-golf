@@ -3,6 +3,9 @@
 A cozy top-down pixel-art golf roguelike, built for phones in portrait first.
 Rust + macroquad, with a deterministic, headless-first core.
 
+**[Play it in your browser](https://ozzyonfire.github.io/cozy-golf/)**. It is
+rebuilt from `main` on every merge.
+
 Play a hand-built round, or take on the **Acorn Trail**: pick a caddie, then
 choose your path across a seeded map of generated holes, spending acorns at
 clubhouse stops on relics, club variants and one-use pouch items, meeting
