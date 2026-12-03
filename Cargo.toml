@@ -6,6 +6,7 @@ default-members = ["crates/game"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 
 [workspace.dependencies]
 golf-sim = { path = "crates/sim" }
