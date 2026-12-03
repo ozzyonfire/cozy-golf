@@ -2,6 +2,7 @@
 name = "golf"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "The playable game: a thin macroquad host (window, input mapping, textures, sound, files) around golf-app."
 
 [dependencies]

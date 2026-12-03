@@ -2,6 +2,7 @@
 name = "golf-driver"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "Headless CLI: run, inspect, screenshot, search and validate the game deterministically."
 
 [[bin]]
